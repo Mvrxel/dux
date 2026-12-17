@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""Exercise the local dux server and terminal in a disposable profile."""
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+import uuid
+from http.client import HTTPConnection
+from pathlib import Path
+from tempfile import TemporaryDirectory, mkdtemp
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def build():
+    subprocess.run([sys.executable, "scripts/setup-opentui.py"], check=True)
+    messages = subprocess.check_output(
+        ["cargo", "build", "--locked", "-p", "dux", "--message-format=json-render-diagnostics"]
+    )
+    for line in messages.splitlines():
+        artifact = json.loads(line)
+        if artifact.get("executable") and artifact["target"]["name"] == "dux":
+            return artifact["executable"]
+    raise SystemExit("Cargo did not report a dux executable")
+
+
+def wait_for(probe, description):
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        if probe():
+            return
+        time.sleep(0.05)
+    raise SystemExit(f"Timed out waiting for {description}")
+
+
+class Session:
+    def __init__(self, home, output, screenshots):
+        self.endpoint = home / "server.json"
+        self.output = output
+        self.screenshots = screenshots
+        self.tmux = ["tmux", "-u", "-f", "/dev/null", "-S", str(home / "tmux")]
+        self.terminal = None
+
+    def log(self, message):
+        print(message, flush=True)
+        with (self.output / "actions.txt").open("a") as log:
+            print(message, file=log)
+
+    def launch(self, binary, cols, rows):
+        self.log(f"Launch {binary} in {cols}x{rows}")
+        subprocess.run([
+            *self.tmux, "new-session", "-d", "-x", str(cols), "-y", str(rows),
+            "env", f"DUX_HOME={self.endpoint.parent}", binary,
+            ";", "set", "status", "off",
+            ";", "set", "-as", "terminal-features", ",xterm*:RGB",
+        ], check=True, timeout=10)
+        if self.screenshots:
+            self.terminal = subprocess.Popen([
+                "xterm", "-title", "verify-dux", "-xrm", "XTerm*allowTitleOps: false",
+                "-geometry", f"{cols}x{rows}", "-fa", "DejaVu Sans Mono", "-fs", "13",
+                "-bg", "#111318", "-fg", "#eeeeee", "-b", "10",
+                "-e", *self.tmux, "attach-session",
+            ])
+            wait_for(lambda: self.pane("list-clients"), "xterm to attach")
+        self.capture("empty", "Live", "dux")
+        if self.api("health") != "dux":
+            raise SystemExit("Unexpected response from the dux health check")
+
+    def pane(self, *args):
+        return subprocess.check_output([*self.tmux, *args], text=True, timeout=5)
+
+    def press(self, key):
+        self.log(f"Press {key}")
+        self.pane("send-keys", "--", key)
+
+    def capture(self, name, *expected):
+        self.log(f"Capture {name} with {', '.join(expected)}")
+        text = ""
+
+        def matches():
+            nonlocal text
+            text = self.pane("capture-pane", "-p")
+            return all(part in text for part in expected)
+
+        try:
+            wait_for(matches, repr(expected))
+        finally:
+            (self.output / f"{name}.txt").write_text(text)
+            if self.screenshots and text:
+                time.sleep(0.1)
+                subprocess.run(
+                    ["import", "-window", "verify-dux", self.output / f"{name}.png"],
+                    check=True, timeout=5,
+                )
+
+    def api(self, path, payload=None, expected=200):
+        endpoint = json.loads(self.endpoint.read_text())
+        method = "POST" if payload is not None else "GET"
+        headers = {"Authorization": f"Bearer {endpoint['token']}", "Content-Type": "application/json"}
+        connection = HTTPConnection("127.0.0.1", endpoint["port"], timeout=5)
+        try:
+            body = json.dumps(payload) if payload is not None else None
+            connection.request(method, f"/v1/{path}", body, headers)
+            response = connection.getresponse()
+            result = response.read().decode()
+            self.log(f"{method} /v1/{path} → {response.status}")
+            if response.status != expected:
+                raise SystemExit(f"Expected HTTP {expected}, got {response.status}: {result}")
+            return result
+        finally:
+            connection.close()
+
+    def running(self):
+        return subprocess.run(
+            [*self.tmux, "has-session"], stderr=subprocess.DEVNULL, timeout=5
+        ).returncode == 0
+
+    def close(self):
+        try:
+            if self.running():
+                self.pane("kill-server")
+            if self.terminal:
+                self.terminal.wait(timeout=5)
+        finally:
+            if self.endpoint.exists():
+                self.api("stop", {}, expected=204)
+                wait_for(lambda: not self.endpoint.exists(), "the private server to stop")
+
+
+def workflow(session, plugin, task, allow):
+    session.log(f"Start {plugin} workflow with {task!r}")
+    run = json.loads(session.api("runs", {
+        "task": task, "workflow": plugin, "request_id": str(uuid.uuid4()),
+    }))
+    path = f"runs/{run['id']}"
+    session.capture(f"{plugin}-pending", f"#{run['id']}", plugin, "Awaiting approval")
+    pending = json.loads(session.api(path))
+    session.api(f"{path}/handoff", expected=409)
+
+    if plugin == "reviewed":
+        session.press("C-d")
+        session.capture("performance", "FPS:")
+        session.press("Right")
+        session.capture("activity", "Latest updates", f"#{run['id']}  Awaiting approval")
+        session.press("Escape")
+        session.capture("closed", "Ctrl+D", "Awaiting approval")
+
+    decision = "Approved" if allow else "Rejected"
+    session.log(f"Decision for #{run['id']} → {decision}")
+    session.api(f"{path}/decision", {"approval": pending["approval"], "allow": allow})
+    session.capture(decision.lower(), f"#{run['id']}", decision)
+    result = session.api(f"{path}/handoff", expected=200 if allow else 409)
+    if allow:
+        (session.output / "handoff.md").write_text(result)
+        if result != pending["draft"] or "Verify the result" not in result:
+            raise SystemExit("Export did not match the reviewed draft with a verification step")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--text-only", action="store_true", help="skip PNGs and X11")
+    parser.add_argument("--size", default="110x25", help="terminal COLSxROWS (default 110x25)")
+    parser.add_argument("--press", nargs=2, action="append", metavar=("KEY", "EXPECT"),
+                        help="replace the demo with a key and expected screen text, repeatable")
+    parser.add_argument("--inside-xvfb", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    try:
+        cols, rows = map(int, args.size.split("x"))
+        if not (1 <= cols <= 240 and 1 <= rows <= 100):
+            raise ValueError
+    except ValueError:
+        parser.error("use --size COLSxROWS up to 240x100")
+
+    required = ["tmux"]
+    if not args.text_only:
+        required += ["xvfb-run", "Xvfb", "xauth", "xterm", "import"]
+    missing = [tool for tool in required if not shutil.which(tool)]
+    if missing:
+        parser.error(f"Missing {', '.join(missing)}. See the verify-dux skill for setup.")
+    if not args.text_only and not args.inside_xvfb:
+        screen = f"-screen 0 {cols * 16 + 64}x{rows * 32 + 64}x24"
+        os.execvp("xvfb-run", ["xvfb-run", "-a", "-s", screen,
+                              sys.executable, *sys.argv, "--inside-xvfb"])
+
+    os.chdir(ROOT)
+    binary = build()
+    (ROOT / "target").mkdir(exist_ok=True)
+    output = Path(mkdtemp(prefix="verify-dux-", dir=ROOT / "target"))
+    print(f"Evidence in {output}", flush=True)
+    os.environ.pop("TMUX", None)
+    os.environ.pop("TMUX_PANE", None)
+    with TemporaryDirectory(prefix="dux-") as home:
+        session = Session(Path(home), output, not args.text_only)
+        try:
+            session.launch(binary, cols, rows)
+            if args.press:
+                for index, (key, expected) in enumerate(args.press, 1):
+                    session.press(key)
+                    session.capture(f"step-{index}", expected)
+            else:
+                workflow(session, "reviewed", "Keep tasks alive; Save work locally", True)
+                workflow(session, "solo", "Skip this change; Remove a shortcut", False)
+            session.press("q")
+            wait_for(lambda: not session.running(), "q to close dux")
+        finally:
+            session.close()
+    print(f"Passed. Evidence in {output}")
+
+
+if __name__ == "__main__":
+    main()
