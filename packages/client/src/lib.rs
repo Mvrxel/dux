@@ -1,94 +1,29 @@
-use crate::{
-    Result,
-    local::{self, Endpoint},
-    protocol::{Decision, Run, RunId, Start, Status},
-};
+use dux_local::{Endpoint, try_server_lock};
+use dux_protocol::{Decision, Run, RunId, Start, Status};
 use std::{
-    env,
-    fs::{File, TryLockError},
     io::{self, BufRead, BufReader, Read},
     path::Path,
-    process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
 use ureq::{Agent, Body, http::Response};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 pub struct Client {
     agent: Agent,
     endpoint: Endpoint,
 }
 
-fn launch(home: &Path) -> Result<()> {
-    let log = File::options()
-        .create(true)
-        .append(true)
-        .open(home.join("server.log"))?;
-    let mut command = Command::new(env::current_exe()?);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x00000008);
-    }
-    let mut child = command
-        .args(["serve", "--detached"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(log)
-        .spawn()?;
-    thread::spawn(move || {
-        if let Err(error) = child.wait() {
-            eprintln!("Cannot wait for server: {error}");
-        }
-    });
-    Ok(())
-}
-
-fn vacant(home: &Path) -> Result<Option<File>> {
-    let lease = local::lock(&home.join("server.lock"))?;
-    match lease.try_lock() {
-        Ok(()) => Ok(Some(lease)),
-        Err(TryLockError::WouldBlock) => Ok(None),
-        Err(TryLockError::Error(error)) => Err(error.into()),
-    }
-}
-
 impl Client {
-    pub fn connect(home: &Path, autostart: bool) -> Result<Self> {
-        let startup = local::lock(&home.join("startup.lock"))?;
-        startup.lock()?;
-        if let Some(lease) = vacant(home)? {
-            if !autostart {
-                return Err("The dux server is stopped".into());
-            }
-            let stale = home.join("server.json");
-            if stale.try_exists()? {
-                std::fs::remove_file(stale)?;
-            }
-            drop(lease);
-            launch(home)?;
-        }
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            if let Ok(client) = Self::discover(home)
-                && client.get("health").is_ok()
-            {
-                return Ok(client);
-            }
-            if Instant::now() >= deadline {
-                return Err(format!(
-                    "Server unavailable. See {}",
-                    home.join("server.log").display()
-                )
-                .into());
-            }
-            thread::sleep(Duration::from_millis(40));
-        }
+    pub fn health(&self) -> Result<()> {
+        self.get("health")?;
+        Ok(())
     }
 
     pub fn discover(home: &Path) -> Result<Self> {
         let endpoint = Endpoint::read(home)?;
-        if vacant(home)?.is_some() {
+        if try_server_lock(home)?.is_some() {
             return Err("The dux server is stopped".into());
         }
         let agent = Agent::config_builder()
@@ -153,7 +88,7 @@ impl Client {
     pub fn stop(&self, home: &Path) -> Result<()> {
         self.post("stop", ())?;
         let deadline = Instant::now() + Duration::from_secs(5);
-        while vacant(home)?.is_none() {
+        while try_server_lock(home)?.is_none() {
             if Instant::now() >= deadline {
                 return Err("Server is still shutting down".into());
             }

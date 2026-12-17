@@ -10,6 +10,7 @@
 
 # Rust development
 
+- Keep workspace packages under `packages/`. Inherit the workspace lints and dependency versions. Use `cargo test -p <package>` for focused checks.
 - Run `./check.sh` before finishing. Fix the cause of failures. Keep hooks, checks and lint levels intact. Never bypass them to commit.
 - When dependencies change, review the lockfile diff and run `./check.sh --deps`. Explain why each new dependency is needed.
 - Prefer simple functions, borrowed inputs and standard library types. Add abstractions or clones only when they solve a concrete problem.

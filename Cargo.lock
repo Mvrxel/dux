@@ -251,18 +251,80 @@ dependencies = [
 name = "dux"
 version = "0.1.0"
 dependencies = [
- "axum",
  "clap",
- "futures-util",
- "opentui",
+ "dux-client",
+ "dux-local",
+ "dux-protocol",
+ "dux-server",
+ "dux-tui",
  "rusqlite",
  "rustix",
  "serde",
  "serde_json",
  "tempfile",
- "tokio",
  "ureq",
  "uuid",
+]
+
+[[package]]
+name = "dux-client"
+version = "0.1.0"
+dependencies = [
+ "dux-local",
+ "dux-protocol",
+ "serde",
+ "serde_json",
+ "ureq",
+]
+
+[[package]]
+name = "dux-local"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "dux-protocol"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "uuid",
+]
+
+[[package]]
+name = "dux-server"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "dux-local",
+ "dux-protocol",
+ "dux-workflows",
+ "futures-util",
+ "rusqlite",
+ "serde_json",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "dux-tui"
+version = "0.1.0"
+dependencies = [
+ "dux-client",
+ "dux-protocol",
+ "opentui",
+ "uuid",
+]
+
+[[package]]
+name = "dux-workflows"
+version = "0.1.0"
+dependencies = [
+ "dux-protocol",
 ]
 
 [[package]]

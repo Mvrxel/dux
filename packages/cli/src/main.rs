@@ -1,14 +1,7 @@
-mod client;
-mod engine;
-mod local;
-mod protocol;
-mod server;
-mod ui;
-mod workflow;
+mod daemon;
 
 use clap::{Parser, Subcommand};
-use client::Client;
-use protocol::{RunId, Start};
+use dux_protocol::{RunId, Start};
 use std::process::ExitCode;
 use uuid::Uuid;
 
@@ -67,10 +60,11 @@ fn main() -> ExitCode {
 }
 
 fn run(command: Option<Command>) -> Result<()> {
-    let home = local::home()?;
-    let connect = || Client::connect(&home, true);
+    let home = dux_local::home()?;
+    let connect = || daemon::connect(&home, true);
     let Some(command) = command else {
-        return ui::watch(connect()?, home, None);
+        dux_tui::watch(connect()?, home, None)?;
+        return Ok(());
     };
     let run = match command {
         Command::Serve { detached } => {
@@ -78,7 +72,7 @@ fn run(command: Option<Command>) -> Result<()> {
                 #[cfg(unix)]
                 rustix::process::setsid()?;
             }
-            return server::serve(&home);
+            return dux_server::serve(&home);
         }
         Command::Start {
             task,
@@ -99,7 +93,8 @@ fn run(command: Option<Command>) -> Result<()> {
         Command::Watch { id } => {
             let client = connect()?;
             client.show(RunId(id))?;
-            return ui::watch(client, home, Some(RunId(id)));
+            dux_tui::watch(client, home, Some(RunId(id)))?;
+            return Ok(());
         }
         Command::Approve { id } => connect()?.decide(RunId(id), true)?,
         Command::Reject { id } => connect()?.decide(RunId(id), false)?,
@@ -108,7 +103,7 @@ fn run(command: Option<Command>) -> Result<()> {
             println!("{}", connect()?.export(RunId(id))?);
             return Ok(());
         }
-        Command::Stop => return Client::connect(&home, false)?.stop(&home),
+        Command::Stop => return daemon::connect(&home, false)?.stop(&home),
     };
     println!(
         "#{} · {} · {}\n{}\n",

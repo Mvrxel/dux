@@ -1,8 +1,5 @@
-use crate::{
-    engine::{Engine, Fault},
-    local::{self, Endpoint},
-    protocol::{Decision, Run, RunId, Start, Status},
-};
+mod engine;
+
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, Request, State},
@@ -14,6 +11,9 @@ use axum::{
     },
     routing::{get, post},
 };
+use dux_local::Endpoint;
+use dux_protocol::{Decision, Run, RunId, Start, Status};
+use engine::{Engine, Fault};
 use futures_util::{StreamExt, stream};
 use rusqlite::Connection;
 use std::{
@@ -205,8 +205,10 @@ fn routes(host: Host, token: Uuid) -> Router {
 }
 
 #[tokio::main(flavor = "current_thread")]
-pub async fn serve(home: &std::path::Path) -> crate::Result<()> {
-    let lock = local::lock(&home.join("server.lock"))?;
+pub async fn serve(
+    home: &std::path::Path,
+) -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let lock = dux_local::lock(&home.join("server.lock"))?;
     lock.try_lock()
         .map_err(|error| format!("Cannot claim server lock: {error}"))?;
     let engine = Engine::open(Connection::open(home.join("dux.db"))?)?;

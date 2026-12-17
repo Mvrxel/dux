@@ -24,6 +24,26 @@ The prebuilt library includes LGPL-licensed FFmpeg. Before distributing a
 binary, follow [OpenTUI's linking and distribution instructions](https://opentui.com/docs/bindings/rust/install)
 and include the notices and relinking information from the native archive.
 
+## Workspace
+
+The root Cargo workspace builds one `dux` executable. Each package can also be
+checked and tested on its own, for example with `cargo test -p dux-server`.
+
+| Directory | Package | Responsibility |
+| --- | --- | --- |
+| [packages/cli](packages/cli) | `dux` | Commands, server startup and live integration tests |
+| [packages/client](packages/client) | `dux-client` | HTTP requests and live subscriptions |
+| [packages/local](packages/local) | `dux-local` | Profile paths, locks and server discovery files |
+| [packages/protocol](packages/protocol) | `dux-protocol` | Shared command and snapshot types |
+| [packages/server](packages/server) | `dux-server` | HTTP routes, execution, approvals and SQLite |
+| [packages/tui](packages/tui) | `dux-tui` | Terminal views and input |
+| [packages/workflows](packages/workflows) | `dux-workflows` | Built-in workflow plugins and their proposed actions |
+
+Add a library with `cargo new --lib --name dux-example packages/example`.
+Cargo discovers it through `packages/*`. Declare shared versions and local
+paths in the root `[workspace.dependencies]` and enable only the dependencies
+each package uses with `dependency-name.workspace = true`. Keep one root lockfile.
+
 ## Try a live workflow
 
 This first demo turns a goal and optional steps into a Markdown handoff.
@@ -92,7 +112,7 @@ export. Use `GET /health` to probe the server and `POST /stop` to shut it down.
 Run `./check.sh` for formatting, native setup, Clippy and tests. If the Rust tools are missing,
 install them with `rustup component add rustfmt clippy`.
 
-The compiler forbids unsafe code in this package and rejects ignored
+Every package inherits the workspace lints. The compiler forbids unsafe code and rejects ignored
 must-use values such as `Result`. Release builds panic on integer overflow.
 Clippy also flags common panic paths, lossy casts, unfinished code and
 unnecessary allocations. Tests can use `.expect()` with a helpful message.
@@ -105,7 +125,7 @@ Install the tool with `cargo install --locked cargo-deny`.
 ## Automatic checks
 
 - **Git** runs checks on a temporary copy of the staged files, even with
-  `git commit --no-verify`. Changes to the setup script, `Cargo.toml`, `Cargo.lock` or `deny.toml`
+  `git commit --no-verify`. Changes to the setup script, any `Cargo.toml`, `Cargo.lock` or `deny.toml`
   also trigger the dependency scan. In a new clone, enable the hook once with
   `git config --local core.hooksPath .githooks`.
 - **Codex** checks uncommitted Rust changes at the end of a turn. In the
