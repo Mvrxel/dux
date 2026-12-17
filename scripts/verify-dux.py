@@ -162,12 +162,12 @@ def workflow(session, plugin, task, allow, run_id=None):
     session.press("C-o")
 
     if plugin == "reviewed":
-        session.press("C-d")
+        session.press("F12")
         session.capture("performance", "FPS:")
         session.press("Right")
         session.capture("activity", "Latest updates", f"#{run_id}  Awaiting approval")
         session.press("Escape")
-        session.capture("closed", "Ctrl+D", "Approve it?")
+        session.capture("closed", "F12", "Approve it?")
 
     decision = "Approved" if allow else "Rejected"
     session.log(f"Decision for #{run_id} → {decision}")

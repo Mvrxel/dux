@@ -46,10 +46,9 @@ Sending the same text again starts it once.
 
 ## Dev tools
 
-Press **Ctrl+D** to toggle dev tools or **Cmd+D** if your terminal forwards
-Command keys. Dev tools need at least 42 columns and 18 rows. Use **←** and
-**→** to switch panels and **Esc** to close. **↑** and **↓** still scroll
-the chat.
+Press **F12** to toggle dev tools. Dev tools need at least 42 columns and 18
+rows. Use **←** and **→** to switch panels and **Esc** to close. **↑** and
+**↓** still scroll the chat.
 
 - **Performance** shows OpenTUI's frame rate, timings and updated cell counts.
 - **Activity** shows the last nine updates this terminal received, newest
