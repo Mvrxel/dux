@@ -58,8 +58,10 @@ fn activity(app: &App) -> View {
         .child(&events);
     app.on_message(move |cx, update: &Update| {
         let message = match update {
-            Update::Snapshot(Some(run)) => format!("#{}  {}", run.id, run.status.label()),
-            Update::Snapshot(None) => "Live · No runs".into(),
+            Update::Snapshot(page, _) => page.entries.last().map_or_else(
+                || "Live · No runs".into(),
+                |entry| format!("#{}  {}", entry.run.id, entry.run.status.label()),
+            ),
             Update::Offline => "Reconnecting".into(),
             Update::Failed { .. } => "Not sent".into(),
         };

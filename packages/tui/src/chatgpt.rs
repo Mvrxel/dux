@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-const MENU: &str = "/connect    Continue with ChatGPT\n/status     Check connection\n/models     List available models\n/logout     Sign out\n/exit       Quit dux";
+const MENU: &str = "/space NAME Open or create a space\n/spaces     List spaces in this folder\n/connect    Continue with ChatGPT\n/status     Check connection\n/models     List available models\n/logout     Sign out\n/exit       Quit dux";
 const EXIT: &str = "/exit";
 const HELP: &str = "/ commands    Esc back";
 
@@ -109,6 +109,7 @@ pub(super) fn mount(
     workflow: &View,
     body: &View,
     composer: &Input,
+    outbox: Rc<super::Outbox>,
 ) -> Receiver<Command> {
     let (send, commands) = mpsc::sync_channel(2);
     let status = Rc::new(RefCell::new(State::Ready));
@@ -116,8 +117,8 @@ pub(super) fn mount(
     let message = Text::new(app, MENU).wrap(WrapMode::Char);
     let content = ScrollBox::new(app).grow(1.0).min_height(0).child(&message);
     let hint = Text::new(app, HELP).fg(theme.muted).shrink(0.0);
-    let input = Input::new(app).max_length(16).shrink(0.0);
-    let heading = Text::new(app, "ChatGPT").fg(theme.accent).bold();
+    let input = Input::new(app).max_length(80).shrink(0.0);
+    let heading = Text::new(app, "Spaces & ChatGPT").fg(theme.accent).bold();
     let panel = View::new(app)
         .grow(1.0)
         .min_height(0)
@@ -140,10 +141,44 @@ pub(super) fn mount(
     let text = message.clone();
     let field = input.clone();
     let submit = send.clone();
+    let menu = panel.clone();
+    let main = body.clone();
+    let chat_input = composer.clone();
     input.on_submit(move |cx, value| {
         let value = value.trim();
         if value == EXIT {
             cx.quit();
+            return;
+        }
+        if value == "/spaces" || value == "/space" {
+            if let Some(page) = &outbox.state.borrow().snapshot {
+                let names = page
+                    .names
+                    .iter()
+                    .map(|name| {
+                        if *name == page.space.name {
+                            format!("● {name}")
+                        } else {
+                            format!("  {name}")
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                text.set_text(names);
+                info.set_text("/space NAME    Enter open    Esc back");
+                field.set_value("/space ");
+            }
+            return;
+        }
+        if let Some(name) = value.strip_prefix("/space ") {
+            if outbox.view(super::Command::Switch(name.trim().to_owned())) {
+                menu.visible(false);
+                main.visible(true);
+                field.set_value("").visible(false);
+                chat_input.focus();
+            } else {
+                info.set_text("Space switch unavailable. Try again.");
+            }
             return;
         }
         let Some((command, progress)) = action(value) else {
@@ -220,7 +255,12 @@ pub(super) fn mount(
     let chat = composer.clone();
     composer.on_paste(move |cx, text| {
         let text = text.trim();
-        if chat.value().is_empty() && (text == EXIT || action(text).is_some()) {
+        if chat.value().is_empty()
+            && (text == EXIT
+                || action(text).is_some()
+                || matches!(text, "/space" | "/spaces")
+                || text.starts_with("/space "))
+        {
             pasted(text);
             cx.stop_propagation();
         }
@@ -288,7 +328,7 @@ mod tests {
         for paste in [false, true] {
             let app = TestApp::new(80, 24);
             let (tasks, sent) = std::sync::mpsc::sync_channel(1);
-            let commands = crate::mount(&app, tasks, "reviewed".into());
+            let commands = crate::mount(&app, tasks, "reviewed".into(), 1);
             if paste {
                 app.paste("/exit");
             } else {
@@ -308,7 +348,7 @@ mod tests {
     fn small_terminals_keep_the_command_input_and_results_visible() {
         let app = TestApp::new(32, 8);
         let (tasks, sent) = std::sync::mpsc::sync_channel(1);
-        let commands = crate::mount(&app, tasks, "reviewed".into());
+        let commands = crate::mount(&app, tasks, "reviewed".into(), 1);
         let screen = app.text();
         assert!(
             screen.contains("ChatGPT") && screen.contains("quit"),
@@ -335,14 +375,14 @@ mod tests {
     fn slash_commands_can_connect_check_models_and_sign_out_without_losing_the_run() {
         let app = TestApp::new(80, 24);
         let (tasks, sent) = std::sync::mpsc::sync_channel(1);
-        let commands = crate::mount(&app, tasks, "reviewed".into());
+        let commands = crate::mount(&app, tasks, "reviewed".into(), 1);
         let send = |update| {
             app.proxy()
                 .send(update)
                 .expect("account response should arrive")
         };
         app.proxy()
-            .send(crate::Update::Snapshot(None))
+            .send(crate::tests::snapshot(None))
             .expect("workflow should appear");
         let command = |name, expected| {
             app.press("/");
@@ -394,7 +434,7 @@ mod tests {
         app.type_text("Check src/lib.rs");
         app.press("enter");
         assert!(
-            matches!(sent.try_recv(), Ok(crate::Command::Start(task)) if task.task == "Check src/lib.rs")
+            matches!(sent.try_recv(), Ok(crate::Command::Start(_, task)) if task.task == "Check src/lib.rs")
         );
     }
 }

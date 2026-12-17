@@ -1,4 +1,6 @@
-use dux_protocol::{Decision, Run, RunId, Start, Status};
+mod spaces;
+
+use dux_protocol::{ActivityKind, Decision, Run, RunId, Start, Status};
 use dux_workflows::Action;
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
@@ -29,6 +31,20 @@ type Result<T> = std::result::Result<T, Fault>;
 
 pub struct Engine(Connection);
 
+fn validate_task(task: &str) -> Result<()> {
+    if task.len() > 512
+        || task.chars().any(char::is_control)
+        || task
+            .trim_matches(|c: char| c.is_whitespace() || c == ';')
+            .is_empty()
+    {
+        return Err(Fault::Invalid(
+            "Supply a single-line task of up to 512 bytes",
+        ));
+    }
+    Ok(())
+}
+
 impl Engine {
     pub fn open(db: Connection) -> rusqlite::Result<Self> {
         db.execute_batch(
@@ -49,6 +65,7 @@ impl Engine {
                 SELECT runs.id AS run_id, entry.key + 1 AS step, entry.value AS message
                 FROM runs, json_each(snapshot, '$.history') AS entry;",
         )?;
+        spaces::schema(&db)?;
         Ok(Self(db))
     }
 
@@ -77,16 +94,13 @@ impl Engine {
     }
 
     pub fn start(&mut self, start: Start) -> Result<Run> {
-        if start.task.len() > 512
-            || start.task.chars().any(char::is_control)
-            || start
-                .task
-                .trim_matches(|c: char| c.is_whitespace() || c == ';')
-                .is_empty()
-        {
-            return Err(Fault::Invalid(
-                "Supply a single-line task of up to 512 bytes",
-            ));
+        self.start_in(None, start)
+    }
+
+    pub fn start_in(&mut self, space: Option<i64>, start: Start) -> Result<Run> {
+        validate_task(&start.task)?;
+        if let Some(id) = space {
+            spaces::directory(&self.0, id)?;
         }
         if dux_workflows::find(&start.workflow).is_none() {
             return Err(Fault::Invalid("Unknown workflow"));
@@ -102,7 +116,10 @@ impl Engine {
             .optional()?;
         if let Some(snapshot) = existing {
             let run: Run = serde_json::from_str(&snapshot)?;
-            if run.task != start.task || run.workflow != start.workflow {
+            if run.task != start.task
+                || run.workflow != start.workflow
+                || spaces::owner(&tx, run.id)? != space
+            {
                 return Err(Fault::Conflict(
                     "Request ID already used for a different task",
                 ));
@@ -124,6 +141,13 @@ impl Engine {
             "INSERT INTO runs (id, request_id, snapshot, active) VALUES (?1, ?2, ?3, 1)",
             params![id, key, serde_json::to_string(&run)?],
         )?;
+        if let Some(space) = space {
+            tx.execute(
+                "INSERT INTO space_runs(run_id,space_id) VALUES(?1,?2)",
+                params![run.id.0, space],
+            )?;
+            spaces::record(&tx, &run, ActivityKind::Started, "You", &run.task, None)?;
+        }
         tx.commit()?;
         Ok(run)
     }
@@ -142,10 +166,16 @@ impl Engine {
         let tx = self.0.transaction()?;
         for snapshot in pending {
             let mut run: Run = serde_json::from_str(&snapshot)?;
+            let instructions = if run.status == Status::Queued {
+                spaces::instructions(&tx, run.id)?
+            } else {
+                Vec::new()
+            };
             let action = dux_workflows::find(&run.workflow)
-                .and_then(|plugin| (plugin.next)(&run))
+                .and_then(|plugin| (plugin.next)(&run, &instructions))
                 .ok_or_else(|| Fault::Storage("Invalid workflow state".into()))?;
-            advance(&mut run, action)?;
+            let (kind, actor, message) = advance(&mut run, action)?;
+            spaces::record(&tx, &run, kind, actor, message, None)?;
             let active = !matches!(run.status, Status::AwaitingApproval { .. });
             tx.execute(
                 "UPDATE runs SET snapshot = ?1, active = ?2 WHERE id = ?3",
@@ -171,38 +201,61 @@ impl Engine {
         };
         run.status = status;
         run.history.push(event.into());
-        self.0.execute(
+        let tx = self.0.transaction()?;
+        let kind = if decision.allow {
+            ActivityKind::Approved
+        } else {
+            ActivityKind::Rejected
+        };
+        spaces::record(&tx, &run, kind, "You", event, None)?;
+        tx.execute(
             "UPDATE runs SET snapshot = ?1 WHERE id = ?2",
             params![serde_json::to_string(&run)?, id.0],
         )?;
+        tx.commit()?;
         Ok(run)
     }
 }
 
-fn advance(run: &mut Run, action: Action) -> Result<()> {
-    let (status, event) = match (run.status, action) {
+fn advance(run: &mut Run, action: Action) -> Result<(ActivityKind, &'static str, &'static str)> {
+    let (status, kind, actor, event) = match (run.status, action) {
         (Status::Queued, Action::Draft(text)) => {
             run.draft = text;
-            (Status::Drafted, "Author drafted the handoff")
+            (
+                Status::Drafted,
+                ActivityKind::Drafted,
+                "Author",
+                "Author drafted the handoff",
+            )
         }
-        (Status::Drafted, Action::RequestRevision) => {
-            (Status::Revising, "Reviewer requested a verification step")
-        }
+        (Status::Drafted, Action::RequestRevision) => (
+            Status::Revising,
+            ActivityKind::RevisionRequested,
+            "Reviewer",
+            "Reviewer requested a verification step",
+        ),
         (Status::Revising, Action::Revise(text)) => {
             run.draft = text;
-            (Status::Revised, "Author added a verification step")
+            (
+                Status::Revised,
+                ActivityKind::Revised,
+                "Author",
+                "Author added a verification step",
+            )
         }
         (Status::Drafted | Status::Revised, Action::RequestApproval(message)) => (
             Status::AwaitingApproval {
                 approval: Uuid::new_v4(),
             },
+            ActivityKind::ApprovalRequested,
+            "dux",
             message,
         ),
         _ => return Err(Fault::Storage("Invalid workflow transition".into())),
     };
     run.status = status;
     run.history.push(event.into());
-    Ok(())
+    Ok((kind, actor, event))
 }
 
 #[cfg(test)]
