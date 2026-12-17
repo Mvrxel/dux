@@ -1,9 +1,11 @@
+mod logo;
+
 use dux_client::Client;
 use dux_protocol::{Run, RunId, Status};
 use opentui::prelude::{
-    App, AppOptions, Color, Container, Edge, ScrollBox, Stylize, Text, View, Widget,
+    App, AppOptions, Color, Container, Edge, ScrollBox, Stylize, Text, View, Widget, WrapMode,
 };
-use std::{path::PathBuf, thread, time::Duration};
+use std::{cell::Cell, path::PathBuf, rc::Rc, thread, time::Duration};
 
 enum Update {
     Snapshot(Option<Run>),
@@ -53,6 +55,11 @@ fn mount(app: &App) {
         .child(&title.shrink(0.0))
         .child(&connection)
         .child(&status);
+    let welcome = Welcome {
+        large: Text::new(app, logo::LARGE.spans()).wrap(WrapMode::None),
+        small: Text::new(app, logo::SMALL.spans()).wrap(WrapMode::None),
+        idle: Rc::new(Cell::new(true)),
+    };
     let heading = Text::new(app, "").fg(theme.accent);
     let history = Text::new(app, "");
     let draft = Text::new(app, "").fg(theme.muted);
@@ -60,6 +67,8 @@ fn mount(app: &App) {
     let body = ScrollBox::new(app).grow(1.0).min_height(0).child(
         &View::new(app)
             .gap(1)
+            .child(&welcome.large)
+            .child(&welcome.small)
             .child(&heading)
             .child(&history)
             .child(&draft)
@@ -82,12 +91,15 @@ fn mount(app: &App) {
         .child(&header)
         .child(&body)
         .child(&shortcuts);
-    app.on_message(move |_, message: &Update| {
+    let message_welcome = welcome.clone();
+    app.on_message(move |cx, message: &Update| {
         let Update::Snapshot(snapshot) = message else {
             connection.set_text("Reconnecting");
             return;
         };
         connection.set_text("Live");
+        message_welcome.idle.set(snapshot.is_none());
+        message_welcome.fit(cx);
         let Some(run) = snapshot else {
             heading.set_text("Local workflows");
             history
@@ -119,13 +131,14 @@ fn mount(app: &App) {
         });
     });
 
-    update_layout(app, &status);
+    update_layout(app, &status, &welcome);
     let resize_status = status.clone();
-    app.on_resize(move |cx, _, _| update_layout(cx, &resize_status));
+    let resize_welcome = welcome.clone();
+    app.on_resize(move |cx, _, _| update_layout(cx, &resize_status, &resize_welcome));
     app.on_key(move |cx, key| {
         if key.matches("p") {
             cx.toggle_debug_overlay();
-            update_layout(cx, &status);
+            update_layout(cx, &status, &welcome);
         } else if key.matches("q") {
             cx.quit();
         } else if key.matches("up") {
@@ -136,7 +149,42 @@ fn mount(app: &App) {
     });
 }
 
-fn update_layout(app: &App, status: &Text) {
+/// The logo shown while no run is on screen, in the largest size the terminal has room for.
+#[derive(Clone)]
+struct Welcome {
+    large: Text,
+    small: Text,
+    idle: Rc<Cell<bool>>,
+}
+
+impl Welcome {
+    /// Rows the header, welcome text, shortcuts and gaps need around the logo.
+    const CHROME_ROWS: u16 = 14;
+    /// Columns taken by the root padding.
+    const CHROME_COLUMNS: u16 = 4;
+
+    fn fit(&self, app: &App) {
+        let (width, height) = app.size();
+        let overlay = if app.debug_overlay().is_some() {
+            OVERLAY_ROWS
+        } else {
+            0
+        };
+        let columns = width.saturating_sub(Self::CHROME_COLUMNS);
+        let rows = height
+            .saturating_sub(Self::CHROME_ROWS)
+            .saturating_sub(overlay);
+        let fits =
+            |logo: &logo::Logo| self.idle.get() && columns >= logo.columns && rows >= logo.rows;
+        let large = fits(&logo::LARGE);
+        self.large.visible(large);
+        self.small.visible(!large && fits(&logo::SMALL));
+    }
+}
+
+const OVERLAY_ROWS: u16 = 12;
+
+fn update_layout(app: &App, status: &Text, welcome: &Welcome) {
     const MIN_WIDTH: u16 = 42;
     const MIN_HEIGHT: u16 = 18;
     let (width, height) = app.size();
@@ -146,8 +194,13 @@ fn update_layout(app: &App, status: &Text) {
     } else {
         status.set_text(format!("{width} × {height}"));
     }
-    let overlay_rows = if app.debug_overlay().is_some() { 12 } else { 0 };
+    let overlay_rows = if app.debug_overlay().is_some() {
+        OVERLAY_ROWS
+    } else {
+        0
+    };
     app.root().padding_edge(Edge::Top, overlay_rows);
+    welcome.fit(app);
 }
 
 #[cfg(test)]
@@ -202,6 +255,39 @@ mod tests {
         let compact = app.text();
         assert!(compact.contains("32 × 8"));
         assert!(compact.contains("quit"));
+    }
+
+    #[test]
+    fn welcome_logo_fits_the_terminal_and_leaves_when_a_run_arrives() {
+        const LARGE_ROW: &str = "▄▟████████████▙▄   ▐████▘";
+        const SMALL_ROW: &str = "▗███▀▀▀█▙▐█▌";
+        let app = TestApp::new(80, 40);
+        mount(&app);
+        assert!(app.text().contains(LARGE_ROW), "{}", app.text());
+
+        app.resize(80, 24);
+        let screen = app.text();
+        assert!(screen.contains(SMALL_ROW), "{screen}");
+        assert!(!screen.contains(LARGE_ROW), "{screen}");
+
+        app.resize(32, 8);
+        assert!(!app.text().contains(SMALL_ROW), "{}", app.text());
+        assert!(app.text().contains("quit"));
+
+        app.resize(80, 24);
+        app.proxy()
+            .send(Update::Snapshot(Some(Run {
+                id: RunId(3),
+                task: "Ship".into(),
+                history: vec!["Task accepted".into()],
+                workflow: "solo".into(),
+                status: Status::Approved,
+                draft: "# Ship".into(),
+            })))
+            .expect("the UI should accept a message");
+        let screen = app.text();
+        assert!(!screen.contains(SMALL_ROW), "{screen}");
+        assert!(screen.contains("dux export 3"));
     }
 
     #[test]
