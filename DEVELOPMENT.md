@@ -24,6 +24,69 @@ The prebuilt library includes LGPL-licensed FFmpeg. Before distributing a
 binary, follow [OpenTUI's linking and distribution instructions](https://opentui.com/docs/bindings/rust/install)
 and include the notices and relinking information from the native archive.
 
+## Try a live workflow
+
+This first demo turns a goal and optional steps into a Markdown handoff.
+It runs entirely offline. The author and reviewer are deterministic rules.
+They do not call a model, edit the checkout or execute shell commands.
+
+Run `cargo run` in one terminal. In another terminal in this checkout, run
+
+```sh
+cargo run -- start "Keep tasks alive; Save work locally"
+```
+
+The terminal UI follows the newest run. Press **q** at any point to detach.
+Use the printed run number in place of `1` below. Reopen that run with
+`cargo run -- watch 1` and scroll with the arrow keys.
+
+Once the handoff is waiting, use the other terminal to read and approve it.
+
+```sh
+cargo run -- show 1
+cargo run -- approve 1
+cargo run -- export 1
+```
+
+Use `reject 1` to decline instead. The first valid decision wins. Export prints
+the approved Markdown to stdout. Drafts remain visible in the history.
+
+The default `reviewed` plugin checks for a step beginning with `test`, `verify`
+or `check`. It requests one revision if needed. The `solo` plugin sends the
+original draft directly for approval. Set `DUX_WORKFLOW=solo` for new runs or
+override it with `start --workflow reviewed "Goal; Test a retry"`. Each run
+keeps its workflow. Use the same `--request-id <UUID>` and inputs to retry a start.
+
+## Server and SQLite
+
+Clients start one local server per profile. Use `cargo run -- serve` to start it
+in the foreground or `cargo run -- stop` to shut it down. The next launch
+resumes unfinished runs. Restart the server after changing its code.
+
+On Unix, the default profile is `$XDG_STATE_HOME/dux` or `~/.local/state/dux`.
+On Windows it is `%LOCALAPPDATA%\dux`. Set `DUX_HOME` to an absolute private
+directory to use another profile. On Unix it must be owned by you with mode
+`0700`. Keep the profile private. It contains the database, its write-ahead
+log and a `server.json` file with a temporary loopback port and bearer token.
+
+The server alone writes `dux.db`. Inspect the current runs and ordered history
+with the SQLite shell in read-only mode.
+
+```sql
+SELECT id, workflow, state, task FROM runs ORDER BY id;
+SELECT step, message FROM history WHERE run_id = 1 ORDER BY step;
+```
+
+Local clients send authenticated HTTP requests under `/v1`. Submit a run to
+`POST /runs` with `task`, `workflow` and `request_id`. Read `GET /runs/{id}`
+or subscribe to `GET /runs/{id}/events` for server-sent events. `GET /events`
+follows the latest run and returns `null` while the profile is empty.
+Each connection starts with a full snapshot including the ordered history.
+A slow client can skip intermediate snapshots. Reconnect for the current one.
+Send the pending `approval` UUID and an `allow` boolean to
+`POST /runs/{id}/decision`. Only an approved run has a `GET /runs/{id}/handoff`
+export. Use `GET /health` to probe the server and `POST /stop` to shut it down.
+
 ## Check changes
 
 Run `./check.sh` for formatting, native setup, Clippy and tests. If the Rust tools are missing,
