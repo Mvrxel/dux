@@ -1,6 +1,5 @@
 mod bubble;
 mod dev_tools;
-mod logo;
 
 use bubble::{Dots, Tint, shape, tinted};
 use dux_client::Client;
@@ -38,10 +37,6 @@ const PRESSABLE: Color = Color::hex(0xdcdcdc);
 const ROOMY: f32 = 16.0;
 /// Columns the chat needs before the name sits in the middle of the header, with the title beside it.
 const CENTERED: f32 = 64.0;
-/// Rows the header, welcome message, composer and gaps need around the welcome logo.
-const LOGO_CHROME_ROWS: u16 = 16;
-/// Columns taken by the chat's side padding.
-const LOGO_CHROME_COLUMNS: u16 = 4;
 
 fn theme() -> Theme {
     Theme {
@@ -447,11 +442,7 @@ fn mount(app: &App, commands: mpsc::SyncSender<Command>, workflow: String) {
             .width(0)
             .min_width(0)
     };
-    let mark = Text::new(app, logo::MINI.spans())
-        .wrap(WrapMode::None)
-        .shrink(0.0)
-        .visible(false);
-    let beside = side().child(&title).child(&mark);
+    let beside = side().child(&title);
     let name = shape(app, THEIRS)
         .shrink(0.0)
         .child(&Text::new(app, "dux".bold()));
@@ -465,29 +456,23 @@ fn mount(app: &App, commands: mpsc::SyncSender<Command>, workflow: String) {
         .child(&name)
         .child(&side().justify(Justify::End).child(&live));
 
-    let logo_large = Text::new(app, logo::LARGE.spans()).wrap(WrapMode::None);
-    let logo_small = Text::new(app, logo::SMALL.spans()).wrap(WrapMode::None);
-    let welcome = View::new(app)
-        .gap(1)
-        .child(&logo_large)
-        .child(&logo_small)
-        .child(&reply(
-            &View::new(app).child(
-                &Markdown::new(app)
-                    .colors(MarkdownColors {
-                        text: INK,
-                        code: theme.accent,
-                        code_bg: THEIRS,
-                        ..MarkdownColors::from_theme(&theme)
-                    })
-                    .set_markdown(
-                        "**What should we work on?**\n\n\
+    let welcome = reply(
+        &View::new(app).child(
+            &Markdown::new(app)
+                .colors(MarkdownColors {
+                    text: INK,
+                    code: theme.accent,
+                    code_bg: THEIRS,
+                    ..MarkdownColors::from_theme(&theme)
+                })
+                .set_markdown(
+                    "**What should we work on?**\n\n\
                      Write the goal, then the steps after semicolons:\n\n\
                      - `Ship a fix; Reproduce the bug; Test the retry`\n\
                      - `Keep tasks alive; Save work locally`",
-                    ),
-            ),
-        ));
+                ),
+        ),
+    );
     let stamp = Text::new(app, "").fg(FAINT).align_self(Align::Center);
     let task = Text::new(app, "");
     let task_row = bubble(&task);
@@ -665,16 +650,6 @@ fn mount(app: &App, commands: mpsc::SyncSender<Command>, workflow: String) {
             pill.padding_y(space);
         }
         beside.grow(if rect.width >= CENTERED { 1.0 } else { 0.0 });
-        // The mark beside the name needs the three-row header and the title's half of it.
-        mark.visible(space == 1 && rect.width >= CENTERED);
-        // The welcome logo takes the largest size that leaves room for the rest of the chat.
-        let fits = |logo: &logo::Logo| {
-            rect.width >= f32::from(logo.columns + LOGO_CHROME_COLUMNS)
-                && rect.height >= f32::from(logo.rows + LOGO_CHROME_ROWS)
-        };
-        let large = fits(&logo::LARGE);
-        logo_large.visible(large);
-        logo_small.visible(!large && fits(&logo::SMALL));
     });
     dev_tools::mount(
         app,
@@ -819,38 +794,6 @@ mod tests {
             status,
             draft: "# Keep progress\n\n- [ ] Save".into(),
         })))
-    }
-
-    #[test]
-    fn welcome_logo_fits_the_terminal_and_leaves_when_a_run_arrives() {
-        const LARGE_ROW: &str = "▄▟████████████▙▄   ▐████▘";
-        const SMALL_ROW: &str = "▗███▀▀▀█▙▐█▌";
-        const MINI_ROW: &str = "▄▛▜█▘";
-        let (app, _sent) = chat(8);
-        app.resize(80, 44);
-        let screen = app.text();
-        assert!(screen.contains(LARGE_ROW), "{screen}");
-        assert!(screen.contains("What should we work on?"), "{screen}");
-
-        app.resize(80, 30);
-        let screen = app.text();
-        assert!(screen.contains(SMALL_ROW), "{screen}");
-        assert!(!screen.contains(LARGE_ROW), "{screen}");
-        assert!(screen.contains(MINI_ROW), "{screen}");
-        assert!(screen.contains("What should we work on?"), "{screen}");
-
-        app.resize(60, 20);
-        let screen = app.text();
-        assert!(!screen.contains(SMALL_ROW), "{screen}");
-        assert!(!screen.contains(MINI_ROW), "{screen}");
-        assert!(screen.contains("What should we work on?"), "{screen}");
-
-        app.resize(80, 30);
-        show(&app, run(7, Status::Drafted));
-        let screen = app.text();
-        assert!(!screen.contains(SMALL_ROW), "{screen}");
-        assert!(screen.contains(MINI_ROW), "{screen}");
-        assert!(screen.contains("Keep progress"), "{screen}");
     }
 
     #[test]
@@ -1028,7 +971,11 @@ mod tests {
                 }))),
             );
             assert_eq!(find(&app, "dux").0, before, "{}", app.text());
-            assert!(app.render().row(1).contains("#1  Keep"), "{}", app.text());
+            assert!(
+                app.render().row(1).contains("#1  Keep tasks"),
+                "{}",
+                app.text()
+            );
         }
     }
 
