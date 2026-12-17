@@ -66,7 +66,7 @@ class Session:
                 "-e", *self.tmux, "attach-session",
             ])
             wait_for(lambda: self.pane("list-clients"), "xterm to attach")
-        self.capture("empty", "Live", "dux")
+        self.capture("empty", "What should we work on?", "dux")
         if self.api("health") != "dux":
             raise SystemExit("Unexpected response from the dux health check")
 
@@ -82,21 +82,26 @@ class Session:
         self.pane("send-keys", "-l", "--", message)
         self.pane("send-keys", "--", "Enter")
 
-    def capture(self, name, *expected):
-        self.log(f"Capture {name} with {', '.join(expected)}")
+    def capture(self, name, *expected, absent=None):
+        criteria = ", ".join(expected)
+        if absent:
+            criteria += f" and without {absent}"
+        self.log(f"Capture {name} with {criteria}")
         text = ""
 
         def matches():
             nonlocal text
             text = self.pane("capture-pane", "-p")
-            return all(part in text for part in expected)
+            return all(part in text for part in expected) and (not absent or absent not in text)
 
         try:
-            wait_for(matches, repr(expected))
+            wait_for(matches, criteria)
         finally:
-            (self.output / f"{name}.txt").write_text(text)
             if self.screenshots and text:
                 time.sleep(0.1)
+                text = self.pane("capture-pane", "-p")
+            (self.output / f"{name}.txt").write_text(text)
+            if self.screenshots and text:
                 subprocess.run(
                     ["import", "-window", "verify-dux", self.output / f"{name}.png"],
                     check=True, timeout=5,
@@ -155,10 +160,10 @@ def workflow(session, plugin, task, allow, run_id=None):
 
     revised = ["Reviewer requested a verification step"] if plugin == "reviewed" else []
     session.press("C-t")
-    session.capture(f"{plugin}-updates", "Task accepted", "Ctrl+T to close", *revised)
+    session.capture(f"{plugin}-updates", "Task accepted", "▾", "Ctrl+T", *revised)
     session.press("C-t")
     session.press("C-o")
-    session.capture(f"{plugin}-draft", "☐", "Ctrl+O to close")
+    session.capture(f"{plugin}-draft", "☐", "▾  handoff.md", "Ctrl+O")
     session.press("C-o")
 
     if plugin == "reviewed":
@@ -167,7 +172,7 @@ def workflow(session, plugin, task, allow, run_id=None):
         session.press("Right")
         session.capture("activity", "Latest updates", f"#{run_id}  Awaiting approval")
         session.press("Escape")
-        session.capture("closed", "F12", "Approve it?")
+        session.capture("closed", "Approve it?", absent="Dev Tools")
 
     decision = "Approved" if allow else "Rejected"
     session.log(f"Decision for #{run_id} → {decision}")
@@ -225,6 +230,16 @@ def main():
                     session.press(key)
                     session.capture(f"step-{index}", expected)
             else:
+                session.press("F2")
+                session.capture("settings", "Theme", "Sunset", "Mode", "Chat width")
+                session.press("Enter")
+                session.capture("themes", "Choose theme", "Sunset ✓", "Type to filter")
+                session.press("Down")
+                session.capture("preview", "› Aurora", "Sunset ✓")
+                session.press("Escape")
+                session.capture("restored", "Sunset", "Chat width", absent="Choose theme")
+                session.press("Escape")
+                session.capture("home", "What should we work on?", absent="Chat width")
                 # The chat starts the first run of this fresh profile. Another client starts the second.
                 workflow(session, "reviewed", "Keep tasks alive; Save work locally", True, run_id=1)
                 workflow(session, "solo", "Skip this change; Remove a shortcut", False)

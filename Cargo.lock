@@ -353,6 +353,9 @@ dependencies = [
  "dux-client",
  "dux-protocol",
  "opentui",
+ "serde",
+ "serde_json",
+ "tempfile",
  "uuid",
 ]
 

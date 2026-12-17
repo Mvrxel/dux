@@ -1,20 +1,18 @@
 //! The chat's shapes: filled boxes with half-height caps and clipped corners, which read as rounded,
 //! and the dots that pulse while dux works.
 
+use super::theme::Styles;
 use opentui::{
     animation::Interpolate,
-    prelude::{App, Color, Component, Custom, Painter, Style, Widget},
+    prelude::{App, Color, Component, Custom, Painter, Style, Theme, Widget},
 };
-use std::{cell::Cell, f64::consts::TAU, rc::Rc, time::Duration};
+use std::{f64::consts::TAU, time::Duration};
 
-/// A shape's fill, shared with the handlers that recolor it.
-pub(super) type Tint = Rc<Cell<Color>>;
-
-pub(super) struct Shape(Tint);
+pub(super) struct Shape(pub Color);
 
 impl Component for Shape {
     fn paint(&self, painter: &mut Painter<'_>) {
-        let color = self.0.get();
+        let color = self.0;
         let (width, height) = painter.size();
         let (Ok(columns), Ok(right), Ok(bottom)) = (
             usize::try_from(width),
@@ -42,13 +40,12 @@ impl Component for Shape {
     }
 }
 
-/// A shape to put content in. `tint` recolors it; ask for a redraw after changing it.
-pub(super) fn tinted(app: &App, tint: &Tint) -> Custom<Shape> {
-    Custom::new(app, Shape(Rc::clone(tint))).padding_x(2)
-}
-
-pub(super) fn shape(app: &App, color: Color) -> Custom<Shape> {
-    tinted(app, &Rc::new(Cell::new(color)))
+pub(super) fn shape(app: &App, styles: &Styles, color: fn(Theme) -> Color) -> Custom<Shape> {
+    let shape = Custom::new(app, Shape(color(app.theme()))).padding_x(2);
+    styles.bind(&shape, move |shape, t| {
+        shape.update(|fill| fill.0 = color(t))
+    });
+    shape
 }
 
 /// Three dots that brighten in turn.
@@ -67,6 +64,11 @@ impl Dots {
             dim,
             bright,
         }
+    }
+
+    pub(super) fn recolor(&mut self, theme: Theme) {
+        self.dim = theme.highlight_bg;
+        self.bright = theme.foreground;
     }
 
     pub(super) fn advance(&mut self, by: Duration) {

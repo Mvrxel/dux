@@ -244,7 +244,8 @@ fn open_terminal(home: &Path, cwd: &Path, args: &[&str], expected: &Path) {
     let deadline = Instant::now() + Duration::from_secs(8);
     let mut screen = Vec::new();
     let mut output = (&mut terminal).take(64 * 1024);
-    while !screen.windows(4).any(|bytes| bytes == b"Live") {
+    let prompt = b"What should we work on?";
+    while !screen.windows(prompt.len()).any(|bytes| bytes == prompt) {
         assert!(Instant::now() < deadline, "client did not connect");
         match output.read_to_end(&mut screen) {
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
@@ -252,7 +253,10 @@ fn open_terminal(home: &Path, cwd: &Path, args: &[&str], expected: &Path) {
             }
             result => {
                 result.expect("read the terminal");
-                assert!(output.limit() > 0, "client never displayed its live status");
+                assert!(
+                    output.limit() > 0,
+                    "client never displayed the welcome prompt"
+                );
             }
         }
     }

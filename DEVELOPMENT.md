@@ -42,10 +42,52 @@ approve it or `n` to reject it. Any other message starts a new run with the
 `reviewed` workflow. The first valid decision wins.
 
 With a mouse, click the update count or the `handoff.md` card to open them,
-**Approve** or **Reject** to answer, and **↑** to send.
+**Approve** or **Reject** to answer, and **↑** to send. Click the example on
+the welcome screen to fill an empty composer. You can edit it before sending.
 
 A message that could not be sent returns to the composer with the reason.
 Sending the same text again starts it once.
+
+## Terminal settings
+
+Press **F2**, click **Settings**, or submit `/settings` in an empty composer.
+Use **↑** and **↓** to select a row. Press **Enter** or click to change it.
+**Esc** returns to the chat with your text intact.
+
+Open **Theme** or submit `/theme` to browse ten built-in themes and your own.
+Type to filter, use **↑** and **↓** to preview, then press **Enter** to save
+or **Esc** to restore your previous theme. The checkmark shows the saved
+choice. **Ctrl+U** clears the filter.
+
+**Mode** follows the terminal by default and uses dark colors if the
+terminal doesn't report a preference. Use **←** and **→** to choose Dark
+or Light explicitly. You can also switch the landscape to a pixel logo
+and expand the chat to the full terminal width. Small windows hide artwork
+and shortcut hints to keep the controls accessible.
+
+dux saves these choices in `$DUX_HOME/terminal.json`. To add a theme,
+save a file like `$DUX_HOME/themes/Ocean.json` and restart the terminal UI.
+
+```json
+{
+  "dark": {
+    "background": "#071721",
+    "panel": "#102735",
+    "element": "#204153",
+    "text": "#ebfaff",
+    "muted": "#94b6c8",
+    "accent": "#66e2d5",
+    "secondary": "#3274ba"
+  }
+}
+```
+
+Add a `light` object with the same fields for a second variant. A single
+variant applies to both modes. Colors accept `#rgb` or `#rrggbb`. The filename
+supplies the name, up to 32 ASCII letters, digits, spaces, hyphens or
+underscores. Use up to 64 themes of at most 64 KiB each. Settings shows
+a warning for invalid files or a duplicate name. If the saved theme is
+missing, dux uses Sunset. It leaves malformed preferences untouched.
 
 ## Connect ChatGPT
 
