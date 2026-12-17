@@ -102,13 +102,10 @@ impl Client {
         Ok(())
     }
 
-    /// Streams snapshots until the connection fails. Returns `Ok` once `keep` turns false, which it
-    /// checks on every server line, including keep-alives.
     pub fn follow(
         &self,
         id: Option<RunId>,
         mut update: impl FnMut(Option<Run>) -> Result<()>,
-        keep: impl Fn() -> bool,
     ) -> Result<()> {
         let route = id.map_or_else(|| "events".to_string(), |id| format!("runs/{id}/events"));
         let mut reader = BufReader::new(self.get(&route)?.into_reader());
@@ -120,9 +117,6 @@ impl Client {
             }
             if !line.ends_with('\n') {
                 return Err("Incomplete or oversized server event".into());
-            }
-            if !keep() {
-                return Ok(());
             }
             if let Some(data) = line.strip_prefix("data:") {
                 update(serde_json::from_str(data)?)?;

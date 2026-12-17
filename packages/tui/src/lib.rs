@@ -10,11 +10,7 @@ use std::{
     cell::RefCell,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::{
-        Arc,
-        atomic::{AtomicI64, Ordering},
-        mpsc,
-    },
+    sync::{Arc, mpsc},
     thread,
     time::Duration,
 };
@@ -24,14 +20,9 @@ const AMBER: Color = Color::hex(0xb45309);
 const WHITE: Color = Color::hex(0xffffff);
 const BUBBLE_BG: Color = Color::hex(0x3b2a12);
 const BUBBLE_FG: Color = Color::hex(0xf6dcb4);
-/// The follow target that means the newest run. Run numbers start at 1.
-const LATEST: i64 = 0;
 
 enum Update {
-    Snapshot {
-        following: i64,
-        run: Option<Arc<Run>>,
-    },
+    Snapshot(Option<Arc<Run>>),
     Offline,
     /// A message the server did not accept. `retry` holds a task and the request ID it was sent with.
     Failed {
@@ -45,87 +36,54 @@ enum Command {
     Decide { id: RunId, decision: Decision },
 }
 
-pub fn watch(
-    client: Client,
-    home: PathBuf,
-    id: Option<RunId>,
-    workflow: String,
-) -> opentui::Result<()> {
+pub fn watch(mut client: Client, home: PathBuf, workflow: String) -> opentui::Result<()> {
     let app = App::new(AppOptions::default())?;
-    let target = Arc::new(AtomicI64::new(id.map_or(LATEST, |id| id.0)));
     let (commands, queue) = mpsc::sync_channel(8);
-    mount(&app, Arc::clone(&target), commands, workflow);
-    let (proxy, followed, following_home) = (app.proxy(), Arc::clone(&target), home.clone());
-    thread::spawn(move || follow(client, &following_home, &followed, &proxy));
+    mount(&app, commands, workflow);
+    let (proxy, following) = (app.proxy(), home.clone());
+    thread::spawn(move || {
+        loop {
+            let result = client.follow(None, |run| {
+                Ok(proxy.send(Update::Snapshot(run.map(Arc::new)))?)
+            });
+            if result.is_err() && proxy.send(Update::Offline).is_err() {
+                return;
+            }
+            loop {
+                thread::sleep(Duration::from_secs(1));
+                if let Ok(next) = Client::discover(&following) {
+                    client = next;
+                    break;
+                }
+            }
+        }
+    });
     let proxy = app.proxy();
-    thread::spawn(move || deliver(&home, queue, &target, &proxy));
+    thread::spawn(move || deliver(&home, queue, &proxy));
     app.run()
 }
 
-/// Streams snapshots of the target run to the UI and reconnects after the server goes away.
-fn follow(mut client: Client, home: &Path, target: &AtomicI64, proxy: &AppProxy) {
-    loop {
-        let following = target.load(Ordering::Relaxed);
-        let id = (following != LATEST).then_some(RunId(following));
-        let result = client.follow(
-            id,
-            |run| {
-                Ok(proxy.send(Update::Snapshot {
-                    following,
-                    run: run.map(Arc::new),
-                })?)
-            },
-            || target.load(Ordering::Relaxed) == following,
-        );
-        if result.is_ok() {
-            continue;
-        }
-        if proxy.send(Update::Offline).is_err() {
-            return;
-        }
-        loop {
-            thread::sleep(Duration::from_secs(1));
-            if let Ok(next) = Client::discover(home) {
-                client = next;
-                break;
-            }
-        }
-    }
-}
-
-/// Sends what the user typed to the server, off the UI thread.
-fn deliver(home: &Path, queue: mpsc::Receiver<Command>, target: &AtomicI64, proxy: &AppProxy) {
+/// Sends what the user typed to the server, off the UI thread. The follower shows the result.
+fn deliver(home: &Path, queue: mpsc::Receiver<Command>, proxy: &AppProxy) {
     for command in queue {
-        let update = match command {
-            Command::Start(start) => {
-                let retry = (start.request_id, start.task.clone());
-                match Client::discover(home).and_then(|client| client.start(start)) {
-                    // A view opened on one run moves to the chat the user just started.
-                    Ok(run) if target.load(Ordering::Relaxed) != LATEST => {
-                        target.store(run.id.0, Ordering::Relaxed);
-                        Update::Snapshot {
-                            following: run.id.0,
-                            run: Some(Arc::new(run)),
-                        }
-                    }
-                    Ok(_) => continue,
-                    Err(error) => Update::Failed {
-                        retry: Some(retry),
-                        error: error.to_string(),
-                    },
-                }
-            }
-            Command::Decide { id, decision } => {
-                match Client::discover(home).and_then(|client| client.answer(id, decision)) {
-                    Ok(_) => continue,
-                    Err(error) => Update::Failed {
-                        retry: None,
-                        error: error.to_string(),
-                    },
-                }
-            }
+        let (retry, result) = match command {
+            Command::Start(start) => (
+                Some((start.request_id, start.task.clone())),
+                Client::discover(home).and_then(|client| client.start(start)),
+            ),
+            Command::Decide { id, decision } => (
+                None,
+                Client::discover(home).and_then(|client| client.answer(id, decision)),
+            ),
         };
-        if proxy.send(update).is_err() {
+        if let Err(error) = result
+            && proxy
+                .send(Update::Failed {
+                    retry,
+                    error: error.to_string(),
+                })
+                .is_err()
+        {
             return;
         }
     }
@@ -238,12 +196,12 @@ impl Chat {
             Some(true) => {
                 self.decision.set_text("Approve");
                 self.third_text
-                    .set_text(format!("Approved. Export it with dux export {}.", run.id));
+                    .set_text("Approved. The handoff is released for export.");
             }
             Some(false) => {
                 self.decision.set_text("Reject");
                 self.third_text
-                    .set_text("Rejected. Nothing will be exported.");
+                    .set_text("Rejected. The handoff will not be exported.");
             }
             None => (),
         }
@@ -265,7 +223,7 @@ fn answer(reply: &str) -> Option<bool> {
     }
 }
 
-fn mount(app: &App, target: Arc<AtomicI64>, commands: mpsc::SyncSender<Command>, workflow: String) {
+fn mount(app: &App, commands: mpsc::SyncSender<Command>, workflow: String) {
     let theme = app.theme();
     let avatar = || " D ".bg(AMBER).fg(WHITE).bold();
     let key = |label: &'static str| -> Span<'static> {
@@ -475,10 +433,7 @@ fn mount(app: &App, target: Arc<AtomicI64>, commands: mpsc::SyncSender<Command>,
                 }
                 state.borrow_mut().retry.clone_from(retry);
             }
-            Update::Snapshot { following, run } => {
-                if *following != target.load(Ordering::Relaxed) {
-                    return;
-                }
+            Update::Snapshot(run) => {
                 connection.set_text("● Live").fg(theme.success);
                 state.borrow_mut().run.clone_from(run);
                 chat.render(&state.borrow());
@@ -555,21 +510,16 @@ fn send(
 
 #[cfg(test)]
 mod tests {
-    use super::{Command, LATEST, Update, mount};
+    use super::{Command, Update, mount};
     use dux_protocol::{Run, RunId, Start, Status};
     use opentui::testing::TestApp;
-    use std::sync::{Arc, atomic::AtomicI64, mpsc};
+    use std::sync::{Arc, mpsc};
     use uuid::Uuid;
 
-    fn chat(following: i64, queue: usize) -> (TestApp, mpsc::Receiver<Command>) {
+    fn chat(queue: usize) -> (TestApp, mpsc::Receiver<Command>) {
         let app = TestApp::new(80, 30);
         let (commands, sent) = mpsc::sync_channel(queue);
-        mount(
-            &app,
-            Arc::new(AtomicI64::new(following)),
-            commands,
-            "solo".into(),
-        );
+        mount(&app, commands, "solo".into());
         (app, sent)
     }
 
@@ -587,22 +537,19 @@ mod tests {
     }
 
     fn run(id: i64, status: Status) -> Update {
-        Update::Snapshot {
-            following: LATEST,
-            run: Some(Arc::new(Run {
-                id: RunId(id),
-                task: "Keep progress".into(),
-                history: vec!["Task accepted".into(), "Draft ready for approval".into()],
-                workflow: "solo".into(),
-                status,
-                draft: "# Keep progress\n\n- [ ] Save".into(),
-            })),
-        }
+        Update::Snapshot(Some(Arc::new(Run {
+            id: RunId(id),
+            task: "Keep progress".into(),
+            history: vec!["Task accepted".into(), "Draft ready for approval".into()],
+            workflow: "solo".into(),
+            status,
+            draft: "# Keep progress\n\n- [ ] Save".into(),
+        })))
     }
 
     #[test]
     fn a_reply_answers_the_approval_on_screen_and_the_chat_survives_a_disconnect() {
-        let (app, sent) = chat(LATEST, 8);
+        let (app, sent) = chat(8);
         let approval = Uuid::new_v4();
         show(&app, run(7, Status::Drafted));
         let screen = app.text();
@@ -633,21 +580,15 @@ mod tests {
 
         show(&app, run(7, Status::Approved));
         let screen = app.text();
-        assert!(screen.contains("dux export 7"), "{screen}");
+        assert!(screen.contains("released for export"), "{screen}");
         assert!(screen.contains("Live"), "{screen}");
         assert!(!screen.contains("Approve it?"), "{screen}");
     }
 
     #[test]
     fn a_message_starts_a_task_and_a_failed_one_is_retried_under_the_same_request() {
-        let (app, sent) = chat(LATEST, 8);
-        show(
-            &app,
-            Update::Snapshot {
-                following: LATEST,
-                run: None,
-            },
-        );
+        let (app, sent) = chat(8);
+        show(&app, Update::Snapshot(None));
         assert!(app.text().contains("What should we work on?"));
         app.press("enter");
         assert!(
@@ -685,7 +626,7 @@ mod tests {
 
     #[test]
     fn a_full_queue_keeps_the_message_in_the_composer() {
-        let (app, sent) = chat(LATEST, 1);
+        let (app, sent) = chat(1);
         for task in ["One", "Two"] {
             app.type_text(task);
             app.press("enter");
@@ -698,8 +639,8 @@ mod tests {
     }
 
     #[test]
-    fn updates_and_the_draft_open_on_request_and_other_runs_are_ignored() {
-        let (app, _sent) = chat(LATEST, 8);
+    fn updates_and_the_draft_open_on_request() {
+        let (app, _sent) = chat(8);
         show(
             &app,
             run(
@@ -719,20 +660,11 @@ mod tests {
         let screen = app.text();
         assert!(screen.contains("Task accepted"), "{screen}");
         assert!(screen.contains("- [ ] Save"), "{screen}");
-
-        show(
-            &app,
-            Update::Snapshot {
-                following: 3,
-                run: None,
-            },
-        );
-        assert!(app.text().contains("#7  Keep progress"), "{}", app.text());
     }
 
     #[test]
     fn control_and_command_d_toggle_dev_tools_and_typing_leaves_them_closed() {
-        let (app, _sent) = chat(LATEST, 8);
+        let (app, _sent) = chat(8);
         let screen = app.text();
         assert!(screen.contains("Ctrl+D"), "{screen}");
         app.type_text("pd");
@@ -764,12 +696,7 @@ mod tests {
     fn resizing_docks_tools_above_the_chat_then_closes_them_if_they_no_longer_fit() {
         let app = TestApp::new(80, 24);
         let (commands, _sent) = mpsc::sync_channel(8);
-        mount(
-            &app,
-            Arc::new(AtomicI64::new(LATEST)),
-            commands,
-            "solo".into(),
-        );
+        mount(&app, commands, "solo".into());
         app.press("ctrl+d");
         let wide = app.render();
         assert!(wide.row(0).contains("dux"));
@@ -798,11 +725,8 @@ mod tests {
 
     #[test]
     fn activity_follows_updates_even_while_closed_and_preserves_the_chat() {
-        let (app, _sent) = chat(LATEST, 8);
-        let none = || Update::Snapshot {
-            following: LATEST,
-            run: None,
-        };
+        let (app, _sent) = chat(8);
+        let none = || Update::Snapshot(None);
         show(&app, none());
         app.press("ctrl+d");
         app.press("right");
@@ -831,22 +755,11 @@ mod tests {
     fn activity_keeps_only_the_nine_latest_updates_newest_first() {
         let app = TestApp::new(42, 18);
         let (commands, _sent) = mpsc::sync_channel(8);
-        mount(
-            &app,
-            Arc::new(AtomicI64::new(LATEST)),
-            commands,
-            "solo".into(),
-        );
+        mount(&app, commands, "solo".into());
         app.press("ctrl+d");
         app.press("right");
         for _ in 0..10 {
-            show(
-                &app,
-                Update::Snapshot {
-                    following: LATEST,
-                    run: None,
-                },
-            );
+            show(&app, Update::Snapshot(None));
             app.advance(std::time::Duration::from_secs(1));
         }
         let screen = app.text();

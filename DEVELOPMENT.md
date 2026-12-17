@@ -4,15 +4,19 @@ dux uses the [official OpenTUI bindings](https://opentui.com/docs/bindings/rust)
 
 ## Run
 
-Use stable Rust and Python 3.11 or newer. From a fresh checkout, run
+With stable Rust and Python 3.11 or newer, install `dux` from the checkout.
 
 ```sh
 python3 scripts/setup-opentui.py
-cargo run
+cargo install --locked --path packages/cli
 ```
 
-After setup, `cargo run` is enough. Press **Ctrl+D** to toggle dev tools
-or **Cmd+D** if your terminal forwards Command keys. Press **Ctrl+C** to quit.
+Use `dux` to open the current directory or `dux ~/code/my-project` to open
+another one. Use `dux --help` for usage and `dux --version` for the installed
+version. Press **Ctrl+C** to quit. Runs continue on the server.
+
+During development, use `cargo run` from the checkout after the setup step
+to try changes without reinstalling.
 
 The setup script downloads the matching native library from the
 [OpenTUI release](https://github.com/anomalyco/opentui/releases/tag/v0.9.18),
@@ -24,11 +28,28 @@ The prebuilt library includes LGPL-licensed FFmpeg. Before distributing a
 binary, follow [OpenTUI's linking and distribution instructions](https://opentui.com/docs/bindings/rust/install)
 and include the notices and relinking information from the native archive.
 
+## Chat
+
+Write a goal and press **Enter** to start a run. Add steps after semicolons.
+
+```text
+Keep tasks alive; Save work locally
+```
+
+The chat follows the latest run. Press **Ctrl+T** to read its updates and
+**Ctrl+O** to read the draft. Once the handoff is waiting, reply `y` to
+approve it or `n` to reject it. Any other message starts a new run with the
+`reviewed` workflow. The first valid decision wins.
+
+A message that could not be sent returns to the composer with the reason.
+Sending the same text again starts it once.
+
 ## Dev tools
 
-Open dev tools in the main view or `dux watch` with at least 42 columns and
-18 rows. Use **←** and **→** to switch panels and **Esc** to close. **↑**
-and **↓** still scroll the chat.
+Press **Ctrl+D** to toggle dev tools or **Cmd+D** if your terminal forwards
+Command keys. Dev tools need at least 42 columns and 18 rows. Use **←** and
+**→** to switch panels and **Esc** to close. **↑** and **↓** still scroll
+the chat.
 
 - **Performance** shows OpenTUI's frame rate, timings and updated cell counts.
 - **Activity** shows the last nine updates this terminal received, newest
@@ -62,51 +83,12 @@ Cargo discovers it through `packages/*`. Declare shared versions and local
 paths in the root `[workspace.dependencies]` and enable only the dependencies
 each package uses with `dependency-name.workspace = true`. Keep one root lockfile.
 
-## Try a live workflow
-
-This first demo turns a goal and optional steps into a Markdown handoff.
-It runs entirely offline. The author and reviewer are deterministic rules.
-They do not call a model, edit the checkout or execute shell commands.
-
-Run `cargo run` to open the chat. Write the goal and its steps, then press **Enter**.
-
-```text
-Keep tasks alive; Save work locally
-```
-
-The chat follows the newest run. Press **Ctrl+T** to read its updates and
-**Ctrl+O** to read the draft. Scroll with the arrow keys. Once the handoff is
-waiting, reply `y` to approve it or `n` to reject it. Any other message starts
-a new task. Press **Ctrl+C** at any point to detach. The run continues.
-
-Every step also works from another terminal in this checkout. Use the printed
-run number in place of `1` below.
-
-```sh
-cargo run -- start "Keep tasks alive; Save work locally"
-cargo run -- watch 1
-cargo run -- show 1
-cargo run -- approve 1
-cargo run -- export 1
-```
-
-`watch 1` reopens that run's chat. A task sent from there opens its own chat.
-
-Use `reject 1` to decline instead. The first valid decision wins. Export prints
-the approved Markdown to stdout. Drafts remain visible in the history.
-
-The default `reviewed` plugin checks for a step beginning with `test`, `verify`
-or `check`. It requests one revision if needed. The `solo` plugin sends the
-original draft directly for approval. Set `DUX_WORKFLOW=solo` for new runs or
-override it with `start --workflow reviewed "Goal; Test a retry"`. The chat
-uses `DUX_WORKFLOW` too. Each run keeps its workflow. Use the same
-`--request-id <UUID>` and inputs to retry a start.
-
 ## Server and SQLite
 
-Clients start one local server per profile. Use `cargo run -- serve` to start it
-in the foreground or `cargo run -- stop` to shut it down. The next launch
-resumes unfinished runs. Restart the server after changing its code.
+Opening dux starts one local server per profile. The terminal follows the
+latest run across all directories in that profile. Quitting disconnects the
+terminal and leaves the server running. After a server restart, unfinished
+runs resume automatically.
 
 On Unix, the default profile is `$XDG_STATE_HOME/dux` or `~/.local/state/dux`.
 On Windows it is `%LOCALAPPDATA%\dux`. Set `DUX_HOME` to an absolute private
@@ -121,6 +103,10 @@ with the SQLite shell in read-only mode.
 SELECT id, workflow, state, task FROM runs ORDER BY id;
 SELECT step, message FROM history WHERE run_id = 1 ORDER BY step;
 ```
+
+The offline demo workflows are available through the local API. The `solo`
+workflow drafts a Markdown handoff for approval. The `reviewed` workflow
+first checks for a verification step and adds one if needed.
 
 Local clients send authenticated HTTP requests under `/v1`. Submit a run to
 `POST /runs` with `task`, `workflow` and `request_id`. Read `GET /runs/{id}`
