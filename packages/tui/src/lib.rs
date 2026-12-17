@@ -39,7 +39,7 @@ const ROOMY: f32 = 16.0;
 /// Columns the chat needs before the name sits in the middle of the header, with the title beside it.
 const CENTERED: f32 = 64.0;
 /// Rows the header, welcome message, composer and gaps need around the welcome logo.
-const LOGO_CHROME_ROWS: u16 = 18;
+const LOGO_CHROME_ROWS: u16 = 16;
 /// Columns taken by the chat's side padding.
 const LOGO_CHROME_COLUMNS: u16 = 4;
 
