@@ -8,6 +8,11 @@
 - Test workflow decisions offline and test the public protocol across clients, including disconnects, stale approvals and restarts. Keep third-party execution isolated from trusted built-ins.
 - Keep names of reference projects out of comments, commits and pull requests. Describe the behavior in dux.
 
+# Verify dux
+
+- For terminal or workflow changes, use [verify-dux](.agents/skills/verify-dux/SKILL.md). Run `./scripts/verify-dux.py` from the checkout to build dux, exercise both offline workflows in a private profile and capture the live terminal. Use `--text-only` when screenshots are unnecessary.
+- Inspect the relevant PNGs, terminal text and `actions.txt` in the printed `target/verify-dux-*/` directory. Report what you exercised and link the evidence. The skill includes custom keyboard and terminal size checks.
+
 # Rust development
 
 - Keep workspace packages under `packages/`. Inherit the workspace lints and dependency versions. Use `cargo test -p <package>` for focused checks.
