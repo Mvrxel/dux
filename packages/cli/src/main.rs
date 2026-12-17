@@ -1,4 +1,5 @@
 mod daemon;
+mod login;
 
 use clap::{ArgAction, Command, arg, value_parser};
 use std::{env, path::PathBuf, process::ExitCode};
@@ -27,6 +28,19 @@ fn run() -> Result<()> {
             arg!([directory] "Defaults to the current directory")
                 .value_parser(value_parser!(PathBuf)),
         )
+        .args_conflicts_with_subcommands(true)
+        .disable_help_subcommand(true)
+        .subcommand(
+            Command::new("login")
+                .visible_alias("connect")
+                .about("Connect your ChatGPT plan")
+                .arg(arg!(--"no-browser" "Print the sign-in link without opening a browser")),
+        )
+        .subcommand(
+            Command::new("status").about("Show the connected ChatGPT account and plan access"),
+        )
+        .subcommand(Command::new("models").about("List models available with your ChatGPT plan"))
+        .subcommand(Command::new("logout").about("Disconnect ChatGPT and clear stored tokens"))
         .disable_help_flag(true)
         .disable_version_flag(true)
         .arg(arg!(--help "Show help").action(ArgAction::Help))
@@ -42,6 +56,14 @@ fn run() -> Result<()> {
         rustix::process::setsid()?;
         return dux_server::serve(&home);
     }
-    dux_tui::watch(daemon::connect(&home)?, home, WORKFLOW.into())?;
+    let client = daemon::connect(&home)?;
+    match args.subcommand() {
+        Some(("login", options)) => login::run(&client, options.get_flag("no-browser"))?,
+        Some(("status", _)) => println!("{}", client.account()?),
+        Some(("models", _)) => println!("{}", dux_client::chatgpt::model_list(&client.models()?)),
+        Some(("logout", _)) => println!("{}", client.logout()?),
+        Some((name, _)) => return Err(format!("unknown command {name}").into()),
+        None => dux_tui::watch(client, home, WORKFLOW.into())?,
+    }
     Ok(())
 }

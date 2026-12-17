@@ -1,3 +1,4 @@
+mod chatgpt;
 mod engine;
 
 use axum::{
@@ -25,44 +26,54 @@ use tokio::sync::{oneshot, watch};
 use uuid::Uuid;
 
 type Result<T> = std::result::Result<T, Fault>;
-type Job = Box<dyn FnOnce(&mut Engine) + Send>;
+type Job<S> = Box<dyn FnOnce(&mut S) + Send>;
+
+struct Worker<S>(mpsc::SyncSender<Job<S>>);
+
+impl<S> Clone for Worker<S> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
 
 #[derive(Clone)]
 struct Host {
-    queue: mpsc::SyncSender<Job>,
+    engine: Worker<Engine>,
     changed: watch::Sender<()>,
     shutdown: watch::Sender<bool>,
 }
 
-impl Host {
+impl<S: 'static> Worker<S> {
     async fn call<T: Send + 'static>(
         &self,
-        execute: impl FnOnce(&mut Engine) -> Result<T> + Send + 'static,
+        execute: impl FnOnce(&mut S) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         let (send, receive) = oneshot::channel();
-        self.queue
-            .try_send(Box::new(move |engine| {
-                if send.send(execute(engine)).is_err() {
+        self.0
+            .try_send(Box::new(move |state| {
+                if send.send(execute(state)).is_err() {
                     eprintln!("Client disconnected before receiving a reply");
                 }
             }))
             .map_err(|error| match error {
                 mpsc::TrySendError::Full(_) => Fault::Busy,
                 mpsc::TrySendError::Disconnected(_) => {
-                    Fault::Storage("Workflow worker disconnected".into())
+                    Fault::Storage("Server worker disconnected".into())
                 }
             })?;
         receive
             .await
             .map_err(|error| Fault::Storage(error.into()))?
     }
+}
 
+impl Host {
     async fn snapshot(&self, id: Option<RunId>) -> Result<Option<Run>> {
-        self.call(move |engine| engine.get(id)).await
+        self.engine.call(move |engine| engine.get(id)).await
     }
 }
 
-fn run_engine(mut engine: Engine, queue: mpsc::Receiver<Job>, changed: watch::Sender<()>) {
+fn run_engine(mut engine: Engine, queue: mpsc::Receiver<Job<Engine>>, changed: watch::Sender<()>) {
     const STEP: Duration = Duration::from_secs(1);
     let mut next = Instant::now() + STEP;
     loop {
@@ -89,6 +100,7 @@ impl IntoResponse for Fault {
             Self::Invalid(message) => (StatusCode::BAD_REQUEST, message),
             Self::Conflict(message) => (StatusCode::CONFLICT, message),
             Self::Busy => (StatusCode::SERVICE_UNAVAILABLE, "Server busy"),
+            Self::Provider(message) => (StatusCode::BAD_GATEWAY, message),
             Self::Storage(error) => {
                 eprintln!("Storage error: {error}");
                 (StatusCode::INTERNAL_SERVER_ERROR, "Storage error")
@@ -100,12 +112,13 @@ impl IntoResponse for Fault {
 
 async fn start(State(host): State<Host>, Json(input): Json<Start>) -> Result<Json<Run>> {
     let changed = host.changed.clone();
-    host.call(move |engine| {
-        let run = engine.start(input)?;
-        changed.send_replace(());
-        Ok(Json(run))
-    })
-    .await
+    host.engine
+        .call(move |engine| {
+            let run = engine.start(input)?;
+            changed.send_replace(());
+            Ok(Json(run))
+        })
+        .await
 }
 
 async fn decide(
@@ -114,12 +127,13 @@ async fn decide(
     Json(input): Json<Decision>,
 ) -> Result<Json<Run>> {
     let changed = host.changed.clone();
-    host.call(move |engine| {
-        let run = engine.decide(id, input)?;
-        changed.send_replace(());
-        Ok(Json(run))
-    })
-    .await
+    host.engine
+        .call(move |engine| {
+            let run = engine.decide(id, input)?;
+            changed.send_replace(());
+            Ok(Json(run))
+        })
+        .await
 }
 
 async fn show(State(host): State<Host>, Path(id): Path<RunId>) -> Result<Json<Run>> {
@@ -167,7 +181,7 @@ async fn events(host: Host, id: Option<RunId>) -> Result<Response> {
         .into_response())
 }
 
-fn routes(host: Host, token: Uuid) -> Router {
+fn routes(host: Host, token: Uuid, accounts: Router) -> Router {
     let expected = format!("Bearer {token}");
     Router::new()
         .route("/v1/health", get(|| async { "dux" }))
@@ -187,6 +201,8 @@ fn routes(host: Host, token: Uuid) -> Router {
                 StatusCode::NO_CONTENT
             }),
         )
+        .with_state(host)
+        .merge(accounts)
         .layer(DefaultBodyLimit::max(4096))
         .layer(middleware::from_fn(move |request: Request, next: Next| {
             let authorized = request
@@ -201,7 +217,6 @@ fn routes(host: Host, token: Uuid) -> Router {
                 }
             }
         }))
-        .with_state(host)
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -222,13 +237,15 @@ pub async fn serve(
     let (shutdown, mut stopping) = watch::channel(false);
     let worker = changed.clone();
     let thread = std::thread::spawn(move || run_engine(engine, receiver, worker));
+    let (accounts, account_worker) = chatgpt::routes(home);
     let router = routes(
         Host {
-            queue,
+            engine: Worker(queue),
             changed,
             shutdown,
         },
         endpoint.token,
+        accounts,
     );
     endpoint.publish(home)?;
     axum::serve(listener, router)
@@ -238,6 +255,7 @@ pub async fn serve(
             }
         })
         .await?;
+    account_worker.await?;
     thread
         .join()
         .map_err(|panic| format!("Workflow worker stopped unexpectedly: {panic:?}"))?;

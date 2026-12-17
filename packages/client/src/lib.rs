@@ -1,3 +1,5 @@
+pub mod chatgpt;
+
 use dux_local::{Endpoint, try_server_lock};
 use dux_protocol::{Decision, Run, RunId, Start, Status};
 use std::{
@@ -48,8 +50,12 @@ impl Client {
 
     fn get(&self, route: &str) -> Result<Body> {
         check(
+            route,
             self.agent
                 .get(self.url(route))
+                .config()
+                .timeout_recv_response(Some(response_timeout(route)))
+                .build()
                 .header("Authorization", self.authorization())
                 .call()?,
         )
@@ -57,8 +63,12 @@ impl Client {
 
     fn post(&self, route: &str, data: impl serde::Serialize) -> Result<Body> {
         check(
+            route,
             self.agent
                 .post(self.url(route))
+                .config()
+                .timeout_recv_response(Some(response_timeout(route)))
+                .build()
                 .header("Authorization", self.authorization())
                 .send_json(data)?,
         )
@@ -125,18 +135,35 @@ impl Client {
     }
 }
 
-fn check(mut response: Response<Body>) -> Result<Body> {
+fn response_timeout(route: &str) -> Duration {
+    Duration::from_secs(if route == "chatgpt/models" {
+        35
+    } else if route.starts_with("chatgpt/") {
+        30
+    } else {
+        5
+    })
+}
+
+fn check(route: &str, mut response: Response<Body>) -> Result<Body> {
     if !response.status().is_success() {
-        return Err(format!(
-            "{} {}",
-            response.status(),
-            response
-                .body_mut()
-                .with_config()
-                .limit(4096)
-                .read_to_string()?
-        )
-        .into());
+        let status = response.status();
+        let message = response
+            .body_mut()
+            .with_config()
+            .limit(4096)
+            .read_to_string()?;
+        if route.starts_with("chatgpt/") {
+            if status.as_u16() == 404 {
+                return Err(
+                    "ChatGPT commands require a newer server. Restart the dux server and try again.".into(),
+                );
+            }
+            if !message.is_empty() {
+                return Err(message.into());
+            }
+        }
+        return Err(format!("{status} {message}").into());
     }
     Ok(response.into_body())
 }

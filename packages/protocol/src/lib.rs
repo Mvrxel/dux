@@ -63,3 +63,68 @@ pub struct Run {
     pub history: Vec<String>,
     pub draft: String,
 }
+
+#[derive(Serialize, Deserialize)]
+pub struct Login {
+    pub id: Uuid,
+    pub url: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LoginRedirect {
+    pub url: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum Account {
+    SignedOut,
+    Connected {
+        email: Option<String>,
+        plan_enabled: bool,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Logout {
+    pub revocation_confirmed: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Model {
+    pub slug: String,
+    pub display_name: String,
+}
+
+impl fmt::Display for Account {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SignedOut => f.write_str("Signed out of ChatGPT"),
+            Self::Connected {
+                email,
+                plan_enabled,
+            } => {
+                f.write_str("Connected to ChatGPT")?;
+                if let Some(email) = email {
+                    write!(f, " as {email}")?;
+                }
+                if *plan_enabled {
+                    f.write_str("\nUsing ChatGPT plan · https://chatgpt.com/settings/usage")
+                } else {
+                    f.write_str("\nPlan access disabled. Sign in again and allow dux to use your ChatGPT plan.")
+                }
+            }
+        }
+    }
+}
+
+impl fmt::Display for Logout {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.revocation_confirmed {
+            f.write_str("Signed out of ChatGPT")
+        } else {
+            f.write_str("Signed out locally. Could not confirm revocation. Disconnect dux at https://chatgpt.com/settings/usage")
+        }
+    }
+}

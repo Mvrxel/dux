@@ -47,6 +47,44 @@ With a mouse, click the update count or the `handoff.md` card to open them,
 A message that could not be sent returns to the composer with the reason.
 Sending the same text again starts it once.
 
+## Connect ChatGPT
+
+Press **/** in the empty chat composer to see the account commands. Type a command
+and press **Enter**. Press **Esc** to return to the workflow.
+
+| Terminal UI | CLI | Action |
+| --- | --- | --- |
+| `/connect` | `dux login` | Sign in with ChatGPT and allow dux to use your plan |
+| `/status` | `dux status` | Show the saved account and whether you granted plan access |
+| `/models` | `dux models` | Fetch the models visible to that account |
+| `/logout` | `dux logout` | Revoke the session and remove local tokens |
+
+From the checkout, use `cargo run -- login` and the same pattern for the
+other commands. `dux connect` is an alias for `dux login`. To open a directory
+with the same name as a command, use a path such as `dux ./login` or
+`dux -- login`.
+
+Sign in with an [eligible ChatGPT plan](https://developers.openai.com/siwc/token-sharing-open-source).
+Open the link if the browser doesn't launch. Over SSH, press **y** in the
+terminal UI to copy the link, or use `dux login --no-browser`. If your
+browser can't reach the callback, copy the full URL from its address bar.
+Paste it directly into the waiting dux terminal. In the CLI, press **Enter**.
+Treat that URL as private. Never paste it into a chat or bug report.
+
+A sign-in link expires after five minutes. Starting another sign-in replaces
+the pending one. To cancel, press **Esc** in the terminal UI or type
+`cancel` and press **Enter** in the CLI.
+
+The server keeps one ChatGPT registration per dux profile. Use a separate
+`DUX_HOME` for another account or workspace. The private file `chatgpt.json`
+contains the registration and unencrypted OAuth tokens. Sign-out keeps
+the host and registration IDs for the next login. If dux cannot confirm
+revocation, disconnect it in [ChatGPT usage settings](https://chatgpt.com/settings/usage).
+
+Status shows the last verified grant and refreshes it near expiry. The model
+list comes from OpenAI. These commands do not send prompts or change the
+offline workflows.
+
 ## Dev tools
 
 Press **F12** to toggle dev tools. Dev tools need at least 42 columns and 18
@@ -119,6 +157,23 @@ A slow client can skip intermediate snapshots. Reconnect for the current one.
 Send the pending `approval` UUID and an `allow` boolean to
 `POST /runs/{id}/decision`. Only an approved run has a `GET /runs/{id}/handoff`
 export. Use `GET /health` to probe the server and `POST /stop` to shut it down.
+
+### ChatGPT account protocol
+
+Use the same local bearer token for all routes under `/v1/chatgpt`.
+`POST /login` returns a login ID and browser URL. Poll `GET /login/{id}`
+for a pending `null`, an account, or an error. For manual completion, send
+the full redirect as `{"url":"…"}` to `POST /login/{id}`. Cancel with
+`DELETE /login/{id}`. Read `GET /status` or `GET /models` and sign out with
+`POST /logout`. The server handles the token exchange and refresh. Clients
+receive no OAuth tokens.
+
+The server uses `aws-lc-rs` for secure randomness and the PKCE digest,
+`base64` for URL-safe encoding and `form_urlencoded` for OAuth parameters.
+`jsonwebtoken` verifies the signed identity against OpenAI's public keys.
+HTTPS uses the existing `ureq` client with Rustls enabled. The server saves
+credentials atomically with `tempfile`. Both clients launch the system
+browser through `open`.
 
 ## Check changes
 

@@ -1,4 +1,5 @@
 mod bubble;
+mod chatgpt;
 mod dev_tools;
 
 use bubble::{Dots, Tint, shape, tinted};
@@ -72,7 +73,8 @@ enum Command {
 pub fn watch(mut client: Client, home: PathBuf, workflow: String) -> opentui::Result<()> {
     let app = App::new(AppOptions::default())?;
     let (commands, queue) = mpsc::sync_channel(8);
-    mount(&app, commands, workflow);
+    let accounts = mount(&app, commands, workflow);
+    chatgpt::run(app.proxy(), home.clone(), accounts);
     let (proxy, following) = (app.proxy(), home.clone());
     thread::spawn(move || {
         loop {
@@ -209,7 +211,7 @@ impl Chat {
             for part in [&self.second, &self.decision_row, &self.third, &self.typing] {
                 part.show(false);
             }
-            self.input.placeholder("Message dux");
+            self.input.placeholder("Message · / ChatGPT");
             return;
         };
         let pending = state.pending().is_some();
@@ -293,7 +295,7 @@ impl Chat {
         self.input.placeholder(if pending {
             "Reply y to approve or n to reject"
         } else {
-            "Message dux"
+            "Message · / ChatGPT"
         });
     }
 }
@@ -393,7 +395,11 @@ fn button(
         .on_click(move |_, _| press())
 }
 
-fn mount(app: &App, commands: mpsc::SyncSender<Command>, workflow: String) {
+fn mount(
+    app: &App,
+    commands: mpsc::SyncSender<Command>,
+    workflow: String,
+) -> mpsc::Receiver<chatgpt::Command> {
     app.set_theme(theme());
     let theme = app.theme();
     let reply = |body: &View| {
@@ -638,6 +644,12 @@ fn mount(app: &App, commands: mpsc::SyncSender<Command>, workflow: String) {
         .shrink(0.0)
         .child(&input)
         .child(&send);
+    let chat_body = View::new(app)
+        .grow(1.0)
+        .min_height(0)
+        .child(&body)
+        .child(&notice)
+        .child(&composer);
     let conversation = View::new(app)
         .padding_x(2)
         .grow(1.0)
@@ -645,9 +657,7 @@ fn mount(app: &App, commands: mpsc::SyncSender<Command>, workflow: String) {
         .min_width(0)
         .child(&header)
         .child(&status)
-        .child(&body)
-        .child(&notice)
-        .child(&composer);
+        .child(&chat_body);
     // The header and the composer flatten to one row when the dev tools leave the chat only a few.
     // A narrow chat gives the title's half of the header to the connection.
     conversation.on_resize(move |_, rect| {
@@ -667,6 +677,7 @@ fn mount(app: &App, commands: mpsc::SyncSender<Command>, workflow: String) {
             (" Ctrl+O ", " draft "),
         ],
     );
+    let accounts = chatgpt::mount(app, &conversation, &chat_body, &input);
     app.focus(&input);
 
     let chat = Rc::new(Chat {
@@ -742,6 +753,9 @@ fn mount(app: &App, commands: mpsc::SyncSender<Command>, workflow: String) {
     }
 
     app.on_key_capture(move |cx, key| {
+        if !chat_body.is_visible() {
+            return;
+        }
         if key.matches("enter") {
             outbox.send();
         } else if key.matches("ctrl+t") {
@@ -761,6 +775,7 @@ fn mount(app: &App, commands: mpsc::SyncSender<Command>, workflow: String) {
         }
         cx.stop_propagation();
     });
+    accounts
 }
 
 #[cfg(test)]
