@@ -41,6 +41,9 @@ The chat follows the latest run. Press **Ctrl+T** to read its updates and
 approve it or `n` to reject it. Any other message starts a new run with the
 `reviewed` workflow. The first valid decision wins.
 
+With a mouse, click the update count or the `handoff.md` card to open them,
+**Approve** or **Reject** to answer, and **↑** to send.
+
 A message that could not be sent returns to the composer with the reason.
 Sending the same text again starts it once.
 
