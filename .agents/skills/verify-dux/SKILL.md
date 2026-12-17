@@ -1,0 +1,60 @@
+---
+name: verify-dux
+description: Run dux from this checkout, verify offline agent workflows and terminal interactions, and capture real terminal screenshots and text for UI changes, bug reports or demos.
+---
+
+# Verify dux
+
+## Launch
+
+Run from the repository root on Linux with stable Rust, Python 3.11+ and tmux.
+
+```sh
+./scripts/verify-dux.py
+```
+
+For PNGs the driver also needs Xvfb, xauth, xterm, a monospace font and
+ImageMagick's `import`. On Debian or Ubuntu the packages are `tmux xvfb xauth
+xterm fonts-dejavu-core imagemagick`. Use `--text-only` when you only need
+terminal text and workflow checks.
+
+The driver runs OpenTUI setup, builds the locked checkout and launches its
+binary in a private tmux session. Each invocation gets a fresh `DUX_HOME`.
+The author and reviewer use offline rules. Initial setup may download build
+dependencies. No model account or API key is needed.
+
+## Doctor
+
+Check the printed evidence directory's `actions.txt` for the binary path,
+terminal size and `GET /v1/health → 200`. The driver makes this authenticated
+read after `empty.txt` shows `dux` and `Live`. If a step times out, inspect
+the last screen and compare its visible text with the expected text. Rerun
+with `--text-only` to isolate a display problem.
+
+## Drive
+
+The default run follows two tasks through review, approval, export and
+rejection. It sends the first task and its approval in the chat. Another
+client starts and rejects the second. For a focused UI check, replace those tasks with a sequence of
+tmux key names and the text expected after each key.
+
+```sh
+./scripts/verify-dux.py --size 70x28 \
+  --press F12 'FPS:' --press Right 'Latest updates' --press Escape 'F12'
+```
+
+Choose text that appears only after the action. The driver waits up to ten
+seconds per screen. See the [feature map](features/README.md) for proof
+by feature and the [development guide](../../../DEVELOPMENT.md) for manual use.
+
+## Evidence and cleanup
+
+Open the relevant PNGs in the printed `target/verify-dux-*/` directory.
+Check clipping, colors and the position of shortcuts at the chosen size.
+Compare the matching text files with `actions.txt` and the exported
+`handoff.md`. Report the command, observed result and paths to the relevant
+artifacts. A text-only run leaves visual appearance unverified.
+
+The driver sends Ctrl+C, stops its private server and removes temporary state.
+Evidence survives cleanup, including the last screen on an expectation
+timeout. Keep profile files and bearer tokens out of reports.

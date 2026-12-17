@@ -76,8 +76,13 @@ impl Client {
         let Status::AwaitingApproval { approval } = self.show(id)?.status else {
             return Err("This run has no pending approval".into());
         };
+        self.answer(id, Decision { approval, allow })
+    }
+
+    /// Answers the approval the caller was shown. The server refuses it once that approval is stale.
+    pub fn answer(&self, id: RunId, decision: Decision) -> Result<Run> {
         Ok(self
-            .post(&format!("runs/{id}/decision"), Decision { approval, allow })?
+            .post(&format!("runs/{id}/decision"), decision)?
             .read_json()?)
     }
 
