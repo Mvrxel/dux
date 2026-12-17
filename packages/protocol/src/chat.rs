@@ -5,6 +5,8 @@ use uuid::Uuid;
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Prompt {
+    #[serde(default)]
+    pub skills: Vec<String>,
     pub request_id: Uuid,
     pub model: String,
     pub text: String,
@@ -15,6 +17,7 @@ impl Prompt {
         Self {
             request_id: Uuid::new_v4(),
             model: model.into(),
+            skills: Vec::new(),
             text: text.into(),
         }
     }
@@ -47,6 +50,8 @@ pub struct Message {
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Chat {
+    #[serde(default)]
+    pub skills: Vec<String>,
     pub model: String,
     pub attempt_id: Uuid,
     pub messages: Vec<Message>,
@@ -60,4 +65,10 @@ impl Chat {
             .filter(|m| m.role == Role::Assistant)
             .map_or("", |m| m.text.as_str())
     }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SkillInfo {
+    pub name: String,
+    pub description: String,
 }

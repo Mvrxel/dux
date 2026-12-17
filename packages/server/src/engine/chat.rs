@@ -10,10 +10,14 @@ pub(crate) struct Generation {
     pub id: RunId,
     pub attempt: Uuid,
     pub model: String,
-    pub messages: Vec<Message>,
+    pub directory: std::path::PathBuf,
+    pub skills: Vec<String>,
+    pub history: Vec<Vec<Message>>,
+    pub current: Vec<Message>,
 }
 
 pub(crate) enum Progress {
+    Context(String),
     Text(String),
     Completed,
     Failed(&'static str),
@@ -51,22 +55,29 @@ fn generation(db: &Connection, space: i64, run: &Run) -> Result<Generation> {
             history.push(previous.messages);
         }
     }
-    let mut messages: Vec<_> = history.into_iter().rev().flatten().collect();
-    messages.extend(
-        chat.messages
-            .iter()
-            .filter(|m| m.role == Role::User)
-            .cloned(),
-    );
+    history.reverse();
+    let current = chat
+        .messages
+        .iter()
+        .filter(|m| m.role == Role::User)
+        .cloned()
+        .collect();
     Ok(Generation {
         id: run.id,
         attempt: chat.attempt_id,
         model: chat.model.clone(),
-        messages,
+        directory: spaces::directory(db, space)?.into(),
+        skills: chat.skills.clone(),
+        history,
+        current,
     })
 }
 
 impl Engine {
+    pub(crate) fn directory(&self, space: i64) -> Result<std::path::PathBuf> {
+        Ok(spaces::directory(&self.db, space)?.into())
+    }
+
     pub(crate) fn prompt(
         &mut self,
         space: i64,
@@ -74,6 +85,22 @@ impl Engine {
     ) -> Result<(Run, Option<Generation>)> {
         spaces::directory(&self.db, space)?;
         super::validate_task(&input.text)?;
+        if input.skills.len() > 8
+            || input
+                .skills
+                .iter()
+                .any(|name| !crate::project::valid_name(name))
+            || input
+                .skills
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+                != input.skills.len()
+        {
+            return Err(Fault::Invalid(
+                "Select up to eight distinct skills by name.",
+            ));
+        }
         if input.model.is_empty()
             || input.model.len() > 128
             || !input
@@ -96,7 +123,10 @@ impl Engine {
             let run: Run = serde_json::from_str(&json)?;
             if spaces::owner(&self.db, run.id)? != Some(space)
                 || run.task != input.text
-                || !run.chat.as_ref().is_some_and(|c| c.model == input.model)
+                || !run
+                    .chat
+                    .as_ref()
+                    .is_some_and(|c| c.model == input.model && c.skills == input.skills)
             {
                 return Err(Fault::Conflict(
                     "Request ID already used for a different message",
@@ -133,6 +163,7 @@ impl Engine {
             chat: Some(Chat {
                 attempt_id: Uuid::new_v4(),
                 model: input.model,
+                skills: input.skills,
                 messages: vec![user, reply],
                 error: None,
             }),
@@ -167,6 +198,18 @@ impl Engine {
         }
         let tx = self.db.transaction()?;
         let transition = match update {
+            Progress::Context(sources) => {
+                run.history.push(sources.clone());
+                spaces::record(
+                    &tx,
+                    &run,
+                    ActivityKind::ContextLoaded,
+                    "dux",
+                    &sources,
+                    None,
+                )?;
+                None
+            }
             Progress::Text(text) => {
                 let message = chat.messages.last_mut().ok_or(Fault::Missing)?;
                 if message.text.len().saturating_add(text.len()) > MAX_ANSWER {

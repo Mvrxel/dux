@@ -1,6 +1,7 @@
 mod chat;
 mod chatgpt;
 mod engine;
+mod project;
 
 use axum::{
     Json, Router,
@@ -39,6 +40,7 @@ impl<S> Clone for Worker<S> {
 
 #[derive(Clone)]
 struct Host {
+    agent: std::sync::Arc<dyn dux_agent::Agent>,
     provider: std::sync::Arc<dyn chat::ModelProvider>,
     engine: Worker<Engine>,
     changed: watch::Sender<()>,
@@ -266,6 +268,7 @@ fn routes(host: Host, token: Uuid, accounts: Router) -> Router {
         .route("/v1/spaces", post(open_space))
         .route("/v1/spaces/{space}", get(space))
         .route("/v1/spaces/{space}/events", get(space_events))
+        .route("/v1/spaces/{space}/skills", get(project::skills))
         .route("/v1/spaces/{space}/messages", post(chat::send))
         .route("/v1/spaces/{space}/runs", post(start_in))
         .route("/v1/spaces/{space}/runs/{id}/steer", post(steer))
@@ -337,6 +340,7 @@ async fn run_server(
     let router = routes(
         Host {
             provider: std::sync::Arc::new(provider),
+            agent: std::sync::Arc::new(dux_agent::Dux),
             engine: Worker(queue),
             changed,
             shutdown,

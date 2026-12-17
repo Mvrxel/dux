@@ -17,7 +17,8 @@ const SETTINGS: &str = "/settings";
 const THEME: &str = "/theme";
 const EXIT: &str = "/exit";
 const HELP: &str = "/ commands    Esc back";
-const LOCAL: [(&str, &str); 5] = [
+const LOCAL: [(&str, &str); 6] = [
+    ("/skills", "List · /skill NAME to use"),
     ("/model NAME", "Enable chat · off to stop"),
     (SETTINGS, "Appearance"),
     (THEME, "Choose theme"),
@@ -55,6 +56,7 @@ pub(super) enum Command {
     Login,
     Status,
     Models,
+    Skills(i64),
     Logout,
     Redirect(String),
     Cancel,
@@ -103,6 +105,19 @@ fn perform(
     match command {
         Command::Status => return Ok(client.account()?.to_string()),
         Command::Models => return Ok(chatgpt::model_list(&client.models()?)),
+        Command::Skills(space) => {
+            let skills = client.chat(space).skills()?;
+            if skills.is_empty() {
+                return Ok("No skills found in .agents/skills.".to_owned());
+            }
+            let mut lines = vec!["Select with /skill NAME. Clear with /skill off.".to_owned()];
+            lines.extend(
+                skills
+                    .iter()
+                    .map(|s| format!("{}  ·  {}", s.name, s.description)),
+            );
+            return Ok(lines.join("\n"));
+        }
         Command::Logout => return Ok(client.logout()?.to_string()),
         Command::Login => (),
         Command::Cancel | Command::Redirect(_) => return Err("No pending sign-in.".into()),
@@ -223,6 +238,18 @@ pub(super) fn mount(
             cx.quit();
             return;
         }
+        if let Some(skill) = value.strip_prefix("/skill ") {
+            let mut chat = outbox.state.borrow_mut();
+            if chat.model.is_none() || chat.navigating {
+                info.set_text("Open a space and select /model NAME first.");
+                return;
+            }
+            chat.skill = (skill != "off").then(|| skill.trim().to_owned());
+            outbox.show_mode(&chat);
+            hide();
+            chat_input.focus();
+            return;
+        }
         if let Some(model) = value.strip_prefix("/model ") {
             let model = model.trim();
             if model.is_empty() || model.contains(char::is_whitespace) {
@@ -270,7 +297,15 @@ pub(super) fn mount(
             }
             return;
         }
-        let Some((command, progress)) = action(value) else {
+        let selected = if value == "/skills" {
+            Some((
+                Command::Skills(outbox.state.borrow().space),
+                "Loading skills…",
+            ))
+        } else {
+            action(value)
+        };
+        let Some((command, progress)) = selected else {
             info.set_text("Choose a command above or press Esc.");
             return;
         };
@@ -355,6 +390,8 @@ pub(super) fn mount(
             && (matches!(text, EXIT | SETTINGS | THEME | "/space" | "/spaces")
                 || text.starts_with("/space ")
                 || text.starts_with("/model ")
+                || text.starts_with("/skill ")
+                || text == "/skills"
                 || action(text).is_some())
         {
             pasted(cx, text);
