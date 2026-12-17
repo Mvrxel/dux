@@ -158,7 +158,7 @@ def workflow(session, plugin, task, allow, run_id=None):
     session.capture(f"{plugin}-updates", "Task accepted", "Ctrl+T to close", *revised)
     session.press("C-t")
     session.press("C-o")
-    session.capture(f"{plugin}-draft", "- [ ]", "Ctrl+O to close")
+    session.capture(f"{plugin}-draft", "☐", "Ctrl+O to close")
     session.press("C-o")
 
     if plugin == "reviewed":
