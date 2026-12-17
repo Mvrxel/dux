@@ -447,7 +447,11 @@ fn mount(app: &App, commands: mpsc::SyncSender<Command>, workflow: String) {
             .width(0)
             .min_width(0)
     };
-    let beside = side().child(&title);
+    let mark = Text::new(app, logo::MINI.spans())
+        .wrap(WrapMode::None)
+        .shrink(0.0)
+        .visible(false);
+    let beside = side().child(&title).child(&mark);
     let name = shape(app, THEIRS)
         .shrink(0.0)
         .child(&Text::new(app, "dux".bold()));
@@ -661,6 +665,8 @@ fn mount(app: &App, commands: mpsc::SyncSender<Command>, workflow: String) {
             pill.padding_y(space);
         }
         beside.grow(if rect.width >= CENTERED { 1.0 } else { 0.0 });
+        // The mark beside the name needs the three-row header and the title's half of it.
+        mark.visible(space == 1 && rect.width >= CENTERED);
         // The welcome logo takes the largest size that leaves room for the rest of the chat.
         let fits = |logo: &logo::Logo| {
             rect.width >= f32::from(logo.columns + LOGO_CHROME_COLUMNS)
@@ -819,6 +825,7 @@ mod tests {
     fn welcome_logo_fits_the_terminal_and_leaves_when_a_run_arrives() {
         const LARGE_ROW: &str = "▄▟████████████▙▄   ▐████▘";
         const SMALL_ROW: &str = "▗███▀▀▀█▙▐█▌";
+        const MINI_ROW: &str = "▄▛▜█▘";
         let (app, _sent) = chat(8);
         app.resize(80, 44);
         let screen = app.text();
@@ -829,17 +836,20 @@ mod tests {
         let screen = app.text();
         assert!(screen.contains(SMALL_ROW), "{screen}");
         assert!(!screen.contains(LARGE_ROW), "{screen}");
+        assert!(screen.contains(MINI_ROW), "{screen}");
         assert!(screen.contains("What should we work on?"), "{screen}");
 
         app.resize(60, 20);
         let screen = app.text();
         assert!(!screen.contains(SMALL_ROW), "{screen}");
+        assert!(!screen.contains(MINI_ROW), "{screen}");
         assert!(screen.contains("What should we work on?"), "{screen}");
 
         app.resize(80, 30);
         show(&app, run(7, Status::Drafted));
         let screen = app.text();
         assert!(!screen.contains(SMALL_ROW), "{screen}");
+        assert!(screen.contains(MINI_ROW), "{screen}");
         assert!(screen.contains("Keep progress"), "{screen}");
     }
 
@@ -1018,11 +1028,7 @@ mod tests {
                 }))),
             );
             assert_eq!(find(&app, "dux").0, before, "{}", app.text());
-            assert!(
-                app.render().row(1).contains("#1  Keep tasks"),
-                "{}",
-                app.text()
-            );
+            assert!(app.render().row(1).contains("#1  Keep"), "{}", app.text());
         }
     }
 

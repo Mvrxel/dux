@@ -75,6 +75,20 @@ bbbbbbssssssss
     rows: 7,
 };
 
+/// Three rows, to sit beside the name in the header.
+pub const MINI: Logo = Logo {
+    art: "
+   ▞▞
+▄▛▜█▘
+█▙██▖",
+    mask: "
+   ss
+bbbss
+bbsss",
+    columns: 5,
+    rows: 3,
+};
+
 impl Logo {
     /// The art as runs of one colour each, so the stem and bowl keep their own colours.
     pub fn spans(&self) -> Vec<Span<'static>> {
@@ -95,7 +109,7 @@ impl Logo {
 
 #[cfg(test)]
 mod tests {
-    use super::{LARGE, Logo, SMALL};
+    use super::{LARGE, Logo, MINI, SMALL};
 
     fn check(logo: &Logo) {
         let art: Vec<&str> = logo.art.lines().skip(1).collect();
@@ -126,5 +140,6 @@ mod tests {
     fn every_cell_of_the_art_has_a_colour_and_the_declared_size() {
         check(&LARGE);
         check(&SMALL);
+        check(&MINI);
     }
 }
