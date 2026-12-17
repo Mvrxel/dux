@@ -1,8 +1,5 @@
-use crate::{
-    Result,
-    client::Client,
-    protocol::{Run, RunId, Status},
-};
+use dux_client::Client;
+use dux_protocol::{Run, RunId, Status};
 use opentui::prelude::{
     App, AppOptions, Color, Container, Edge, ScrollBox, Stylize, Text, View, Widget,
 };
@@ -13,7 +10,7 @@ enum Update {
     Offline,
 }
 
-pub fn watch(mut client: Client, home: PathBuf, id: Option<RunId>) -> Result<()> {
+pub fn watch(mut client: Client, home: PathBuf, id: Option<RunId>) -> opentui::Result<()> {
     let app = App::new(AppOptions::default())?;
     mount(&app);
     let proxy = app.proxy();
@@ -32,8 +29,7 @@ pub fn watch(mut client: Client, home: PathBuf, id: Option<RunId>) -> Result<()>
             }
         }
     });
-    app.run()?;
-    Ok(())
+    app.run()
 }
 
 fn mount(app: &App) {
@@ -157,7 +153,7 @@ fn update_layout(app: &App, status: &Text) {
 #[cfg(test)]
 mod tests {
     use super::{Update, mount};
-    use crate::protocol::{Run, RunId, Status};
+    use dux_protocol::{Run, RunId, Status};
     use opentui::testing::TestApp;
     use uuid::Uuid;
 

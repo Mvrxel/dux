@@ -1,9 +1,10 @@
-use crate::Result;
 use serde::{Deserialize, Serialize};
-use std::fs::{self, File};
+use std::fs::{self, File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::{env, io};
 use uuid::Uuid;
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 pub fn home() -> Result<PathBuf> {
     let path = match env::var_os("DUX_HOME") {
@@ -52,6 +53,15 @@ pub fn lock(path: &Path) -> io::Result<File> {
         .create(true)
         .truncate(false)
         .open(path)
+}
+
+pub fn try_server_lock(home: &Path) -> io::Result<Option<File>> {
+    let lease = lock(&home.join("server.lock"))?;
+    match lease.try_lock() {
+        Ok(()) => Ok(Some(lease)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(error)) => Err(error),
+    }
 }
 
 #[derive(Serialize, Deserialize)]

@@ -15,9 +15,16 @@ def changed(*paths):
 
 event = json.load(sys.stdin)
 command = ["./check.sh"]
-if changed("Cargo.toml", "Cargo.lock", "deny.toml", "scripts/setup-opentui.py"):
+if changed(":(glob)**/Cargo.toml", "Cargo.lock", "deny.toml", "scripts/setup-opentui.py"):
     command.append("--deps")
-elif not changed("*.rs", "clippy.toml", "check.sh", ".cargo", "rust-toolchain*"):
+elif not changed(
+    "*.rs",
+    ":(glob)**/clippy.toml",
+    "check.sh",
+    "scripts/check-workspace.py",
+    ".cargo",
+    "rust-toolchain*",
+):
     sys.exit(0)
 
 try:

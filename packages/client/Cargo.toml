@@ -1,0 +1,15 @@
+[package]
+name = "dux-client"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+dux-local.workspace = true
+dux-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ureq.workspace = true

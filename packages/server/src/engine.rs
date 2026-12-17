@@ -1,7 +1,5 @@
-use crate::{
-    protocol::{Decision, Run, RunId, Start, Status},
-    workflow::{self, Action},
-};
+use dux_protocol::{Decision, Run, RunId, Start, Status};
+use dux_workflows::Action;
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
@@ -89,7 +87,7 @@ impl Engine {
                 "Supply a single-line task of up to 512 bytes",
             ));
         }
-        if workflow::find(&start.workflow).is_none() {
+        if dux_workflows::find(&start.workflow).is_none() {
             return Err(Fault::Invalid("Unknown workflow"));
         }
         let tx = self.0.transaction()?;
@@ -143,7 +141,7 @@ impl Engine {
         let tx = self.0.transaction()?;
         for snapshot in pending {
             let mut run: Run = serde_json::from_str(&snapshot)?;
-            let action = workflow::find(&run.workflow)
+            let action = dux_workflows::find(&run.workflow)
                 .and_then(|plugin| (plugin.next)(&run))
                 .ok_or_else(|| Fault::Storage("Invalid workflow state".into()))?;
             advance(&mut run, action)?;

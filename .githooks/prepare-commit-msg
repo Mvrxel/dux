@@ -6,7 +6,7 @@ trap 'rm -rf -- "$snapshot"' EXIT
 git checkout-index --all --ignore-skip-worktree-bits --prefix="$snapshot/"
 
 set --
-if ! git diff --cached --quiet -- Cargo.toml Cargo.lock deny.toml scripts/setup-opentui.py; then
+if ! git diff --cached --quiet -- ':(glob)**/Cargo.toml' Cargo.lock deny.toml scripts/setup-opentui.py; then
     set -- --deps
 fi
 

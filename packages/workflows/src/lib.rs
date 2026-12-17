@@ -1,4 +1,4 @@
-use crate::protocol::{Run, Status};
+use dux_protocol::{Run, Status};
 
 pub enum Action {
     Draft(String),
