@@ -77,6 +77,11 @@ class Session:
         self.log(f"Press {key}")
         self.pane("send-keys", "--", key)
 
+    def send(self, message):
+        self.log(f"Send {message!r} in the chat")
+        self.pane("send-keys", "-l", "--", message)
+        self.pane("send-keys", "--", "Enter")
+
     def capture(self, name, *expected):
         self.log(f"Capture {name} with {', '.join(expected)}")
         text = ""
@@ -131,28 +136,46 @@ class Session:
                 wait_for(lambda: not self.endpoint.exists(), "the private server to stop")
 
 
-def workflow(session, plugin, task, allow):
+def workflow(session, plugin, task, allow, run_id=None):
+    """Follows one task to a decision, through the chat when `run_id` names the run it will start."""
+    chat = run_id is not None
     session.log(f"Start {plugin} workflow with {task!r}")
-    run = json.loads(session.api("runs", {
-        "task": task, "workflow": plugin, "request_id": str(uuid.uuid4()),
-    }))
-    path = f"runs/{run['id']}"
-    session.capture(f"{plugin}-pending", f"#{run['id']}", plugin, "Awaiting approval")
+    if chat:
+        session.send(task)
+    else:
+        run_id = json.loads(session.api("runs", {
+            "task": task, "workflow": plugin, "request_id": str(uuid.uuid4()),
+        }))["id"]
+    path = f"runs/{run_id}"
+    session.capture(f"{plugin}-pending", f"#{run_id}", "Approve it?")
     pending = json.loads(session.api(path))
+    if (pending["task"], pending["workflow"]) != (task, plugin):
+        raise SystemExit(f"Run #{run_id} is not the {plugin} task that was sent")
     session.api(f"{path}/handoff", expected=409)
+
+    revised = ["Reviewer requested a verification step"] if plugin == "reviewed" else []
+    session.press("C-t")
+    session.capture(f"{plugin}-updates", "Task accepted", "Ctrl+T to close", *revised)
+    session.press("C-t")
+    session.press("C-o")
+    session.capture(f"{plugin}-draft", "- [ ]", "Ctrl+O to close")
+    session.press("C-o")
 
     if plugin == "reviewed":
         session.press("C-d")
         session.capture("performance", "FPS:")
         session.press("Right")
-        session.capture("activity", "Latest updates", f"#{run['id']}  Awaiting approval")
+        session.capture("activity", "Latest updates", f"#{run_id}  Awaiting approval")
         session.press("Escape")
-        session.capture("closed", "Ctrl+D", "Awaiting approval")
+        session.capture("closed", "Ctrl+D", "Approve it?")
 
     decision = "Approved" if allow else "Rejected"
-    session.log(f"Decision for #{run['id']} → {decision}")
-    session.api(f"{path}/decision", {"approval": pending["approval"], "allow": allow})
-    session.capture(decision.lower(), f"#{run['id']}", decision)
+    session.log(f"Decision for #{run_id} → {decision}")
+    if chat:
+        session.send("y" if allow else "n")
+    else:
+        session.api(f"{path}/decision", {"approval": pending["approval"], "allow": allow})
+    session.capture(decision.lower(), f"#{run_id}", decision)
     result = session.api(f"{path}/handoff", expected=200 if allow else 409)
     if allow:
         (session.output / "handoff.md").write_text(result)
@@ -202,10 +225,11 @@ def main():
                     session.press(key)
                     session.capture(f"step-{index}", expected)
             else:
-                workflow(session, "reviewed", "Keep tasks alive; Save work locally", True)
+                # The chat starts the first run of this fresh profile. Another client starts the second.
+                workflow(session, "reviewed", "Keep tasks alive; Save work locally", True, run_id=1)
                 workflow(session, "solo", "Skip this change; Remove a shortcut", False)
-            session.press("q")
-            wait_for(lambda: not session.running(), "q to close dux")
+            session.press("C-c")
+            wait_for(lambda: not session.running(), "Ctrl+C to close dux")
         finally:
             session.close()
     print(f"Passed. Evidence in {output}")
