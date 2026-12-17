@@ -449,15 +449,9 @@ fn mount(
             .min_width(0)
     };
     let beside = side().child(&title);
-    let name = shape(app, THEIRS).shrink(0.0).child(&Text::new(
-        app,
-        vec![
-            "▐".fg(AMBER),
-            "D".bg(AMBER).fg(WHITE).bold(),
-            "▌".fg(AMBER),
-            " dux".bold(),
-        ],
-    ));
+    let name = shape(app, THEIRS)
+        .shrink(0.0)
+        .child(&Text::new(app, "dux".bold()));
     let live = shape(app, THEIRS).shrink(0.0).child(&connection);
     let header = View::new(app)
         .row()

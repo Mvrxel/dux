@@ -1,4 +1,14 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#d97706"/>
-  <text x="32" y="32" dy="0.35em" text-anchor="middle" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="32" font-weight="600" fill="#ffffff">D</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="comment-stem" x1="385" y1="30" x2="355" y2="437" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#ff8321"/>
+      <stop offset="1" stop-color="#ff4924"/>
+    </linearGradient>
+    <linearGradient id="comment-bowl" x1="78" y1="340" x2="333" y2="244" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#ff3349"/>
+      <stop offset="1" stop-color="#a70935"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#comment-stem)" d="M321 37 Q352 44 384 42 L327 227 L347 255 L413 39 Q447 33 479 19 L379 344 C371 370 375 388 398 388 C417 388 441 374 463 357 C431 420 366 455 306 455 C270 455 245 444 235 414 L218 382 L240 348 L312 114 C320 88 324 61 321 37 Z"/>
+  <path fill="url(#comment-bowl)" d="M223 151 C306 151 356 205 356 290 C343 241 309 218 275 218 C214 218 144 290 144 350 C144 372 155 384 174 384 C194 384 217 370 240 348 C232 374 228 393 235 414 C201 440 165 455 125 455 C65 455 30 414 30 353 C30 245 117 151 223 151 Z"/>
 </svg>
