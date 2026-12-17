@@ -35,7 +35,8 @@ Rerun with `--text-only` to isolate a display problem.
 
 The default run previews a theme in Settings, cancels it, then follows two tasks through
 review, approval, export and rejection. It sends the first task and its
-approval in the chat. Another client starts and rejects the second. For a
+approval in the chat. Another client starts and rejects the second. The driver browses earlier tasks,
+steers a task in another space and returns to the original space. For a
 focused UI check, replace those tasks with a sequence of tmux key names
 and the text expected after each key.
 

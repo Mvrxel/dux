@@ -19,8 +19,10 @@ fn help_and_version_work_without_a_profile() {
         .expect("help must run");
     assert!(output.status.success());
     let help = String::from_utf8(output.stdout).expect("help should be readable");
-    assert!(help.contains("dux [directory]"));
-    assert!(help.contains("--help") && help.contains("--version"));
+    assert!(help.contains("dux [OPTIONS] [directory]"));
+    assert!(
+        help.contains("--space <NAME>") && help.contains("--help") && help.contains("--version")
+    );
     for command in ["login", "connect", "status", "models", "logout"] {
         assert!(help.contains(command), "{help}");
     }
@@ -65,7 +67,9 @@ fn invalid_directories_and_extra_arguments_fail_before_startup() {
             .output()
             .expect("dux must launch");
         assert!(!output.status.success());
-        assert!(String::from_utf8_lossy(&output.stderr).contains("Usage: dux [directory]"));
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("Usage: dux [OPTIONS] [directory]")
+        );
     }
     assert!(!root.path().join("profile").exists());
 }

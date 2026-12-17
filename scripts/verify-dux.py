@@ -148,7 +148,8 @@ def workflow(session, plugin, task, allow, run_id=None):
     if chat:
         session.send(task)
     else:
-        run_id = json.loads(session.api("runs", {
+        space = json.loads(session.api("spaces", {"directory": str(ROOT), "name": "default"}))
+        run_id = json.loads(session.api(f"spaces/{space['id']}/runs", {
             "task": task, "workflow": plugin, "request_id": str(uuid.uuid4()),
         }))["id"]
     path = f"runs/{run_id}"
@@ -186,6 +187,34 @@ def workflow(session, plugin, task, allow, run_id=None):
         (session.output / "handoff.md").write_text(result)
         if result != pending["draft"] or "Verify the result" not in result:
             raise SystemExit("Export did not match the reviewed draft with a verification step")
+
+
+def spaces(session):
+    session.press("C-p")
+    session.capture("earlier", "#1", "released for export", "Ctrl+L latest")
+    session.press("C-l")
+    session.capture("latest", "#2", "Rejected")
+    session.send("/space qa")
+    session.capture("qa-empty", "qa", "What should we work on?")
+    session.send("Check login; Test storage")
+    session.capture("qa-running", "#3", "Check login")
+    session.press("C-r")
+    session.capture("steering", "Steering #3")
+    session.send("Check Safari")
+    session.capture("steered", "Check Safari", "Approve it?")
+    session.press("C-o")
+    session.capture("updated-draft", "☐ Check Safari")
+    session.press("C-o")
+    session.press("C-t")
+    session.capture("qa-activity", "Activity", "Check Safari", "Ctrl+R")
+    session.press("Escape")
+    session.capture("qa-chat", "▸", "Ctrl+T", absent="Ctrl+R")
+    session.send("/spaces")
+    session.capture("spaces", "default", "● qa")
+    session.send("default")
+    session.capture("restored", "default", "#2", "Rejected")
+    if "Check Safari" in session.pane("capture-pane", "-p"):
+        raise SystemExit("A follow-up leaked into another space")
 
 
 def main():
@@ -237,12 +266,13 @@ def main():
                 session.press("Down")
                 session.capture("preview", "› Aurora", "Sunset ✓")
                 session.press("Escape")
-                session.capture("restored", "Sunset", "Chat width", absent="Choose theme")
+                session.capture("theme-restored", "Sunset", "Chat width", absent="Choose theme")
                 session.press("Escape")
                 session.capture("home", "What should we work on?", absent="Chat width")
                 # The chat starts the first run of this fresh profile. Another client starts the second.
                 workflow(session, "reviewed", "Keep tasks alive; Save work locally", True, run_id=1)
                 workflow(session, "solo", "Skip this change; Remove a shortcut", False)
+                spaces(session)
             session.press("C-c")
             wait_for(lambda: not session.running(), "Ctrl+C to close dux")
         finally:

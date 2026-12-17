@@ -17,11 +17,17 @@ const PAGE: usize = 10;
 fn shortcuts(app: &App, styles: &Styles) -> View {
     let keys = View::new(app).row().padding_x(1);
     for column in [
-        [("/", "Commands"), ("F12", "Dev tools"), ("Ctrl+C", "Quit")],
         [
-            ("Ctrl+T", "Updates"),
+            ("/", "Commands"),
+            ("F12", "Dev tools"),
+            ("Ctrl+R", "Steer"),
+            ("Ctrl+C", "Quit"),
+        ],
+        [
+            ("Ctrl+T", "Activity"),
             ("Ctrl+O", "Draft"),
-            ("↑ ↓", "Scroll"),
+            ("Ctrl+P", "Previous"),
+            ("Ctrl+L", "Latest"),
         ],
     ] {
         let list = View::new(app).grow(1.0);
@@ -258,7 +264,7 @@ impl Settings {
         self.about
             .visible(!picking && spacious && rect.width >= 36.0);
         self.help
-            .visible(!picking && rect.height >= 21.0 && rect.width >= 38.0);
+            .visible(!picking && rect.height >= 22.0 && rect.width >= 38.0);
         self.options.visible(!picking);
         self.list.visible(picking);
         self.search.visible(picking);

@@ -1,7 +1,7 @@
 pub mod chatgpt;
 
 use dux_local::{Endpoint, try_server_lock};
-use dux_protocol::{Decision, Run, RunId, Start, Status};
+use dux_protocol::{Decision, OpenSpace, Run, RunId, Space, SpaceSnapshot, Start, Status, Steer};
 use std::{
     io::{self, BufRead, BufReader, Read},
     path::Path,
@@ -112,18 +112,74 @@ impl Client {
         Ok(())
     }
 
+    pub fn open_space(&self, directory: &Path, name: &str) -> Result<Space> {
+        Ok(self
+            .post(
+                "spaces",
+                OpenSpace {
+                    directory: directory.to_owned(),
+                    name: name.to_owned(),
+                },
+            )?
+            .read_json()?)
+    }
+
+    pub fn space(&self, id: i64, focus: Option<RunId>) -> Result<SpaceSnapshot> {
+        Ok(self
+            .get(&format!("spaces/{id}{}", focus_query(focus)))?
+            .read_json()?)
+    }
+
+    pub fn start_in(&self, space: i64, start: Start) -> Result<Run> {
+        Ok(self
+            .post(&format!("spaces/{space}/runs"), start)?
+            .read_json()?)
+    }
+
+    pub fn steer(&self, space: i64, id: RunId, steer: Steer) -> Result<Run> {
+        Ok(self
+            .post(&format!("spaces/{space}/runs/{id}/steer"), steer)?
+            .read_json()?)
+    }
+
+    pub fn follow_space(
+        &self,
+        id: i64,
+        focus: Option<RunId>,
+        update: impl FnMut(SpaceSnapshot) -> Result<()>,
+        stop: impl FnMut() -> bool,
+    ) -> Result<()> {
+        self.stream(
+            &format!("spaces/{id}/events{}", focus_query(focus)),
+            update,
+            stop,
+        )
+    }
+
     pub fn follow(
         &self,
         id: Option<RunId>,
-        mut update: impl FnMut(Option<Run>) -> Result<()>,
+        update: impl FnMut(Option<Run>) -> Result<()>,
     ) -> Result<()> {
         let route = id.map_or_else(|| "events".to_string(), |id| format!("runs/{id}/events"));
-        let mut reader = BufReader::new(self.get(&route)?.into_reader());
+        self.stream(&route, update, || false)
+    }
+
+    fn stream<T: serde::de::DeserializeOwned>(
+        &self,
+        route: &str,
+        mut update: impl FnMut(T) -> Result<()>,
+        mut stop: impl FnMut() -> bool,
+    ) -> Result<()> {
+        let mut reader = BufReader::new(self.get(route)?.into_reader());
         let mut line = String::new();
         loop {
             line.clear();
-            if reader.by_ref().take(16384).read_line(&mut line)? == 0 {
+            if reader.by_ref().take(512 * 1024).read_line(&mut line)? == 0 {
                 return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
+            }
+            if stop() {
+                return Ok(());
             }
             if !line.ends_with('\n') {
                 return Err("Incomplete or oversized server event".into());
@@ -133,6 +189,10 @@ impl Client {
             }
         }
     }
+}
+
+fn focus_query(focus: Option<RunId>) -> String {
+    focus.map_or_else(String::new, |id| format!("?focus={id}"))
 }
 
 fn response_timeout(route: &str) -> Duration {

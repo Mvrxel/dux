@@ -17,9 +17,14 @@ const SETTINGS: &str = "/settings";
 const THEME: &str = "/theme";
 const EXIT: &str = "/exit";
 const HELP: &str = "/ commands    Esc back";
-const MENU: [(&str, &str); 7] = [
+const LOCAL: [(&str, &str); 4] = [
     (SETTINGS, "Appearance"),
     (THEME, "Choose theme"),
+    ("/spaces", "List spaces"),
+    ("/space NAME", "Open or create"),
+];
+const COMPACT: [(&str, &str); 2] = [(SETTINGS, THEME), ("/space NAME", "/spaces")];
+const MENU: [(&str, &str); 5] = [
     ("/connect", "ChatGPT sign-in"),
     ("/status", "Account status"),
     ("/models", "List models"),
@@ -27,12 +32,19 @@ const MENU: [(&str, &str); 7] = [
     (EXIT, "Quit dux"),
 ];
 
-fn menu(muted: opentui::prelude::Color) -> Vec<Span<'static>> {
-    MENU.iter()
+fn menu(muted: opentui::prelude::Color, compact: bool) -> Vec<Span<'static>> {
+    let local = if compact {
+        COMPACT.as_slice()
+    } else {
+        LOCAL.as_slice()
+    };
+    local
+        .iter()
+        .chain(&MENU)
         .enumerate()
         .flat_map(|(i, (name, description))| {
             let newline = if i == 0 { "" } else { "\n" };
-            [format!("{newline}{name:<11}").bold(), description.fg(muted)]
+            [format!("{newline}{name:<12}").bold(), description.fg(muted)]
         })
         .collect()
 }
@@ -135,24 +147,25 @@ pub(super) fn mount(
     composer: &Input,
     open_settings: impl Fn(&App, bool) + 'static,
     styles: &Styles,
+    outbox: Rc<super::Outbox>,
 ) -> Receiver<Command> {
     let (send, commands) = mpsc::sync_channel(2);
     let status = Rc::new(RefCell::new(State::Ready));
-    let message = styles.text(app, "").wrap(WrapMode::Char);
-    let content = ScrollBox::new(app).grow(1.0).min_height(0).child(&message);
+    let commands_list = styles.text(app, "").wrap(WrapMode::Char);
+    let message = styles.text(app, "").wrap(WrapMode::Char).visible(false);
+    let content = ScrollBox::new(app)
+        .grow(1.0)
+        .min_height(0)
+        .child(&commands_list)
+        .child(&message);
     let hint = styles.muted(app, HELP).shrink(0.0);
-    let input = styles.input(app).max_length(16).shrink(0.0);
+    let input = styles.input(app).max_length(80).shrink(0.0);
     let heading = Text::new(app, "Commands").bold();
     styles.bind(&heading, |heading, t| {
         heading.fg(t.accent);
     });
-    styles.bind(&message, {
-        let input = input.clone();
-        move |text, t| {
-            if input.is_focused() {
-                text.set_text(menu(t.muted));
-            }
-        }
+    styles.bind(&commands_list, |list, t| {
+        list.set_text(menu(t.muted, list.rect().height <= 7.0));
     });
     let panel = View::new(app)
         .width(Length::Percent(100.0))
@@ -168,13 +181,15 @@ pub(super) fn mount(
     workflow.add(&panel);
     let responsive = panel.clone();
     let menu_hint = hint.clone();
-    let fit = move |rows| {
-        menu_hint.visible(rows >= 9);
+    let list = commands_list.clone();
+    let fit = move |app: &App, rows| {
+        list.set_text(menu(app.theme().muted, rows < 10));
+        menu_hint.visible(rows >= 11);
         responsive.gap(if rows >= 15 { 1 } else { 0 });
         heading.visible(rows >= 12);
     };
-    fit(app.size().1);
-    app.on_resize(move |_, _, rows| fit(rows));
+    fit(app, app.size().1);
+    app.on_resize(move |cx, _, rows| fit(cx, rows));
 
     let state = status.clone();
     let info = hint.clone();
@@ -194,6 +209,8 @@ pub(super) fn mount(
         }
     };
     let hide = hide_menu.clone();
+    let chat_input = composer.clone();
+    let list = commands_list.clone();
     input.on_submit(move |cx, value| {
         let value = value.trim();
         if matches!(value, SETTINGS | THEME) {
@@ -203,6 +220,39 @@ pub(super) fn mount(
         }
         if value == EXIT {
             cx.quit();
+            return;
+        }
+        if value == "/spaces" || value == "/space" {
+            if let Some(page) = &outbox.state.borrow().snapshot {
+                let names = page
+                    .names
+                    .iter()
+                    .map(|name| {
+                        if *name == page.space.name {
+                            format!("● {name}")
+                        } else {
+                            format!("  {name}")
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                list.visible(false);
+                results.max_width(Length::Percent(100.0));
+                output.max_height(Length::Percent(100.0));
+                output.scroll_to(0.0, 0.0);
+                text.visible(true).set_text(names);
+                info.set_text("/space NAME    Enter open    Esc back");
+                field.set_value("/space ");
+            }
+            return;
+        }
+        if let Some(name) = value.strip_prefix("/space ") {
+            if outbox.view(super::Command::Switch(name.trim().to_owned())) {
+                hide();
+                chat_input.focus();
+            } else {
+                info.set_text("Space switch unavailable. Try again.");
+            }
             return;
         }
         let Some((command, progress)) = action(value) else {
@@ -219,7 +269,8 @@ pub(super) fn mount(
         info.set_text("");
         results.max_width(Length::Percent(100.0));
         output.max_height(Length::Percent(100.0));
-        text.set_text(progress);
+        list.visible(false);
+        text.visible(true).set_text(progress);
     });
 
     let state = status.clone();
@@ -271,8 +322,11 @@ pub(super) fn mount(
         move |app: &App, value: &str| {
             panel.max_width(42).visible(true);
             body.visible(false);
-            message.set_text(menu(app.theme().muted));
-            content.max_height(MENU.len());
+            message.visible(false);
+            commands_list
+                .visible(true)
+                .set_text(menu(app.theme().muted, app.size().1 < 10));
+            content.max_height(LOCAL.len() + MENU.len());
             content.scroll_to(0.0, 0.0);
             hint.set_text("Enter run    Esc back");
             input.visible(true).set_value(value).focus();
@@ -283,7 +337,9 @@ pub(super) fn mount(
     composer.on_paste(move |cx, text| {
         let text = text.trim();
         if chat.value().is_empty()
-            && (matches!(text, EXIT | SETTINGS | THEME) || action(text).is_some())
+            && (matches!(text, EXIT | SETTINGS | THEME | "/space" | "/spaces")
+                || text.starts_with("/space ")
+                || action(text).is_some())
         {
             pasted(cx, text);
             cx.stop_propagation();
@@ -348,7 +404,7 @@ mod tests {
         for paste in [false, true] {
             let app = TestApp::new(80, 24);
             let (tasks, sent) = std::sync::mpsc::sync_channel(1);
-            let accounts = crate::mount(&app, tasks, "reviewed".into());
+            let accounts = crate::mount(&app, tasks, "reviewed".into(), 1);
             if paste {
                 app.paste("/settings");
             } else {
@@ -361,7 +417,7 @@ mod tests {
             app.type_text("Start");
             app.press("enter");
             assert!(
-                matches!(sent.try_recv(), Ok(crate::Command::Start(task)) if task.task == "Start")
+                matches!(sent.try_recv(), Ok(crate::Command::Start(_, task)) if task.task == "Start")
             );
             assert!(accounts.try_recv().is_err());
         }
@@ -372,7 +428,7 @@ mod tests {
         for paste in [false, true] {
             let app = TestApp::new(80, 24);
             let (tasks, sent) = std::sync::mpsc::sync_channel(1);
-            let commands = crate::mount(&app, tasks, "reviewed".into());
+            let commands = crate::mount(&app, tasks, "reviewed".into(), 1);
             if paste {
                 app.paste("/exit");
             } else {
@@ -392,7 +448,7 @@ mod tests {
     fn small_terminals_keep_the_command_input_and_results_visible() {
         let app = TestApp::new(32, 8);
         let (tasks, sent) = std::sync::mpsc::sync_channel(1);
-        let commands = crate::mount(&app, tasks, "reviewed".into());
+        let commands = crate::mount(&app, tasks, "reviewed".into(), 1);
         let screen = app.text();
         assert!(
             screen.contains("Settings") && screen.contains("/ commands"),
@@ -422,14 +478,14 @@ mod tests {
     fn slash_commands_can_connect_check_models_and_sign_out_without_losing_the_run() {
         let app = TestApp::new(80, 24);
         let (tasks, sent) = std::sync::mpsc::sync_channel(1);
-        let commands = crate::mount(&app, tasks, "reviewed".into());
+        let commands = crate::mount(&app, tasks, "reviewed".into(), 1);
         let send = |update| {
             app.proxy()
                 .send(update)
                 .expect("account response should arrive")
         };
         app.proxy()
-            .send(crate::Update::Snapshot(None))
+            .send(crate::tests::snapshot(None))
             .expect("workflow should appear");
         let command = |name, expected| {
             app.press("/");
@@ -481,7 +537,7 @@ mod tests {
         app.type_text("Check src/lib.rs");
         app.press("enter");
         assert!(
-            matches!(sent.try_recv(), Ok(crate::Command::Start(task)) if task.task == "Check src/lib.rs")
+            matches!(sent.try_recv(), Ok(crate::Command::Start(_, task)) if task.task == "Check src/lib.rs")
         );
     }
 }

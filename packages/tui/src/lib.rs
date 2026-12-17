@@ -1,27 +1,27 @@
+mod activity;
 mod art;
 mod bubble;
 mod chatgpt;
 mod dev_tools;
+mod session;
 mod settings;
 mod theme;
 
 use bubble::{Dots, shape};
-use dux_client::Client;
-use dux_protocol::{Decision, Run, RunId, Start, Status};
+use dux_protocol::{ActivityKind, Decision, Entry, RunId, SpaceSnapshot, Start, Status, Steer};
 use opentui::{
     prelude::{
-        Align, Alignment, AnimationTick, App, AppOptions, AppProxy, Container, Custom, Easing,
-        Edge, Input, Justify, Length, Markdown, MousePointer, Overflow, ScrollBox, Stylize, Text,
-        Theme, Timeline, Tween, View, Widget, WrapMode,
+        Align, Alignment, AnimationTick, App, Container, Custom, Easing, Edge, Input, Justify,
+        Length, Markdown, MousePointer, Overflow, ScrollBox, Stylize, Text, Theme, Timeline, Tween,
+        View, Widget, WrapMode,
     },
     widget::MarkdownColors,
 };
+pub use session::watch;
 use std::{
     cell::RefCell,
-    path::{Path, PathBuf},
     rc::Rc,
     sync::{Arc, mpsc},
-    thread,
     time::Duration,
 };
 use theme::{Profile, Styles};
@@ -30,85 +30,49 @@ use uuid::Uuid;
 const EXAMPLE: &str = "Ship a fix; Reproduce the bug; Test the retry";
 
 enum Update {
-    Snapshot(Option<Arc<Run>>),
+    Snapshot(Arc<SpaceSnapshot>, bool),
     Offline,
-    /// A message the server did not accept. `retry` holds a task and the request ID it was sent with.
     Failed {
-        retry: Option<(Uuid, String)>,
+        retry: Option<Retry>,
+        navigation: bool,
         error: String,
     },
 }
 
+#[derive(Clone)]
+struct Retry {
+    space: i64,
+    target: Option<RunId>,
+    request: Uuid,
+    text: String,
+}
+
 enum Command {
-    Start(Start),
+    Start(i64, Start),
     Decide { id: RunId, decision: Decision },
-}
-
-pub fn watch(mut client: Client, home: PathBuf, workflow: String) -> opentui::Result<()> {
-    let app = App::new(AppOptions::default())?;
-    let (commands, queue) = mpsc::sync_channel(8);
-    let accounts = mount_with_profile(&app, commands, workflow, Profile::load(&home));
-    chatgpt::run(app.proxy(), home.clone(), accounts);
-    let (proxy, following) = (app.proxy(), home.clone());
-    thread::spawn(move || {
-        loop {
-            let result = client.follow(None, |run| {
-                Ok(proxy.send(Update::Snapshot(run.map(Arc::new)))?)
-            });
-            if result.is_err() && proxy.send(Update::Offline).is_err() {
-                return;
-            }
-            loop {
-                thread::sleep(Duration::from_secs(1));
-                if let Ok(next) = Client::discover(&following) {
-                    client = next;
-                    break;
-                }
-            }
-        }
-    });
-    let proxy = app.proxy();
-    thread::spawn(move || deliver(&home, queue, &proxy));
-    app.run()
-}
-
-/// Sends what the user typed to the server, off the UI thread. The follower shows the result.
-fn deliver(home: &Path, queue: mpsc::Receiver<Command>, proxy: &AppProxy) {
-    for command in queue {
-        let (retry, result) = match command {
-            Command::Start(start) => (
-                Some((start.request_id, start.task.clone())),
-                Client::discover(home).and_then(|client| client.start(start)),
-            ),
-            Command::Decide { id, decision } => (
-                None,
-                Client::discover(home).and_then(|client| client.answer(id, decision)),
-            ),
-        };
-        if let Err(error) = result
-            && proxy
-                .send(Update::Failed {
-                    retry,
-                    error: error.to_string(),
-                })
-                .is_err()
-        {
-            return;
-        }
-    }
+    Steer { space: i64, id: RunId, input: Steer },
+    Switch(String),
+    Focus { space: i64, id: Option<RunId> },
 }
 
 #[derive(Default)]
 struct State {
-    run: Option<Arc<Run>>,
+    space: i64,
+    snapshot: Option<Arc<SpaceSnapshot>>,
+    navigating: bool,
     updates_open: bool,
     draft_open: bool,
-    retry: Option<(Uuid, String)>,
+    reply: Option<RunId>,
+    retry: Option<Retry>,
 }
 
 impl State {
+    fn current(&self) -> Option<&Entry> {
+        self.snapshot.as_ref()?.entries.last()
+    }
+
     fn pending(&self) -> Option<(RunId, Uuid)> {
-        let run = self.run.as_ref()?;
+        let run = &self.current()?.run;
         match run.status {
             Status::AwaitingApproval { approval } => Some((run.id, approval)),
             _ => None,
@@ -152,8 +116,10 @@ struct Chat {
     body: ScrollBox,
     task: Text,
     updates_toggle: Text,
-    updates: View,
-    updates_text: Text,
+    activity: activity::Activity,
+    earlier: activity::Transcript,
+    context: Text,
+    target: Text,
     handoff: Part,
     handoff_text: Text,
     card: Custom<bubble::Shape>,
@@ -171,14 +137,34 @@ struct Chat {
 }
 
 impl Chat {
-    fn render(&self, state: &State) {
-        let run = state.run.as_deref();
-        self.welcome.visible(run.is_none());
-        self.example.visible(run.is_none());
+    fn render_history(&self, state: &State, theme: Theme) {
+        self.activity.render(state, theme);
+        self.earlier.render(state, theme);
+    }
+
+    fn render(&self, state: &State, theme: Theme) {
+        let page = state.snapshot.as_deref();
+        let name = page.map_or("default", |p| p.space.name.as_str());
+        let pinned = page.is_some_and(|p| p.focus.is_some());
+        self.context.set_text(if pinned {
+            format!("{name} · Ctrl+L latest")
+        } else {
+            name.to_string()
+        });
+        self.target.visible(state.reply.is_some());
+        if let Some(id) = state.reply {
+            self.target
+                .set_text(format!("↳ Steering #{}  ·  Esc to cancel", id));
+        }
+        self.render_history(state, theme);
+        let entry = state.current();
+        let run = entry.map(|entry| &entry.run);
+        self.welcome.visible(page.is_some() && run.is_none());
+        self.example.visible(page.is_some() && run.is_none());
         self.body.visible(run.is_some());
         let pending = state.pending().is_some();
         self.input
-            .placeholder(placeholder(self.input.rect().width, pending));
+            .placeholder(placeholder(self.input.rect().width, state));
         let Some(run) = run else {
             self.title.set_text("");
             return;
@@ -194,7 +180,8 @@ impl Chat {
             run.workflow,
             run.status.label()
         ));
-        self.task.set_text(run.task.as_str());
+        let follow_ups = entry.map_or_else(String::new, activity::follow_ups);
+        self.task.set_text(format!("{}{follow_ups}", run.task));
 
         let count = run.history.len();
         self.updates_toggle.set_text(format!(
@@ -202,8 +189,6 @@ impl Chat {
             if state.updates_open { "▾" } else { "▸" },
             if count == 1 { "update" } else { "updates" },
         ));
-        self.updates.visible(state.updates_open);
-        self.updates_text.set_text(run.history.join("\n"));
 
         self.handoff.show(!run.draft.is_empty());
         self.handoff_text.set_text(if pending {
@@ -255,8 +240,11 @@ impl Chat {
     }
 }
 
-fn placeholder(width: f32, pending: bool) -> &'static str {
-    match (pending, width < 38.0) {
+fn placeholder(width: f32, state: &State) -> &'static str {
+    if state.reply.is_some() {
+        return "Add a step to this task";
+    }
+    match (state.pending().is_some(), width < 38.0) {
         (true, true) => "y approve n reject",
         (true, false) => "Reply y to approve or n to reject",
         (false, true) => "Task · / commands",
@@ -309,40 +297,104 @@ impl Outbox {
         sent
     }
 
-    /// Turns the composer's text into one command. A reply to a pending approval answers the
-    /// approval the user was shown; anything else starts a new task.
+    fn view(&self, command: Command) -> bool {
+        let mut state = self.state.borrow_mut();
+        if state.navigating || !self.input.value().is_empty() {
+            self.notice
+                .set_text("Finish your message before switching.")
+                .visible(true);
+            return false;
+        }
+        state.navigating = self.post(command);
+        state.navigating
+    }
+
+    fn browse(&self, direction: i8) {
+        let (space, id) = {
+            let state = self.state.borrow();
+            let Some(page) = state.snapshot.as_ref() else {
+                return;
+            };
+            let focus = match direction {
+                -1 => page
+                    .entries
+                    .iter()
+                    .rev()
+                    .nth(1)
+                    .map(|e| e.run.id)
+                    .or(page.previous),
+                1 => page.next,
+                _ => None,
+            };
+            if direction != 0 && focus.is_none() {
+                return;
+            }
+            (page.space.id, focus)
+        };
+        self.view(Command::Focus { space, id });
+    }
+
     fn send(&self, app: &App) {
         let value = self.input.value();
         let text = value.trim();
         if text.is_empty() {
             return;
         }
-        let command = {
-            let mut state = self.state.borrow_mut();
-            match (state.pending(), answer(text)) {
-                (Some((id, approval)), Some(allow)) => Command::Decide {
-                    id,
-                    decision: Decision { approval, allow },
+        let state = self.state.borrow();
+        if state.navigating {
+            self.notice
+                .set_text("Opening space… Send again when ready.")
+                .visible(true);
+            return;
+        }
+        let space = state.space;
+        let request_id = state
+            .retry
+            .as_ref()
+            .filter(|r| r.space == space && r.target == state.reply && r.text == text)
+            .map_or_else(Uuid::new_v4, |r| r.request);
+        let command = match (state.reply, state.pending(), answer(text)) {
+            (Some(id), _, _) => Command::Steer {
+                space,
+                id,
+                input: Steer {
+                    request_id,
+                    text: text.into(),
                 },
-                _ => Command::Start(Start {
-                    // Sending the same task again after a failure must not start it twice.
-                    request_id: state
-                        .retry
-                        .take()
-                        .filter(|(_, task)| task == text)
-                        .map_or_else(Uuid::new_v4, |(id, _)| id),
-                    task: text.to_owned(),
+            },
+            (None, Some((id, approval)), Some(allow)) => Command::Decide {
+                id,
+                decision: Decision { approval, allow },
+            },
+            _ => Command::Start(
+                space,
+                Start {
+                    request_id,
+                    task: text.into(),
                     workflow: self.workflow.clone(),
-                }),
-            }
+                },
+            ),
         };
+        let latest = matches!(command, Command::Start(..))
+            && state.snapshot.as_ref().is_some_and(|p| p.focus.is_some());
+        drop(state);
         if self.post(command) {
             self.set_input(app, "");
+            let mut state = self.state.borrow_mut();
+            state.retry = None;
+            state.reply = None;
+            drop(state);
+            if latest {
+                self.browse(0);
+            }
         }
     }
 
     /// Answers the approval on screen, if one is still waiting.
     fn decide(&self, allow: bool) {
+        if self.state.borrow().navigating {
+            return;
+        }
         let pending = self.state.borrow().pending();
         if let Some((id, approval)) = pending {
             self.post(Command::Decide {
@@ -401,14 +453,16 @@ fn mount(
     app: &App,
     commands: mpsc::SyncSender<Command>,
     workflow: String,
+    space: i64,
 ) -> mpsc::Receiver<chatgpt::Command> {
-    mount_with_profile(app, commands, workflow, Profile::default())
+    mount_with_profile(app, commands, workflow, space, Profile::default())
 }
 
 fn mount_with_profile(
     app: &App,
     commands: mpsc::SyncSender<Command>,
     workflow: String,
+    space: i64,
     profile: Profile,
 ) -> mpsc::Receiver<chatgpt::Command> {
     let colors = profile.colors(app, profile.current());
@@ -450,6 +504,14 @@ fn mount_with_profile(
     styles.bind(&settings, |text, t| {
         text.set_text(vec!["Settings".fg(t.foreground), "  F2".fg(t.muted)]);
     });
+    let context = Text::new(app, "")
+        .truncate(true)
+        .wrap(WrapMode::None)
+        .max_width(Length::Percent(35.0))
+        .min_width(0);
+    styles.bind(&context, |text, t| {
+        text.fg(t.accent);
+    });
     let header = View::new(app)
         .row()
         .align_items(Align::Center)
@@ -457,7 +519,8 @@ fn mount_with_profile(
         .shrink(0.0)
         .child(&brand)
         .child(&styles.text(app, "dux".bold()).shrink(0.0))
-        .child(&title.margin_x(1))
+        .child(&context)
+        .child(&title)
         .child(&settings);
     let banner = Custom::new(
         app,
@@ -479,21 +542,15 @@ fn mount_with_profile(
     let task_row = bubble(&task);
 
     let updates_toggle = styles.muted(app, "").mouse_pointer(MousePointer::POINTER);
-    let updates_text = styles.muted(app, "");
-    let rule = View::new(app).width(1);
-    styles.bind(&rule, |rule, t| {
-        rule.bg(t.highlight_bg);
+    let activity = activity::Activity::new(app, &styles);
+    let target = Text::new(app, "").margin_x(2).visible(false);
+    styles.bind(&target, |text, t| {
+        text.fg(t.accent);
     });
-    let updates = View::new(app)
-        .row()
-        .gap(1)
-        .child(&rule)
-        .child(&updates_text);
-    let history = View::new(app)
-        .child(&updates_toggle.align_self(Align::Start))
-        .child(&updates);
-
-    let state = Rc::new(RefCell::new(State::default()));
+    let state = Rc::new(RefCell::new(State {
+        space,
+        ..State::default()
+    }));
     let notice = Text::new(app, "").margin_x(2).visible(false);
     styles.bind(&notice, |text, t| {
         text.fg(t.error);
@@ -573,6 +630,14 @@ fn mount_with_profile(
         .child(&dots)
         .child(&styles.muted(app, "dux is typing"));
 
+    let earlier = activity::Transcript::new(app, &outbox, &styles);
+    context.mouse_pointer(MousePointer::POINTER).on_click({
+        let outbox = Rc::clone(&outbox);
+        move |_, _| {
+            outbox.browse(0);
+            outbox.input.focus();
+        }
+    });
     let body = ScrollBox::new(app)
         .visible(false)
         .grow(1.0)
@@ -583,8 +648,9 @@ fn mount_with_profile(
             &View::new(app)
                 .gap(1)
                 .padding_edge(Edge::Top, 1)
+                .child(&earlier.view)
                 .child(&task_row)
-                .child(&history)
+                .child(&updates_toggle.align_self(Align::Start))
                 .child(&handoff)
                 .child(&decision_row)
                 .child(&result)
@@ -594,11 +660,7 @@ fn mount_with_profile(
     let send = View::new(app)
         .shrink(0.0)
         .mouse_pointer(MousePointer::POINTER)
-        .child(&arrow)
-        .on_click({
-            let outbox = Rc::clone(&outbox);
-            move |cx, _| outbox.send(cx)
-        });
+        .child(&arrow);
     let prompt = Text::new(app, "›").bold().shrink(0.0);
     let composer = shape(app, &styles, |t| t.surface)
         .row()
@@ -612,7 +674,7 @@ fn mount_with_profile(
         let input = input.clone();
         let state = Rc::clone(&state);
         move |_, rect| {
-            input.placeholder(placeholder(rect.width, state.borrow().pending().is_some()));
+            input.placeholder(placeholder(rect.width, &state.borrow()));
         }
     });
     let sample = styles.muted(app, EXAMPLE).selectable(false);
@@ -649,14 +711,27 @@ fn mount_with_profile(
         .child(&welcome)
         .child(&body)
         .child(&notice)
+        .child(&target)
         .child(&composer)
         .child(&example);
+    let chat_frame = View::new(app)
+        .grow(1.0)
+        .min_width(0)
+        .min_height(0)
+        .child(&column);
+    let area = View::new(app)
+        .grow(1.0)
+        .min_height(0)
+        .gap(1)
+        .child(&chat_frame)
+        .child(&activity.view);
+    activity.layout(&area);
     let chat_body = View::new(app)
         .grow(1.0)
         .min_height(0)
         .child(&header)
         .child(&connection)
-        .child(&column);
+        .child(&area);
     let conversation = View::new(app)
         .padding_x(2)
         .grow(1.0)
@@ -664,18 +739,22 @@ fn mount_with_profile(
         .min_width(0)
         .child(&status)
         .child(&chat_body);
-    chat_body.on_resize({
+    let pattern = brand.clone();
+    chat_body.on_resize(move |_, rect| {
+        pattern.visible(rect.width >= 34.0);
+        header.padding_y(u16::from(rect.height >= 16.0));
+    });
+    chat_frame.on_resize({
         let banner = banner.clone();
         let example = example.clone();
         let welcome = welcome.clone();
         move |_, rect| {
-            let space = u16::from(rect.height >= 16.0);
-            header.padding_y(space);
+            let space = u16::from(rect.height >= 13.0);
             composer.padding_y(space);
             welcome.gap(space).margin_edge(Edge::Bottom, space);
             banner
-                .visible(rect.height >= 16.0 && rect.width >= 37.0)
-                .height(if rect.height >= 22.0 { 10 } else { 6 });
+                .visible(rect.height >= 13.0 && rect.width >= 37.0)
+                .height(if rect.height >= 19.0 { 10 } else { 6 });
             example.height(u16::from(rect.height >= 12.0 && rect.width >= 50.0));
         }
     });
@@ -712,6 +791,7 @@ fn mount_with_profile(
         &input,
         open_settings,
         &styles,
+        Rc::clone(&outbox),
     );
     styles.apply(app, colors.ui);
     app.focus(&input);
@@ -723,8 +803,10 @@ fn mount_with_profile(
         body: body.clone(),
         task,
         updates_toggle: updates_toggle.clone(),
-        updates,
-        updates_text,
+        activity,
+        earlier,
+        target,
+        context,
         handoff: Part::new(app, handoff),
         handoff_text,
         card: card.clone(),
@@ -739,13 +821,27 @@ fn mount_with_profile(
         _pulse: pulse,
         input,
     });
+    styles.bind(&chat, {
+        let state = Rc::clone(&state);
+        move |chat, t| chat.render_history(&state.borrow(), t)
+    });
+    send.on_click({
+        let outbox = Rc::clone(&outbox);
+        let chat = Rc::clone(&chat);
+        move |cx, _| {
+            outbox.send(cx);
+            outbox.input.focus();
+            chat.render(&outbox.state.borrow(), cx.theme());
+        }
+    });
+    chat.render(&state.borrow(), app.theme());
     let toggle = |open: fn(&mut State) -> &mut bool| {
         let (chat, state) = (Rc::clone(&chat), Rc::clone(&state));
-        move || {
+        move |app: &App| {
             let mut state = state.borrow_mut();
             let open = open(&mut state);
             *open = !*open;
-            chat.render(&state);
+            chat.render(&state, app.theme());
         }
     };
     let (toggle_updates, toggle_draft) = (
@@ -754,33 +850,73 @@ fn mount_with_profile(
     );
     updates_toggle.on_click({
         let toggle = Rc::clone(&toggle_updates);
-        move |_, _| toggle()
+        let input = outbox.input.clone();
+        move |cx, _| {
+            toggle(cx);
+            input.focus();
+        }
     });
     card.on_click({
         let toggle = Rc::clone(&toggle_draft);
-        move |_, _| toggle()
+        let input = outbox.input.clone();
+        move |cx, _| {
+            toggle(cx);
+            input.focus();
+        }
     });
 
     {
         let (chat, state, notice) = (Rc::clone(&chat), Rc::clone(&state), notice);
         let outbox = Rc::clone(&outbox);
+        let scroll = body.clone();
         app.on_message(move |cx, update: &Update| match update {
             Update::Offline => {
                 connection.set_text("Reconnecting…").visible(true);
             }
-            Update::Failed { retry, error } => {
-                notice.set_text(format!("Not sent. {error}")).visible(true);
-                if let Some((_, task)) = retry
-                    && outbox.input.value().is_empty()
-                {
-                    outbox.set_input(cx, task);
+            Update::Failed {
+                retry,
+                navigation,
+                error,
+            } => {
+                let mut state = state.borrow_mut();
+                if *navigation {
+                    state.navigating = false;
                 }
-                state.borrow_mut().retry.clone_from(retry);
+                notice.set_text(format!("Not sent. {error}")).visible(true);
+                if let Some(retry) = retry
+                    && state.space == retry.space
+                {
+                    if outbox.input.value().is_empty() {
+                        outbox.set_input(cx, &retry.text);
+                        state.reply = retry.target;
+                    }
+                    state.retry = Some(retry.clone());
+                }
+                chat.render(&state, cx.theme());
             }
-            Update::Snapshot(run) => {
+            Update::Snapshot(page, switched) => {
                 connection.visible(false);
-                state.borrow_mut().run.clone_from(run);
-                chat.render(&state.borrow());
+                let mut state = state.borrow_mut();
+                if state.current().map(|e| e.run.id) != page.entries.last().map(|e| e.run.id) {
+                    state.draft_open = false;
+                }
+                if *switched {
+                    if state.space != page.space.id {
+                        state.updates_open = false;
+                        state.retry = None;
+                    }
+                    state.navigating = false;
+                    state.reply = None;
+                    state.draft_open = false;
+                    notice.visible(false);
+                }
+                state.space = page.space.id;
+                state.snapshot = Some(Arc::clone(page));
+                chat.render(&state, cx.theme());
+                if *switched {
+                    scroll.scroll_to_bottom();
+                    chat.activity.latest();
+                }
             }
         });
     }
@@ -791,10 +927,33 @@ fn mount_with_profile(
         }
         if key.matches("enter") {
             outbox.send(cx);
+        } else if key.matches("ctrl+p") {
+            outbox.browse(-1);
+        } else if key.matches("ctrl+n") {
+            outbox.browse(1);
+        } else if key.matches("ctrl+l") {
+            outbox.browse(0);
+        } else if key.matches("ctrl+r") {
+            let mut state = state.borrow_mut();
+            if !state.navigating
+                && let Some(entry) = state.current()
+                && !matches!(entry.run.status, Status::Approved | Status::Rejected)
+            {
+                state.reply = Some(entry.run.id);
+                outbox.input.focus();
+            }
+        } else if key.matches("esc") && state.borrow().reply.is_some() {
+            state.borrow_mut().reply = None;
+        } else if key.matches("esc") && state.borrow().updates_open {
+            toggle_updates(cx);
+        } else if key.matches("pageup") && state.borrow().updates_open {
+            chat.activity.scroll(-8.0);
+        } else if key.matches("pagedown") && state.borrow().updates_open {
+            chat.activity.scroll(8.0);
         } else if key.matches("ctrl+t") {
-            toggle_updates();
+            toggle_updates(cx);
         } else if key.matches("ctrl+o") {
-            toggle_draft();
+            toggle_draft(cx);
         } else if key.matches("up") {
             body.scroll_by(0.0, -1.0);
         } else if key.matches("down") {
@@ -805,6 +964,9 @@ fn mount_with_profile(
             body.scroll_by(0.0, 10.0);
         } else {
             return;
+        }
+        if key.matches("ctrl+r") || key.matches("esc") || key.matches("enter") {
+            chat.render(&state.borrow(), cx.theme());
         }
         cx.stop_propagation();
     });
@@ -822,13 +984,13 @@ mod tests {
     fn chat(queue: usize) -> (TestApp, mpsc::Receiver<Command>) {
         let app = TestApp::new(80, 30);
         let (commands, sent) = mpsc::sync_channel(queue);
-        mount(&app, commands, "solo".into());
+        mount(&app, commands, "solo".into(), 1);
         (app, sent)
     }
 
     fn started(sent: &mpsc::Receiver<Command>) -> Option<Start> {
         match sent.try_recv() {
-            Ok(Command::Start(start)) => Some(start),
+            Ok(Command::Start(_, start)) => Some(start),
             _ => None,
         }
     }
@@ -839,15 +1001,39 @@ mod tests {
             .expect("the UI should accept a message");
     }
 
+    pub(super) fn snapshot(run: Option<Run>) -> Update {
+        use dux_protocol::{Entry, Space, SpaceSnapshot};
+        Update::Snapshot(
+            Arc::new(SpaceSnapshot {
+                space: Space {
+                    id: 1,
+                    name: "default".into(),
+                },
+                names: vec!["default".into()],
+                focus: None,
+                previous: None,
+                next: None,
+                entries: run
+                    .into_iter()
+                    .map(|run| Entry {
+                        run,
+                        activity: Vec::new(),
+                    })
+                    .collect(),
+            }),
+            false,
+        )
+    }
+
     fn run(id: i64, status: Status) -> Update {
-        Update::Snapshot(Some(Arc::new(Run {
+        snapshot(Some(Run {
             id: RunId(id),
             task: "Keep progress".into(),
             history: vec!["Task accepted".into(), "Draft ready for approval".into()],
             workflow: "solo".into(),
             status,
             draft: "# Keep progress\n\n- [ ] Save".into(),
-        })))
+        }))
     }
 
     #[test]
@@ -892,7 +1078,7 @@ mod tests {
     #[test]
     fn a_message_starts_a_task_and_a_failed_one_is_retried_under_the_same_request() {
         let (app, sent) = chat(8);
-        show(&app, Update::Snapshot(None));
+        show(&app, snapshot(None));
         assert!(app.text().contains("What should we work on?"));
         app.press("enter");
         assert!(
@@ -912,7 +1098,13 @@ mod tests {
         show(
             &app,
             Update::Failed {
-                retry: Some((start.request_id, start.task)),
+                retry: Some(super::Retry {
+                    space: 1,
+                    target: None,
+                    request: start.request_id,
+                    text: start.task,
+                }),
+                navigation: false,
                 error: "The dux server is stopped".into(),
             },
         );
@@ -940,6 +1132,74 @@ mod tests {
         assert!(screen.contains("Two"), "{screen}");
         assert!(sent.try_recv().is_ok());
         assert!(sent.try_recv().is_err());
+    }
+
+    #[test]
+    fn steering_keeps_the_selected_target_if_a_new_task_arrives() {
+        let (app, sent) = chat(8);
+        show(&app, run(3, Status::Drafted));
+        assert!(app.text().contains("#3"));
+        app.press("ctrl+r");
+        app.type_text("Check Safari");
+        show(
+            &app,
+            run(
+                4,
+                Status::AwaitingApproval {
+                    approval: Uuid::new_v4(),
+                },
+            ),
+        );
+        assert!(app.text().contains("Steering #3"), "{}", app.text());
+        app.press("enter");
+        assert!(
+            matches!(sent.try_recv(),Ok(Command::Steer {space:1,id:RunId(3),input}) if input.text=="Check Safari")
+        );
+        assert!(!app.text().contains("Steering #3"));
+    }
+
+    #[test]
+    fn old_messages_select_their_own_activity_and_space_switches_block_misdirected_sends() {
+        let (app, sent) = chat(8);
+        let mut page = match run(4, Status::Queued) {
+            Update::Snapshot(page, _) => Some(page),
+            _ => None,
+        }
+        .expect("run generates a snapshot");
+        Arc::get_mut(&mut page)
+            .expect("one fixture owner")
+            .entries
+            .insert(
+                0,
+                dux_protocol::Entry {
+                    run: Run {
+                        id: RunId(2),
+                        task: "Earlier goal".into(),
+                        workflow: "solo".into(),
+                        status: Status::Approved,
+                        history: vec![],
+                        draft: String::new(),
+                    },
+                    activity: vec![],
+                },
+            );
+        show(&app, Update::Snapshot(page, false));
+        assert!(app.text().contains("Keep progress"));
+        app.press("pageup");
+        assert!(app.text().contains("Earlier goal"), "{}", app.text());
+        let (x, y) = find(&app, "Earlier goal");
+        app.click(x, y);
+        assert!(matches!(
+            sent.try_recv(),
+            Ok(Command::Focus {
+                space: 1,
+                id: Some(RunId(2))
+            })
+        ));
+        app.type_text("New goal");
+        app.press("enter");
+        assert!(sent.try_recv().is_err());
+        assert!(app.text().contains("New goal"), "{}", app.text());
     }
 
     #[test]
@@ -1011,18 +1271,18 @@ mod tests {
         for width in [42, 80, 110] {
             let app = TestApp::new(width, 30);
             let (commands, _sent) = mpsc::sync_channel(8);
-            mount(&app, commands, "solo".into());
+            mount(&app, commands, "solo".into(), 1);
             let before = find(&app, "Settings");
             show(
                 &app,
-                Update::Snapshot(Some(Arc::new(Run {
+                snapshot(Some(Run {
                     id: RunId(1),
                     task: "Keep tasks alive; Save work locally; Verify the result twice".into(),
                     history: Vec::new(),
                     workflow: "solo".into(),
                     status: Status::Drafted,
                     draft: String::new(),
-                }))),
+                })),
             );
             assert_eq!(find(&app, "Settings"), before);
             assert!(app.render().row(1).contains("#1"), "{}", app.text());
@@ -1033,7 +1293,7 @@ mod tests {
     #[test]
     fn settings_cover_the_chat_and_preserve_the_draft_while_runs_change() {
         let (app, sent) = chat(8);
-        show(&app, Update::Snapshot(None));
+        show(&app, snapshot(None));
         let home = app.text();
         assert!(!home.contains("Live") && !home.contains("Ctrl+C"), "{home}");
         app.type_text("Check");
@@ -1080,7 +1340,7 @@ mod tests {
     fn clicking_preferences_updates_the_home_screen_and_the_example_only_fills_a_blank_input() {
         let (app, sent) = chat(8);
         app.resize(110, 25);
-        show(&app, Update::Snapshot(None));
+        show(&app, snapshot(None));
         let click = |label| {
             let (x, y) = find(&app, label);
             app.click(x, y);
@@ -1211,7 +1471,7 @@ mod tests {
     fn resizing_docks_tools_above_the_chat_then_closes_them_if_they_no_longer_fit() {
         let app = TestApp::new(80, 24);
         let (commands, _sent) = mpsc::sync_channel(8);
-        mount(&app, commands, "solo".into());
+        mount(&app, commands, "solo".into(), 1);
         app.press("f12");
         let wide = app.render();
         assert!(wide.row(1).contains("dux"), "{}", app.text());
@@ -1241,7 +1501,7 @@ mod tests {
     #[test]
     fn activity_follows_updates_even_while_closed_and_preserves_the_chat() {
         let (app, _sent) = chat(8);
-        let none = || Update::Snapshot(None);
+        let none = || snapshot(None);
         show(&app, none());
         app.press("f12");
         app.press("right");
@@ -1270,11 +1530,11 @@ mod tests {
     fn activity_keeps_only_the_nine_latest_updates_newest_first() {
         let app = TestApp::new(42, 18);
         let (commands, _sent) = mpsc::sync_channel(8);
-        mount(&app, commands, "solo".into());
+        mount(&app, commands, "solo".into(), 1);
         app.press("f12");
         app.press("right");
         for _ in 0..10 {
-            show(&app, Update::Snapshot(None));
+            show(&app, snapshot(None));
             app.advance(std::time::Duration::from_secs(1));
         }
         let screen = app.text();
@@ -1297,9 +1557,10 @@ mod tests {
                 &app,
                 commands,
                 "solo".into(),
+                1,
                 super::Profile::load(home.path()),
             );
-            show(&app, Update::Snapshot(None));
+            show(&app, snapshot(None));
             (app, sent)
         };
         let (app, sent) = launch();
@@ -1359,6 +1620,7 @@ mod tests {
                 },
             ),
         );
+        assert!(app.text().contains("handoff.md"));
         app.press("ctrl+o");
         app.type_text("Still editing");
         app.advance(std::time::Duration::from_secs(1));
@@ -1412,5 +1674,57 @@ mod tests {
         app.press("esc");
         assert!(app.text().contains("Tokyo Night  ›"));
         assert!(sent.try_recv().is_err());
+    }
+
+    #[test]
+    fn changing_the_theme_keeps_activity_and_the_steering_target_in_the_selected_space() {
+        let (app, sent) = chat(8);
+        app.resize(110, 30);
+        let mut page = match run(3, Status::Drafted) {
+            Update::Snapshot(page, _) => Some(page),
+            _ => None,
+        }
+        .expect("a run has a snapshot");
+        let space = Arc::get_mut(&mut page).expect("fixture has a single owner");
+        space.space.id = 7;
+        space.space.name = "qa".into();
+        space
+            .entries
+            .last_mut()
+            .expect("task in qa")
+            .activity
+            .push(dux_protocol::Activity {
+                id: 1,
+                at: "2026-01-10T12:15:00Z".into(),
+                kind: dux_protocol::ActivityKind::Drafted,
+                actor: "Author".into(),
+                text: "Draft ready".into(),
+            });
+        show(&app, Update::Snapshot(page, true));
+        assert!(app.text().contains("qa"));
+        app.press("ctrl+t");
+        app.press("ctrl+r");
+        app.type_text("Keep Safari");
+        let original = app.theme();
+        app.press("f2");
+        app.press("enter");
+        app.type_text("nord");
+        app.press("enter");
+        app.press("esc");
+        assert_ne!(app.theme(), original);
+        let (x, y) = find(&app, "Author");
+        let frame = app.render();
+        let actor = frame
+            .cell(x.into(), y.into())
+            .expect("actor on the activity panel");
+        assert_eq!(
+            (actor.fg, actor.bg),
+            (app.theme().accent, app.theme().surface)
+        );
+        assert!(app.text().contains("Steering #3"));
+        app.press("enter");
+        assert!(
+            matches!(sent.try_recv(), Ok(Command::Steer {space:7,id: RunId(3),input}) if input.text=="Keep Safari")
+        );
     }
 }

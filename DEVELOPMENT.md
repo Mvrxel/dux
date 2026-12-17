@@ -28,7 +28,17 @@ The prebuilt library includes LGPL-licensed FFmpeg. Before distributing a
 binary, follow [OpenTUI's linking and distribution instructions](https://opentui.com/docs/bindings/rust/install)
 and include the notices and relinking information from the native archive.
 
-## Chat
+## Spaces and activity
+
+Each directory has a persistent `default` space. Run `dux --space qa` in the
+directory or `dux ~/code/my-project --space qa` from anywhere. In the terminal
+use `/spaces` to list names and `/space NAME` to open or create one. Each
+terminal chooses its own space. Switching spaces keeps work running.
+
+A space separates conversations in the same folder. All spaces in the folder
+share the files. A profile holds up to 64 spaces per canonical directory.
+Names are case-sensitive and use letters, digits, dots, hyphens or underscores
+(up to 64 UTF-8 bytes).
 
 Write a goal and press **Enter** to start a run. Add steps after semicolons.
 
@@ -36,10 +46,25 @@ Write a goal and press **Enter** to start a run. Add steps after semicolons.
 Keep tasks alive; Save work locally
 ```
 
-The chat follows the latest run. Press **Ctrl+T** to read its updates and
-**Ctrl+O** to read the draft. Once the handoff is waiting, reply `y` to
-approve it or `n` to reject it. Any other message starts a new run with the
-`reviewed` workflow. The first valid decision wins.
+The chat follows the latest task in the space and shows earlier tasks above
+it. Click an earlier message to open its activity. The task number ties the
+goal, follow-ups, draft and decision together across clients and restarts.
+
+| Shortcut | Action |
+| --- | --- |
+| **Ctrl+T** | Toggle Activity on the right, or below the chat on narrow terminals |
+| **Page Up / Down** | Scroll Activity while open, otherwise scroll the chat |
+| **Ctrl+P / Ctrl+N** | Focus the previous or next task, including older history |
+| **Ctrl+L** | Follow the latest task again |
+| **Ctrl+R** | Steer the selected unfinished task with the next message |
+| **Esc** | Cancel steering or close Activity |
+| **Ctrl+O** | Open or close the focused handoff draft |
+
+The offline workflows add each steering message to the handoff as a step and
+regenerate the draft. A new draft needs a fresh approval. Each handoff takes
+up to eight follow-ups. When the draft is ready, reply `y` to approve it or
+`n` to reject it. The first valid decision wins. Other messages start an
+independent task using the `reviewed` workflow unless steering is active.
 
 With a mouse, click the update count or the `handoff.md` card to open them,
 **Approve** or **Reject** to answer, and **↑** to send. Click the example on
@@ -134,7 +159,7 @@ rows. Use **←** and **→** to switch panels and **Esc** to close. **↑** and
 **↓** still scroll the chat.
 
 - **Performance** shows OpenTUI's frame rate, timings and updated cell counts.
-- **Activity** shows the last nine updates this terminal received, newest
+- **Activity** in dev tools shows the last nine updates this terminal received, newest
   first, with elapsed time since the view opened. It keeps recording while
   the tools are closed. Use the run history for steps between snapshots.
 
@@ -167,8 +192,7 @@ each package uses with `dependency-name.workspace = true`. Keep one root lockfil
 
 ## Server and SQLite
 
-Opening dux starts one local server per profile. The terminal follows the
-latest run across all directories in that profile. Quitting disconnects the
+Opening dux starts one local server per profile. Quitting disconnects the
 terminal and leaves the server running. After a server restart, unfinished
 runs resume automatically.
 
@@ -184,14 +208,38 @@ with the SQLite shell in read-only mode.
 ```sql
 SELECT id, workflow, state, task FROM runs ORDER BY id;
 SELECT step, message FROM history WHERE run_id = 1 ORDER BY step;
+SELECT id, directory, name FROM spaces ORDER BY id;
+SELECT id, at, actor, kind, message FROM activity WHERE run_id = 1 ORDER BY id;
 ```
 
 The offline demo workflows are available through the local API. The `solo`
 workflow drafts a Markdown handoff for approval. The `reviewed` workflow
 first checks for a verification step and adds one if needed.
 
-Local clients send authenticated HTTP requests under `/v1`. Submit a run to
-`POST /runs` with `task`, `workflow` and `request_id`. Read `GET /runs/{id}`
+### Space protocol
+
+Local clients send authenticated HTTP requests under `/v1`.
+
+| Route | Request and result |
+| --- | --- |
+| `POST /spaces` | Send an absolute `directory` and `name`. Returns a stable `id` and `name` and ensures the folder has a default space. |
+| `GET /spaces/{space}` | Read the space, names in this directory and the latest eight tasks with their activity. |
+| `GET /spaces/{space}/events` | Subscribe to the same snapshot over server-sent events. |
+| `POST /spaces/{space}/runs` | Send `task`, `workflow` and a UUID `request_id`. Returns the run. |
+| `POST /spaces/{space}/runs/{id}/steer` | Send `text` and a UUID `request_id` to update an unfinished task. Returns the updated run. |
+
+Both space reads accept `?focus=RUN_ID` to end the page at that task. The
+`previous` and `next` fields identify adjacent tasks outside the page. Omit
+`focus` to return to the newest tasks. The server stores activity and state
+together before publishing. Activity IDs order the events, and `at` is UTC.
+Clients can skip snapshots and reconnect to the current page. Reuse a request
+ID for retries of the same operation. Tasks and follow-ups are single lines
+of up to 512 UTF-8 bytes each.
+
+### Run protocol
+
+Existing tasks without a directory and new submissions to `POST /runs` remain
+available through the profile API. These tasks have no space. Read `GET /runs/{id}`
 or subscribe to `GET /runs/{id}/events` for server-sent events. `GET /events`
 follows the latest run and returns `null` while the profile is empty.
 Each connection starts with a full snapshot including the ordered history.
