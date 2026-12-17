@@ -40,7 +40,7 @@ tmux key names and the text expected after each key.
 
 ```sh
 ./scripts/verify-dux.py --size 70x28 \
-  --press C-d 'FPS:' --press Right 'Latest updates' --press Escape 'Ctrl+D'
+  --press F12 'FPS:' --press Right 'Latest updates' --press Escape 'F12'
 ```
 
 Choose text that appears only after the action. The driver waits up to ten

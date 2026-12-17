@@ -180,7 +180,7 @@ impl Workspace {
 
     fn handle_key(&self, app: &App, key: &KeyEvent) -> bool {
         let open = self.dock.is_visible();
-        if key.matches("ctrl+d") || key.matches("cmd+d") {
+        if key.matches("f12") {
             if key.kind == KeyEventKind::Press {
                 self.layout(app, !open);
             }
@@ -219,7 +219,7 @@ fn shortcuts(
                 hints.extend([key(shortcut), (*action).into()]);
             }
         }
-        hints.extend([key(" Ctrl+D "), " dev tools ".into()]);
+        hints.extend([key(" F12 "), " dev tools ".into()]);
     }
     // The workflow's keys take the scroll hint's place until the bar fits both on one row.
     if width >= 52 && (open || !(84..96).contains(&width)) {
