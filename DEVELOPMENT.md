@@ -4,15 +4,20 @@ dux uses the [official OpenTUI bindings](https://opentui.com/docs/bindings/rust)
 
 ## Run
 
-Use stable Rust and Python 3.11 or newer. From a fresh checkout, run
+With stable Rust and Python 3.11 or newer, install `dux` from the checkout.
 
 ```sh
 python3 scripts/setup-opentui.py
-cargo run
+cargo install --locked --path packages/cli
 ```
 
-After setup, `cargo run` is enough. Press **p** to toggle performance stats
-in a terminal of at least 42 columns by 18 rows. Press **q** to quit.
+Use `dux` to open the current directory or `dux ~/code/my-project` to open
+another one. Use `dux --help` for usage and `dux --version` for the installed
+version. Press **q** to quit. Press **p** to toggle performance stats in a
+terminal of at least 42 columns by 18 rows.
+
+During development, use `cargo run` from the checkout after the setup step
+to try changes without reinstalling.
 
 The setup script downloads the matching native library from the
 [OpenTUI release](https://github.com/anomalyco/opentui/releases/tag/v0.9.18),
@@ -44,44 +49,12 @@ Cargo discovers it through `packages/*`. Declare shared versions and local
 paths in the root `[workspace.dependencies]` and enable only the dependencies
 each package uses with `dependency-name.workspace = true`. Keep one root lockfile.
 
-## Try a live workflow
-
-This first demo turns a goal and optional steps into a Markdown handoff.
-It runs entirely offline. The author and reviewer are deterministic rules.
-They do not call a model, edit the checkout or execute shell commands.
-
-Run `cargo run` in one terminal. In another terminal in this checkout, run
-
-```sh
-cargo run -- start "Keep tasks alive; Save work locally"
-```
-
-The terminal UI follows the newest run. Press **q** at any point to detach.
-Use the printed run number in place of `1` below. Reopen that run with
-`cargo run -- watch 1` and scroll with the arrow keys.
-
-Once the handoff is waiting, use the other terminal to read and approve it.
-
-```sh
-cargo run -- show 1
-cargo run -- approve 1
-cargo run -- export 1
-```
-
-Use `reject 1` to decline instead. The first valid decision wins. Export prints
-the approved Markdown to stdout. Drafts remain visible in the history.
-
-The default `reviewed` plugin checks for a step beginning with `test`, `verify`
-or `check`. It requests one revision if needed. The `solo` plugin sends the
-original draft directly for approval. Set `DUX_WORKFLOW=solo` for new runs or
-override it with `start --workflow reviewed "Goal; Test a retry"`. Each run
-keeps its workflow. Use the same `--request-id <UUID>` and inputs to retry a start.
-
 ## Server and SQLite
 
-Clients start one local server per profile. Use `cargo run -- serve` to start it
-in the foreground or `cargo run -- stop` to shut it down. The next launch
-resumes unfinished runs. Restart the server after changing its code.
+Opening dux starts one local server per profile. The terminal follows the
+latest run across all directories in that profile. Quitting disconnects the
+terminal and leaves the server running. After a server restart, unfinished
+runs resume automatically.
 
 On Unix, the default profile is `$XDG_STATE_HOME/dux` or `~/.local/state/dux`.
 On Windows it is `%LOCALAPPDATA%\dux`. Set `DUX_HOME` to an absolute private
@@ -96,6 +69,10 @@ with the SQLite shell in read-only mode.
 SELECT id, workflow, state, task FROM runs ORDER BY id;
 SELECT step, message FROM history WHERE run_id = 1 ORDER BY step;
 ```
+
+The offline demo workflows are available through the local API. The `solo`
+workflow drafts a Markdown handoff for approval. The `reviewed` workflow
+first checks for a verification step and adds one if needed.
 
 Local clients send authenticated HTTP requests under `/v1`. Submit a run to
 `POST /runs` with `task`, `workflow` and `request_id`. Read `GET /runs/{id}`

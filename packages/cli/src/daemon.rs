@@ -21,7 +21,8 @@ fn launch(home: &Path) -> Result<()> {
         command.creation_flags(0x00000008);
     }
     let mut child = command
-        .args(["serve", "--detached"])
+        .env(crate::SERVER_ENV, "1")
+        .current_dir(home)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(log)
@@ -34,13 +35,10 @@ fn launch(home: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn connect(home: &Path, autostart: bool) -> Result<Client> {
+pub fn connect(home: &Path) -> Result<Client> {
     let startup = dux_local::lock(&home.join("startup.lock"))?;
     startup.lock()?;
     if let Some(lease) = dux_local::try_server_lock(home)? {
-        if !autostart {
-            return Err("The dux server is stopped".into());
-        }
         let stale = home.join("server.json");
         if stale.try_exists()? {
             std::fs::remove_file(stale)?;
