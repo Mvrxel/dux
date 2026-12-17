@@ -161,11 +161,13 @@ impl Workspace {
         let (width, height) = app.size();
         let too_small = open && (width < MIN_WIDTH || height < MIN_HEIGHT);
         let visible = open && !too_small;
-        self.status.set_text(if too_small {
-            format!("Need {MIN_WIDTH} × {MIN_HEIGHT}")
-        } else {
-            String::new()
-        });
+        self.status
+            .set_text(if too_small {
+                format!("Need {MIN_WIDTH} × {MIN_HEIGHT}")
+            } else {
+                String::new()
+            })
+            .visible(too_small);
         if width >= SIDE_BY_SIDE {
             self.content.direction(FlexDirection::RowReverse);
             self.dock.width(MIN_WIDTH).height(Length::Auto);
