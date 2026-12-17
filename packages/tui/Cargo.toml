@@ -11,4 +11,7 @@ workspace = true
 dux-client.workspace = true
 dux-protocol.workspace = true
 opentui.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
 uuid = { workspace = true, features = ["v4"] }

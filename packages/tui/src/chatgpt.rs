@@ -1,5 +1,9 @@
+use super::theme::Styles;
 use dux_client::{Client, chatgpt};
-use opentui::prelude::{App, AppProxy, Container, Input, ScrollBox, Text, View, Widget, WrapMode};
+use opentui::prelude::{
+    Align, App, AppProxy, Container, Input, Justify, Length, ScrollBox, Span, Stylize, Text, View,
+    Widget, WrapMode,
+};
 use std::{
     cell::RefCell,
     path::PathBuf,
@@ -9,9 +13,41 @@ use std::{
     time::Duration,
 };
 
-const MENU: &str = "/space NAME Open or create a space\n/spaces     List spaces in this folder\n/connect    Continue with ChatGPT\n/status     Check connection\n/models     List available models\n/logout     Sign out\n/exit       Quit dux";
+const SETTINGS: &str = "/settings";
+const THEME: &str = "/theme";
 const EXIT: &str = "/exit";
 const HELP: &str = "/ commands    Esc back";
+const LOCAL: [(&str, &str); 4] = [
+    (SETTINGS, "Appearance"),
+    (THEME, "Choose theme"),
+    ("/spaces", "List spaces"),
+    ("/space NAME", "Open or create"),
+];
+const COMPACT: [(&str, &str); 2] = [(SETTINGS, THEME), ("/space NAME", "/spaces")];
+const MENU: [(&str, &str); 5] = [
+    ("/connect", "ChatGPT sign-in"),
+    ("/status", "Account status"),
+    ("/models", "List models"),
+    ("/logout", "Sign out"),
+    (EXIT, "Quit dux"),
+];
+
+fn menu(muted: opentui::prelude::Color, compact: bool) -> Vec<Span<'static>> {
+    let local = if compact {
+        COMPACT.as_slice()
+    } else {
+        LOCAL.as_slice()
+    };
+    local
+        .iter()
+        .chain(&MENU)
+        .enumerate()
+        .flat_map(|(i, (name, description))| {
+            let newline = if i == 0 { "" } else { "\n" };
+            [format!("{newline}{name:<12}").bold(), description.fg(muted)]
+        })
+        .collect()
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Command {
@@ -109,17 +145,32 @@ pub(super) fn mount(
     workflow: &View,
     body: &View,
     composer: &Input,
+    open_settings: impl Fn(&App, bool) + 'static,
+    styles: &Styles,
     outbox: Rc<super::Outbox>,
 ) -> Receiver<Command> {
     let (send, commands) = mpsc::sync_channel(2);
     let status = Rc::new(RefCell::new(State::Ready));
-    let theme = app.theme();
-    let message = Text::new(app, MENU).wrap(WrapMode::Char);
-    let content = ScrollBox::new(app).grow(1.0).min_height(0).child(&message);
-    let hint = Text::new(app, HELP).fg(theme.muted).shrink(0.0);
-    let input = Input::new(app).max_length(80).shrink(0.0);
-    let heading = Text::new(app, "Spaces & ChatGPT").fg(theme.accent).bold();
+    let commands_list = styles.text(app, "").wrap(WrapMode::Char);
+    let message = styles.text(app, "").wrap(WrapMode::Char).visible(false);
+    let content = ScrollBox::new(app)
+        .grow(1.0)
+        .min_height(0)
+        .child(&commands_list)
+        .child(&message);
+    let hint = styles.muted(app, HELP).shrink(0.0);
+    let input = styles.input(app).max_length(80).shrink(0.0);
+    let heading = Text::new(app, "Commands").bold();
+    styles.bind(&heading, |heading, t| {
+        heading.fg(t.accent);
+    });
+    styles.bind(&commands_list, |list, t| {
+        list.set_text(menu(t.muted, list.rect().height <= 7.0));
+    });
     let panel = View::new(app)
+        .width(Length::Percent(100.0))
+        .align_self(Align::Center)
+        .justify(Justify::Center)
         .grow(1.0)
         .min_height(0)
         .child(&heading)
@@ -129,23 +180,44 @@ pub(super) fn mount(
         .visible(false);
     workflow.add(&panel);
     let responsive = panel.clone();
-    let fit = move |rows| {
+    let menu_hint = hint.clone();
+    let list = commands_list.clone();
+    let fit = move |app: &App, rows| {
+        list.set_text(menu(app.theme().muted, rows < 10));
+        menu_hint.visible(rows >= 11);
         responsive.gap(if rows >= 15 { 1 } else { 0 });
         heading.visible(rows >= 12);
     };
-    fit(app.size().1);
-    app.on_resize(move |_, _, rows| fit(rows));
+    fit(app, app.size().1);
+    app.on_resize(move |cx, _, rows| fit(cx, rows));
 
     let state = status.clone();
     let info = hint.clone();
     let text = message.clone();
     let field = input.clone();
     let submit = send.clone();
-    let menu = panel.clone();
-    let main = body.clone();
+    let results = panel.clone();
+    let output = content.clone();
+    let hide_menu = {
+        let panel = panel.clone();
+        let body = body.clone();
+        let input = input.clone();
+        move || {
+            input.visible(false);
+            panel.visible(false);
+            body.visible(true);
+        }
+    };
+    let hide = hide_menu.clone();
     let chat_input = composer.clone();
+    let list = commands_list.clone();
     input.on_submit(move |cx, value| {
         let value = value.trim();
+        if matches!(value, SETTINGS | THEME) {
+            hide();
+            open_settings(cx, value == THEME);
+            return;
+        }
         if value == EXIT {
             cx.quit();
             return;
@@ -164,7 +236,11 @@ pub(super) fn mount(
                     })
                     .collect::<Vec<_>>()
                     .join("\n");
-                text.set_text(names);
+                list.visible(false);
+                results.max_width(Length::Percent(100.0));
+                output.max_height(Length::Percent(100.0));
+                output.scroll_to(0.0, 0.0);
+                text.visible(true).set_text(names);
                 info.set_text("/space NAME    Enter open    Esc back");
                 field.set_value("/space ");
             }
@@ -172,9 +248,7 @@ pub(super) fn mount(
         }
         if let Some(name) = value.strip_prefix("/space ") {
             if outbox.view(super::Command::Switch(name.trim().to_owned())) {
-                menu.visible(false);
-                main.visible(true);
-                field.set_value("").visible(false);
+                hide();
                 chat_input.focus();
             } else {
                 info.set_text("Space switch unavailable. Try again.");
@@ -193,7 +267,10 @@ pub(super) fn mount(
         cx.blur();
         field.set_value("").visible(false);
         info.set_text("");
-        text.set_text(progress);
+        results.max_width(Length::Percent(100.0));
+        output.max_height(Length::Percent(100.0));
+        list.visible(false);
+        text.visible(true).set_text(progress);
     });
 
     let state = status.clone();
@@ -242,10 +319,14 @@ pub(super) fn mount(
         let content = content.clone();
         let hint = hint.clone();
         let input = input.clone();
-        move |value: &str| {
-            panel.visible(true);
+        move |app: &App, value: &str| {
+            panel.max_width(42).visible(true);
             body.visible(false);
-            message.set_text(MENU);
+            message.visible(false);
+            commands_list
+                .visible(true)
+                .set_text(menu(app.theme().muted, app.size().1 < 10));
+            content.max_height(LOCAL.len() + MENU.len());
             content.scroll_to(0.0, 0.0);
             hint.set_text("Enter run    Esc back");
             input.visible(true).set_value(value).focus();
@@ -256,17 +337,15 @@ pub(super) fn mount(
     composer.on_paste(move |cx, text| {
         let text = text.trim();
         if chat.value().is_empty()
-            && (text == EXIT
-                || action(text).is_some()
-                || matches!(text, "/space" | "/spaces")
-                || text.starts_with("/space "))
+            && (matches!(text, EXIT | SETTINGS | THEME | "/space" | "/spaces")
+                || text.starts_with("/space ")
+                || action(text).is_some())
         {
-            pasted(text);
+            pasted(cx, text);
             cx.stop_propagation();
         }
     });
 
-    let body = body.clone();
     let composer = composer.clone();
     app.on_key_capture(move |cx, key| {
         if key.matches("/")
@@ -274,7 +353,7 @@ pub(super) fn mount(
             && (panel.is_visible() || composer.value().is_empty())
             && matches!(*status.borrow(), State::Ready)
         {
-            show_menu("/");
+            show_menu(cx, "/");
         } else if !panel.is_visible() {
             return;
         } else if key.matches("esc") {
@@ -291,10 +370,7 @@ pub(super) fn mount(
                 }
                 State::Busy => (),
                 State::Ready => {
-                    cx.blur();
-                    input.visible(false);
-                    panel.visible(false);
-                    body.visible(true);
+                    hide_menu();
                     composer.focus();
                 }
             }
@@ -324,6 +400,30 @@ mod tests {
     use opentui::testing::TestApp;
 
     #[test]
+    fn settings_is_a_local_command_and_returns_to_the_chat() {
+        for paste in [false, true] {
+            let app = TestApp::new(80, 24);
+            let (tasks, sent) = std::sync::mpsc::sync_channel(1);
+            let accounts = crate::mount(&app, tasks, "reviewed".into(), 1);
+            if paste {
+                app.paste("/settings");
+            } else {
+                app.type_text("/settings");
+            }
+            assert!(app.text().contains("Appearance"));
+            app.press("enter");
+            assert!(app.text().contains("Theme"));
+            app.press("esc");
+            app.type_text("Start");
+            app.press("enter");
+            assert!(
+                matches!(sent.try_recv(), Ok(crate::Command::Start(_, task)) if task.task == "Start")
+            );
+            assert!(accounts.try_recv().is_err());
+        }
+    }
+
+    #[test]
     fn exit_quits_only_the_terminal_on_enter() {
         for paste in [false, true] {
             let app = TestApp::new(80, 24);
@@ -351,13 +451,16 @@ mod tests {
         let commands = crate::mount(&app, tasks, "reviewed".into(), 1);
         let screen = app.text();
         assert!(
-            screen.contains("ChatGPT") && screen.contains("quit"),
+            screen.contains("Settings") && screen.contains("/ commands"),
             "{screen}"
         );
         app.press("/");
         app.type_text("status");
         let screen = app.text();
-        assert!(screen.contains("/status"), "{screen}");
+        assert!(
+            screen.contains("/status") && screen.contains("/exit"),
+            "{screen}"
+        );
         app.press("enter");
         assert_eq!(
             commands.try_recv().expect("status command"),

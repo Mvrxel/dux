@@ -1,9 +1,9 @@
-use super::Update;
+use super::{Update, theme::Styles};
 use opentui::{
     input::KeyEventKind,
     native::Corner,
     prelude::{
-        App, Container, Edge, FlexDirection, KeyEvent, Length, Overflow, Span, Stylize, TabSelect,
+        App, Container, Edge, FlexDirection, KeyEvent, Length, Overflow, TabSelect,
         TabSelectAction, Text, View, Widget, WrapMode,
     },
 };
@@ -44,22 +44,23 @@ fn performance(app: &App, visible: bool) {
     }
 }
 
-fn activity(app: &App) -> View {
+fn activity(app: &App, styles: &Styles) -> View {
     const ROWS: usize = 9;
     let start = app.now();
     let mut entries = VecDeque::with_capacity(ROWS);
-    let events = Text::new(app, "Waiting for a snapshot…")
+    let events = styles
+        .text(app, "Waiting for a snapshot…")
         .wrap(WrapMode::None)
         .truncate(true);
     let view = View::new(app)
         .padding_x(2)
         .padding_edge(Edge::Top, 1)
-        .child(&Text::new(app, "Elapsed    Latest updates").fg(app.theme().muted))
+        .child(&styles.muted(app, "Elapsed    Latest updates"))
         .child(&events);
     app.on_message(move |cx, update: &Update| {
         let message = match update {
             Update::Snapshot(page, _) => page.entries.last().map_or_else(
-                || "Live · No runs".into(),
+                || "No runs".into(),
                 |entry| format!("#{}  {}", entry.run.id, entry.run.status.label()),
             ),
             Update::Offline => "Reconnecting".into(),
@@ -81,18 +82,9 @@ struct Workspace {
     tabs: TabSelect,
     panels: Rc<[Panel]>,
     status: Text,
-    shortcuts: Text,
-    hints: &'static [(&'static str, &'static str)],
 }
 
-/// Docks the tools beside `workflow`. `status` reports when they cannot fit, and `hints` are the
-/// workflow's own keys, listed in the shortcut bar while the tools are closed.
-pub(super) fn mount(
-    app: &App,
-    workflow: &View,
-    status: Text,
-    hints: &'static [(&'static str, &'static str)],
-) {
+pub(super) fn mount(app: &App, workflow: &View, status: Text, styles: &Styles) {
     let body = View::new(app)
         .grow(1.0)
         .min_height(0)
@@ -102,9 +94,8 @@ pub(super) fn mount(
             title: "Performance",
             set_visible: Box::new(performance),
         },
-        Panel::widget("Activity", &body, activity(app)),
+        Panel::widget("Activity", &body, activity(app, styles)),
     ]);
-    let theme = app.theme();
     let options = Rc::clone(&panels);
     let tabs = TabSelect::new(app)
         .options(panels.iter().map(|panel| panel.title))
@@ -114,24 +105,32 @@ pub(super) fn mount(
         .tab_width(14)
         .grow(1.0)
         .on_change(move |cx, index, _| select(cx, &options, Some(index)));
+    styles.bind(&tabs, |tabs, t| {
+        tabs.colors(t.muted, t.surface)
+            .focused_colors(t.foreground, t.surface)
+            .selected_colors(t.foreground, t.highlight_bg)
+            .arrow_color(t.muted);
+    });
+    let label = Text::new(app, " Dev Tools ").bold();
+    styles.bind(&label, |label, t| {
+        label.fg(t.accent);
+    });
     let heading = View::new(app)
         .row()
         .padding_x(1)
         .gap(1)
-        .child(&Text::new(app, " Dev Tools ").bold().fg(theme.accent))
+        .child(&label)
         .child(&tabs);
-    let dock = View::new(app)
-        .bg(theme.surface)
-        .shrink(0.0)
-        .child(&heading)
-        .child(&body);
+    let dock = View::new(app).shrink(0.0).child(&heading).child(&body);
+    styles.bind(&dock, |dock, t| {
+        dock.bg(t.surface);
+    });
     let content = View::new(app)
         .grow(1.0)
         .min_height(0)
         .child(&dock)
         .child(workflow);
-    let shortcuts = Text::new(app, "").margin_x(2).shrink(0.0);
-    app.root().gap(1).child(&content).child(&shortcuts);
+    app.root().child(&content);
 
     let workspace = Rc::new(Workspace {
         content,
@@ -139,8 +138,6 @@ pub(super) fn mount(
         tabs,
         panels,
         status,
-        shortcuts,
-        hints,
     });
     workspace.layout(app, false);
     let resize = Rc::clone(&workspace);
@@ -179,7 +176,6 @@ impl Workspace {
         }
         self.dock.visible(visible);
         select(app, &self.panels, visible.then(|| self.tabs.selected()));
-        self.shortcuts.set_text(shortcuts(app, visible, self.hints));
     }
 
     fn handle_key(&self, app: &App, key: &KeyEvent) -> bool {
@@ -199,36 +195,4 @@ impl Workspace {
         }
         true
     }
-}
-
-fn shortcuts(
-    app: &App,
-    open: bool,
-    workflow: &'static [(&'static str, &'static str)],
-) -> Vec<Span<'static>> {
-    let theme = app.theme();
-    let key = |label: &'static str| label.bg(theme.highlight_bg).fg(theme.accent).bold();
-    let width = app.size().0;
-    let mut hints = Vec::new();
-    if open {
-        hints.extend([
-            key(" ←→ "),
-            " panel ".into(),
-            key(" Esc "),
-            " close ".into(),
-        ]);
-    } else {
-        if width >= 84 {
-            for (shortcut, action) in workflow {
-                hints.extend([key(shortcut), (*action).into()]);
-            }
-        }
-        hints.extend([key(" F12 "), " dev tools ".into()]);
-    }
-    // The workflow's keys take the scroll hint's place until the bar fits both on one row.
-    if width >= 52 && (open || !(84..96).contains(&width)) {
-        hints.extend([key(" ↑↓ "), " scroll ".into()]);
-    }
-    hints.extend([key(" Ctrl+C "), " quit".into()]);
-    hints
 }

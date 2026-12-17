@@ -1,7 +1,7 @@
-use super::{ActivityKind, Command, Entry, FAINT, INK, Outbox, State, THEIRS};
+use super::{ActivityKind, Command, Entry, Outbox, State, Styles};
 use dux_protocol::SPACE_PAGE;
 use opentui::prelude::{
-    App, Container, Length, MousePointer, ScrollBox, Stylize, Text, View, Widget, WrapMode,
+    App, Container, Length, MousePointer, ScrollBox, Stylize, Text, Theme, View, Widget, WrapMode,
 };
 use std::rc::Rc;
 
@@ -14,21 +14,24 @@ pub(super) struct Activity {
 }
 
 impl Activity {
-    pub fn new(app: &App) -> Self {
-        let title = Text::new(app, "")
+    pub fn new(app: &App, styles: &Styles) -> Self {
+        let title = styles
+            .text(app, "")
             .bold()
             .wrap(WrapMode::None)
             .truncate(true);
-        let events = Text::new(app, "").fg(INK);
+        let events = styles.text(app, "");
         let scroll = ScrollBox::new(app)
             .grow(1.0)
             .min_height(0)
             .scrollbars(false)
             .sticky(true)
             .child(&events);
-        let hint = Text::new(app, "").fg(app.theme().accent);
+        let hint = Text::new(app, "");
+        styles.bind(&hint, |text, t| {
+            text.fg(t.accent);
+        });
         let view = View::new(app)
-            .bg(THEIRS)
             .shrink(0.0)
             .padding_x(2)
             .padding_y(1)
@@ -37,6 +40,9 @@ impl Activity {
             .child(&scroll)
             .child(&hint)
             .visible(false);
+        styles.bind(&view, |view, t| {
+            view.bg(t.surface);
+        });
         Self {
             view,
             title,
@@ -71,7 +77,7 @@ impl Activity {
         self.scroll.scroll_by(0.0, amount);
     }
 
-    pub fn render(&self, state: &State) {
+    pub fn render(&self, state: &State, theme: Theme) {
         self.view.visible(state.updates_open);
         if !state.updates_open {
             return;
@@ -101,12 +107,8 @@ impl Activity {
             if !lines.is_empty() {
                 lines.push("\n\n".into());
             }
-            lines.push(format!("{time}  ").fg(FAINT));
-            lines.push(
-                format!("{}\n", event.actor)
-                    .fg(super::theme().accent)
-                    .bold(),
-            );
+            lines.push(format!("{time}  ").fg(theme.muted));
+            lines.push(format!("{}\n", event.actor).fg(theme.accent).bold());
             lines.push(match event.kind {
                 ActivityKind::Started => "Task accepted".into(),
                 _ => event.text.clone().into(),
@@ -135,8 +137,8 @@ pub(super) struct Transcript {
 }
 
 impl Transcript {
-    pub fn new(app: &App, outbox: &Rc<Outbox>) -> Self {
-        let earlier = Text::new(app, "↑  Earlier tasks · Ctrl+P").fg(FAINT);
+    pub fn new(app: &App, outbox: &Rc<Outbox>, styles: &Styles) -> Self {
+        let earlier = styles.muted(app, "↑  Earlier tasks · Ctrl+P");
         let view = View::new(app).gap(1).child(&earlier).visible(false);
         let tasks = (0..SPACE_PAGE - 1)
             .map(|index| {
@@ -170,7 +172,7 @@ impl Transcript {
         }
     }
 
-    pub fn render(&self, state: &State) {
+    pub fn render(&self, state: &State, theme: Theme) {
         let Some(page) = &state.snapshot else {
             return;
         };
@@ -184,9 +186,9 @@ impl Transcript {
             };
             let run = &entry.run;
             row.visible(true).set_text(vec![
-                format!("#{}  ", run.id).fg(super::theme().accent),
-                format!("{}{}\n", run.task, follow_ups(entry)).fg(INK),
-                format!("    ↳ {} · {}", run.workflow, run.status.label()).fg(FAINT),
+                format!("#{}  ", run.id).fg(theme.accent),
+                format!("{}{}\n", run.task, follow_ups(entry)).fg(theme.foreground),
+                format!("    ↳ {} · {}", run.workflow, run.status.label()).fg(theme.muted),
             ]);
         }
     }

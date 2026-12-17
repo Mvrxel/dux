@@ -27,20 +27,22 @@ dependencies. No model account or API key is needed.
 
 Check the printed evidence directory's `actions.txt` for the binary path,
 terminal size and `GET /v1/health → 200`. The driver makes this authenticated
-read after `empty.txt` shows `dux` and `Live`. If a step times out, inspect
-the last screen and compare its visible text with the expected text. Rerun
-with `--text-only` to isolate a display problem.
+read after `empty.txt` shows `dux` and `What should we work on?`.
+If a step times out, compare the last screen with the expected text.
+Rerun with `--text-only` to isolate a display problem.
 
 ## Drive
 
-The default run follows two tasks through review, approval, export and
-rejection. It sends the first task and its approval in the chat. Another
-client starts and rejects the second. For a focused UI check, replace those tasks with a sequence of
-tmux key names and the text expected after each key.
+The default run previews a theme in Settings, cancels it, then follows two tasks through
+review, approval, export and rejection. It sends the first task and its
+approval in the chat. Another client starts and rejects the second. The driver browses earlier tasks,
+steers a task in another space and returns to the original space. For a
+focused UI check, replace those tasks with a sequence of tmux key names
+and the text expected after each key.
 
 ```sh
 ./scripts/verify-dux.py --size 70x28 \
-  --press F12 'FPS:' --press Right 'Latest updates' --press Escape 'F12'
+  --press F12 'FPS:' --press Right 'Latest updates' --press Escape '✦'
 ```
 
 Choose text that appears only after the action. The driver waits up to ten
@@ -50,7 +52,7 @@ by feature and the [development guide](../../../DEVELOPMENT.md) for manual use.
 ## Evidence and cleanup
 
 Open the relevant PNGs in the printed `target/verify-dux-*/` directory.
-Check clipping, colors and the position of shortcuts at the chosen size.
+Check clipping, colors and the position of the composer at the chosen size.
 Compare the matching text files with `actions.txt` and the exported
 `handoff.md`. Report the command, observed result and paths to the relevant
 artifacts. A text-only run leaves visual appearance unverified.

@@ -1,4 +1,4 @@
-use super::{Command, Retry, Update, chatgpt, mount};
+use super::{Command, Profile, Retry, Update, chatgpt, mount_with_profile};
 use dux_client::Client;
 use dux_protocol::RunId;
 use opentui::prelude::{App, AppOptions, AppProxy};
@@ -24,7 +24,7 @@ pub fn watch(
     let app = App::new(AppOptions::default())?;
     let (commands, queue) = mpsc::sync_channel(8);
     let (select, changes) = mpsc::sync_channel(1);
-    let accounts = mount(&app, commands, workflow, space);
+    let accounts = mount_with_profile(&app, commands, workflow, space, Profile::load(&home));
     chatgpt::run(app.proxy(), home.clone(), accounts);
     let (proxy, following) = (app.proxy(), home.clone());
     thread::spawn(move || {

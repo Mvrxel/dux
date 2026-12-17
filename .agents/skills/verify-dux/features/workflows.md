@@ -18,7 +18,9 @@ and Ctrl+O for its draft.
 
 Run `./scripts/verify-dux.py` with the default terminal size.
 
-- **Connect.** Check `empty.png` for `Live` and `What should we work on?`.
+- **Connect.** Check `empty.png` for the welcome prompt and `actions.txt` for a successful health check.
+- **Settings.** Check `settings.png` for the theme, mode and chat controls. Compare `preview.png` with `themes.png` for the new colors and `theme-restored.png` with `settings.png` after Escape.
+- **Save a theme.** Run `./scripts/verify-dux.py --size 32x8 --press /theme "Quit dux" --press Enter "Choose theme" --press nor "› Nord" --press Enter "What should" --press F2 "Nord"`. Check that the selected theme fits in `step-5.png`.
 - **Review.** `reviewed-pending.png` shows the task sent from the chat and dux asking for approval. Look in `reviewed-updates.png` for the reviewer's request and the author's revision, and in `reviewed-draft.png` for the added verification checkbox.
 - **Switch runs.** Check that `solo-pending.png` shows the second task awaiting approval and that `solo-updates.png` has no reviewer revision.
 
