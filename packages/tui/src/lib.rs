@@ -1,3 +1,5 @@
+mod dev_tools;
+
 use dux_client::Client;
 use dux_protocol::{Decision, Run, RunId, Start, Status};
 use opentui::prelude::{
@@ -201,7 +203,7 @@ impl Chat {
 
         let count = run.history.len();
         self.updates_toggle.set_text(format!(
-            "↳ {count} {} · ctrl+t to {}",
+            "↳ {count} {} · Ctrl+T to {}",
             if count == 1 { "update" } else { "updates" },
             if state.updates_open { "close" } else { "open" },
         ));
@@ -220,7 +222,7 @@ impl Chat {
             "▪ ".fg(self.accent),
             "handoff.md".bold(),
             format!(
-                "  {} lines · ctrl+o to {}",
+                "  {} lines · Ctrl+O to {}",
                 run.draft.lines().count(),
                 if state.draft_open { "close" } else { "open" },
             )
@@ -297,13 +299,16 @@ fn mount(app: &App, target: Arc<AtomicI64>, commands: mpsc::SyncSender<Command>,
         .grow(1.0)
         .min_width(0)
         .height(1);
+    let status = Text::new(app, "").fg(theme.muted).shrink(0.0);
     let connection = Text::new(app, "Connecting").fg(theme.muted).shrink(0.0);
     let header = View::new(app)
         .row()
         .gap(2)
         .border_sides(Sides::BOTTOM)
+        .shrink(0.0)
         .child(&Text::new(app, vec![avatar(), "  dux".bold()]).shrink(0.0))
         .child(&title)
+        .child(&status)
         .child(&connection);
 
     let welcome = reply(
@@ -394,33 +399,34 @@ fn mount(app: &App, target: Arc<AtomicI64>, commands: mpsc::SyncSender<Command>,
     let composer = View::new(app)
         .row()
         .bg(theme.input_bg)
-        .padding(1)
-        .margin_edge(Edge::Top, 1)
+        .padding_x(1)
+        .shrink(0.0)
         .child(&Text::new(app, "› ").fg(theme.warning).shrink(0.0))
         .child(&input);
-    let shortcuts = Text::new(
-        app,
-        vec![
-            key(" enter "),
-            " send  ".into(),
-            key(" ctrl+t "),
-            " updates  ".into(),
-            key(" ctrl+o "),
-            " draft  ".into(),
-            key(" ctrl+c "),
-            " quit".into(),
-        ],
-    )
-    .fg(theme.muted)
-    .wrap(WrapMode::None)
-    .height(1);
-    app.root()
+    let conversation = View::new(app)
         .padding_x(2)
+        .grow(1.0)
+        .min_height(0)
+        .min_width(0)
         .child(&header)
         .child(&body)
         .child(&notice)
-        .child(&composer)
-        .child(&shortcuts);
+        .child(&composer);
+    // The composer gives up its breathing room when the dev tools leave the chat only a few rows.
+    conversation.on_resize(move |_, rect| {
+        let space = u16::from(rect.height >= 12.0);
+        composer.padding_y(space).margin_edge(Edge::Top, space);
+    });
+    dev_tools::mount(
+        app,
+        &conversation,
+        status,
+        &[
+            (" Enter ", " send "),
+            (" Ctrl+T ", " updates "),
+            (" Ctrl+O ", " draft "),
+        ],
+    );
     app.focus(&input);
 
     let chat = Rc::new(Chat {
@@ -480,9 +486,6 @@ fn mount(app: &App, target: Arc<AtomicI64>, commands: mpsc::SyncSender<Command>,
         });
     }
 
-    update_layout(app, &notice);
-    let resize_notice = notice.clone();
-    app.on_resize(move |cx, _, _| update_layout(cx, &resize_notice));
     app.on_key_capture(move |cx, key| {
         if key.matches("enter") {
             send(&input, &state, &commands, &workflow, &notice);
@@ -494,9 +497,6 @@ fn mount(app: &App, target: Arc<AtomicI64>, commands: mpsc::SyncSender<Command>,
             let mut state = state.borrow_mut();
             state.draft_open = !state.draft_open;
             chat.render(&state);
-        } else if key.matches("ctrl+p") {
-            cx.toggle_debug_overlay();
-            update_layout(cx, &notice);
         } else if key.matches("up") {
             body.scroll_by(0.0, -1.0);
         } else if key.matches("down") {
@@ -551,20 +551,6 @@ fn send(
             .set_text("Not sent. dux is still sending your earlier messages.")
             .visible(true);
     }
-}
-
-fn update_layout(app: &App, notice: &Text) {
-    const MIN_WIDTH: u16 = 42;
-    const MIN_HEIGHT: u16 = 18;
-    let (width, height) = app.size();
-    if app.debug_overlay().is_some() && (width < MIN_WIDTH || height < MIN_HEIGHT) {
-        app.set_debug_overlay(None);
-        notice
-            .set_text(format!("Stats need {MIN_WIDTH} × {MIN_HEIGHT}"))
-            .visible(true);
-    }
-    let overlay_rows = if app.debug_overlay().is_some() { 12 } else { 0 };
-    app.root().padding_edge(Edge::Top, overlay_rows);
 }
 
 #[cfg(test)]
@@ -745,18 +731,131 @@ mod tests {
     }
 
     #[test]
-    fn performance_overlay_toggles_and_closes_when_the_window_is_too_small() {
+    fn control_and_command_d_toggle_dev_tools_and_typing_leaves_them_closed() {
         let (app, _sent) = chat(LATEST, 8);
-        app.press("ctrl+p");
-        assert!(app.debug_overlay().is_some());
-        assert!(app.text().contains("dux"), "{}", app.text());
-        app.press("ctrl+p");
+        let screen = app.text();
+        assert!(screen.contains("Ctrl+D"), "{screen}");
+        app.type_text("pd");
         assert!(app.debug_overlay().is_none());
+        assert!(!app.text().contains("Dev Tools"));
+        for _ in 0..2 {
+            app.press("backspace");
+        }
+        assert_eq!(app.text(), screen);
+
+        app.feed(b"\x04");
+        let open = app.text();
+        assert!(open.contains("Dev Tools"));
+        assert!(open.contains("Performance"));
+        assert!(open.contains("FPS:"));
+        assert!(open.contains("dux"));
+        app.feed(b"\x1b[100;5:2u\x1b[100;5:3u");
+        assert!(app.debug_overlay().is_some());
+        app.feed(b"\x1b[100;9u");
+        assert!(app.debug_overlay().is_none());
+        assert_eq!(app.text(), screen);
+
+        app.press("cmd+d");
+        assert!(app.debug_overlay().is_some());
+        assert!(!app.is_quitting());
+    }
+
+    #[test]
+    fn resizing_docks_tools_above_the_chat_then_closes_them_if_they_no_longer_fit() {
+        let app = TestApp::new(80, 24);
+        let (commands, _sent) = mpsc::sync_channel(8);
+        mount(
+            &app,
+            Arc::new(AtomicI64::new(LATEST)),
+            commands,
+            "solo".into(),
+        );
+        app.press("ctrl+d");
+        let wide = app.render();
+        assert!(wide.row(0).contains("dux"));
+        assert!(wide.row(0).contains("Dev Tools"));
+
+        app.resize(42, 18);
+        let compact = app.render();
+        assert!(compact.row(0).contains("Dev Tools"));
+        assert!(compact.row(12).contains("dux"), "{}", app.text());
+        assert!(compact.row(17).contains("quit"));
+        assert!(app.debug_overlay().is_some());
+
+        app.resize(42, 17);
+        assert!(app.debug_overlay().is_none());
+        assert!(app.text().contains("Need 42 × 18"));
+        app.resize(32, 24);
+        app.press("ctrl+d");
+        let small = app.text();
+        assert!(!small.contains("Performance"));
+        assert!(small.contains("Need 42 × 18"));
+        assert!(small.contains("quit"));
+        app.resize(80, 24);
+        assert!(!app.text().contains("Need 42 × 18"));
+        assert!(app.debug_overlay().is_none());
+    }
+
+    #[test]
+    fn activity_follows_updates_even_while_closed_and_preserves_the_chat() {
+        let (app, _sent) = chat(LATEST, 8);
+        let none = || Update::Snapshot {
+            following: LATEST,
+            run: None,
+        };
+        show(&app, none());
+        app.press("ctrl+d");
+        app.press("right");
+        assert!(app.debug_overlay().is_none());
+        assert!(app.text().contains("Live · No runs"));
+        app.advance(std::time::Duration::from_secs(2));
+        show(&app, Update::Offline);
+        assert!(app.text().contains("2.00s   Reconnecting"));
+        app.press("esc");
+        assert!(!app.text().contains("Latest updates"));
         assert!(!app.is_quitting());
 
-        app.press("ctrl+p");
-        app.resize(32, 8);
-        assert!(app.debug_overlay().is_none());
-        assert!(app.text().contains("Stats need 42 × 18"), "{}", app.text());
+        show(&app, run(7, Status::Drafted));
+        app.press("ctrl+d");
+        let screen = app.text();
+        assert!(screen.contains("#7  Drafted"));
+        assert!(screen.contains("2 updates"), "{screen}");
+        app.press("left");
+        assert!(app.debug_overlay().is_some());
+        app.press("ctrl+d");
+        assert!(!app.text().contains("Performance"));
+        assert!(app.text().contains("Keep progress"));
+    }
+
+    #[test]
+    fn activity_keeps_only_the_nine_latest_updates_newest_first() {
+        let app = TestApp::new(42, 18);
+        let (commands, _sent) = mpsc::sync_channel(8);
+        mount(
+            &app,
+            Arc::new(AtomicI64::new(LATEST)),
+            commands,
+            "solo".into(),
+        );
+        app.press("ctrl+d");
+        app.press("right");
+        for _ in 0..10 {
+            show(
+                &app,
+                Update::Snapshot {
+                    following: LATEST,
+                    run: None,
+                },
+            );
+            app.advance(std::time::Duration::from_secs(1));
+        }
+        let screen = app.text();
+        assert_eq!(screen.matches("Live · No runs").count(), 9, "{screen}");
+        assert!(!screen.contains("0.00s"));
+        assert!(
+            screen.find("9.00s").expect("latest update")
+                < screen.find("1.00s").expect("oldest retained update")
+        );
+        assert!(screen.contains("dux"));
     }
 }

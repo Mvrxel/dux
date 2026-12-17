@@ -11,8 +11,8 @@ python3 scripts/setup-opentui.py
 cargo run
 ```
 
-After setup, `cargo run` is enough. Press **Ctrl+P** to toggle performance stats
-in a terminal of at least 42 columns by 18 rows. Press **Ctrl+C** to quit.
+After setup, `cargo run` is enough. Press **Ctrl+D** to toggle dev tools
+or **Cmd+D** if your terminal forwards Command keys. Press **Ctrl+C** to quit.
 
 The setup script downloads the matching native library from the
 [OpenTUI release](https://github.com/anomalyco/opentui/releases/tag/v0.9.18),
@@ -23,6 +23,24 @@ archive for the Git hook. To use your own matching library, set
 The prebuilt library includes LGPL-licensed FFmpeg. Before distributing a
 binary, follow [OpenTUI's linking and distribution instructions](https://opentui.com/docs/bindings/rust/install)
 and include the notices and relinking information from the native archive.
+
+## Dev tools
+
+Open dev tools in the main view or `dux watch` with at least 42 columns and
+18 rows. Use **←** and **→** to switch panels and **Esc** to close. **↑**
+and **↓** still scroll the chat.
+
+- **Performance** shows OpenTUI's frame rate, timings and updated cell counts.
+- **Activity** shows the last nine updates this terminal received, newest
+  first, with elapsed time since the view opened. It keeps recording while
+  the tools are closed. Use the run history for steps between snapshots.
+
+To add a panel, build an OpenTUI widget and register it alongside Activity
+in [`packages/tui/src/dev_tools.rs`](packages/tui/src/dev_tools.rs) with
+`Panel::widget("My panel", &body, my_panel(app))`. The widget can subscribe
+to a typed message with `app.on_message` and receive updates from a producer
+through `app.proxy()`. Keep any history bounded. Use the existing snapshot
+stream for run data and keep database access on the server.
 
 ## Workspace
 
@@ -127,7 +145,7 @@ unnecessary allocations. Tests can use `.expect()` with a helpful message.
 Use `./check.sh --deps` to include dependency checks before building.
 This checks [RustSec advisories](https://rustsec.org/) and rejects wildcard
 versions, unapproved Git sources and registries outside crates.io.
-Install the tool with `cargo install --locked cargo-deny`.
+Install the CI version locally with `cargo install --locked cargo-deny --version 0.20.2`.
 
 ## Automatic checks
 
@@ -139,9 +157,19 @@ Install the tool with `cargo install --locked cargo-deny`.
   Codex CLI, review and trust the project's [Stop hook](.codex/hooks.json)
   with `/hooks`. It needs Python 3. A failure prompts one fix attempt.
   If the checks still fail, Codex shows a warning and Git still checks the commit.
-- **GitHub Actions** runs `./check.sh --deps` on pushes, pull requests and
-  merge groups. To block merges on GitHub, require the **Rust checks** job
-  in the branch rules and restrict who can change the workflow and checks.
+- **GitHub Actions** runs `./check.sh --deps` on pull requests and merge groups.
+  New commits cancel older runs for the same ref. Branch pushes alone do not
+  start a second job. On `main`, changes to Cargo manifests, the lockfile,
+  Cargo configuration, the toolchain, native setup or the workflow run the
+  checks to refresh the dependency cache for future pull requests. Use a PR
+  for ordinary source changes since direct source-only pushes skip hosted CI.
+  To block merges on GitHub, require the **Rust checks** job in the branch
+  rules and restrict who can change the workflow and checks.
+
+CI verifies the SHA-256 digest of the prebuilt Linux `cargo-deny` release
+before extraction. Update the version and checksum together. The cache holds
+compiled dependencies and the native archive. Every run still checks current
+advisories and formatting, then lints and tests the workspace.
 
 The [agent instructions](AGENTS.md) follow the [Clippy lint guide](https://doc.rust-lang.org/stable/clippy/lints.html),
 [ANSSI's secure Rust guidelines](https://anssi-fr.github.io/rust-guide/print.html#error-handling)
