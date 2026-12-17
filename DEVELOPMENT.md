@@ -120,7 +120,7 @@ unnecessary allocations. Tests can use `.expect()` with a helpful message.
 Use `./check.sh --deps` to include dependency checks before building.
 This checks [RustSec advisories](https://rustsec.org/) and rejects wildcard
 versions, unapproved Git sources and registries outside crates.io.
-Install the tool with `cargo install --locked cargo-deny`.
+Install the CI version locally with `cargo install --locked cargo-deny --version 0.20.2`.
 
 ## Automatic checks
 
@@ -132,9 +132,19 @@ Install the tool with `cargo install --locked cargo-deny`.
   Codex CLI, review and trust the project's [Stop hook](.codex/hooks.json)
   with `/hooks`. It needs Python 3. A failure prompts one fix attempt.
   If the checks still fail, Codex shows a warning and Git still checks the commit.
-- **GitHub Actions** runs `./check.sh --deps` on pushes, pull requests and
-  merge groups. To block merges on GitHub, require the **Rust checks** job
-  in the branch rules and restrict who can change the workflow and checks.
+- **GitHub Actions** runs `./check.sh --deps` on pull requests and merge groups.
+  New commits cancel older runs for the same ref. Branch pushes alone do not
+  start a second job. On `main`, changes to Cargo manifests, the lockfile,
+  Cargo configuration, the toolchain, native setup or the workflow run the
+  checks to refresh the dependency cache for future pull requests. Use a PR
+  for ordinary source changes since direct source-only pushes skip hosted CI.
+  To block merges on GitHub, require the **Rust checks** job in the branch
+  rules and restrict who can change the workflow and checks.
+
+CI verifies the SHA-256 digest of the prebuilt Linux `cargo-deny` release
+before extraction. Update the version and checksum together. The cache holds
+compiled dependencies and the native archive. Every run still checks current
+advisories and formatting, then lints and tests the workspace.
 
 The [agent instructions](AGENTS.md) follow the [Clippy lint guide](https://doc.rust-lang.org/stable/clippy/lints.html),
 [ANSSI's secure Rust guidelines](https://anssi-fr.github.io/rust-guide/print.html#error-handling)
