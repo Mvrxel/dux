@@ -5,6 +5,8 @@ use dux_protocol::{RunId, Start};
 use std::process::ExitCode;
 use uuid::Uuid;
 
+const DEFAULT_WORKFLOW: &str = "reviewed";
+
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 #[derive(Parser)]
@@ -22,7 +24,7 @@ enum Command {
         #[arg(
             long,
             env = "DUX_WORKFLOW",
-            default_value = "reviewed",
+            default_value = DEFAULT_WORKFLOW,
             value_name = "solo|reviewed"
         )]
         workflow: String,
@@ -59,11 +61,20 @@ fn main() -> ExitCode {
     }
 }
 
+/// The workflow for tasks sent from the terminal UI, chosen as `start --workflow` chooses it.
+fn chat_workflow() -> Result<String> {
+    match std::env::var("DUX_WORKFLOW") {
+        Ok(name) => Ok(name),
+        Err(std::env::VarError::NotPresent) => Ok(DEFAULT_WORKFLOW.into()),
+        Err(error) => Err(error.into()),
+    }
+}
+
 fn run(command: Option<Command>) -> Result<()> {
     let home = dux_local::home()?;
     let connect = || daemon::connect(&home, true);
     let Some(command) = command else {
-        dux_tui::watch(connect()?, home, None)?;
+        dux_tui::watch(connect()?, home, None, chat_workflow()?)?;
         return Ok(());
     };
     let run = match command {
@@ -93,7 +104,7 @@ fn run(command: Option<Command>) -> Result<()> {
         Command::Watch { id } => {
             let client = connect()?;
             client.show(RunId(id))?;
-            dux_tui::watch(client, home, Some(RunId(id)))?;
+            dux_tui::watch(client, home, Some(RunId(id)), chat_workflow()?)?;
             return Ok(());
         }
         Command::Approve { id } => connect()?.decide(RunId(id), true)?,

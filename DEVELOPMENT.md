@@ -11,8 +11,8 @@ python3 scripts/setup-opentui.py
 cargo run
 ```
 
-After setup, `cargo run` is enough. Press **p** to toggle performance stats
-in a terminal of at least 42 columns by 18 rows. Press **q** to quit.
+After setup, `cargo run` is enough. Press **Ctrl+P** to toggle performance stats
+in a terminal of at least 42 columns by 18 rows. Press **Ctrl+C** to quit.
 
 The setup script downloads the matching native library from the
 [OpenTUI release](https://github.com/anomalyco/opentui/releases/tag/v0.9.18),
@@ -50,23 +50,29 @@ This first demo turns a goal and optional steps into a Markdown handoff.
 It runs entirely offline. The author and reviewer are deterministic rules.
 They do not call a model, edit the checkout or execute shell commands.
 
-Run `cargo run` in one terminal. In another terminal in this checkout, run
+Run `cargo run` to open the chat. Write the goal and its steps, then press **Enter**.
+
+```text
+Keep tasks alive; Save work locally
+```
+
+The chat follows the newest run. Press **Ctrl+T** to read its updates and
+**Ctrl+O** to read the draft. Scroll with the arrow keys. Once the handoff is
+waiting, reply `y` to approve it or `n` to reject it. Any other message starts
+a new task. Press **Ctrl+C** at any point to detach. The run continues.
+
+Every step also works from another terminal in this checkout. Use the printed
+run number in place of `1` below.
 
 ```sh
 cargo run -- start "Keep tasks alive; Save work locally"
-```
-
-The terminal UI follows the newest run. Press **q** at any point to detach.
-Use the printed run number in place of `1` below. Reopen that run with
-`cargo run -- watch 1` and scroll with the arrow keys.
-
-Once the handoff is waiting, use the other terminal to read and approve it.
-
-```sh
+cargo run -- watch 1
 cargo run -- show 1
 cargo run -- approve 1
 cargo run -- export 1
 ```
+
+`watch 1` reopens that run's chat. A task sent from there opens its own chat.
 
 Use `reject 1` to decline instead. The first valid decision wins. Export prints
 the approved Markdown to stdout. Drafts remain visible in the history.
@@ -74,8 +80,9 @@ the approved Markdown to stdout. Drafts remain visible in the history.
 The default `reviewed` plugin checks for a step beginning with `test`, `verify`
 or `check`. It requests one revision if needed. The `solo` plugin sends the
 original draft directly for approval. Set `DUX_WORKFLOW=solo` for new runs or
-override it with `start --workflow reviewed "Goal; Test a retry"`. Each run
-keeps its workflow. Use the same `--request-id <UUID>` and inputs to retry a start.
+override it with `start --workflow reviewed "Goal; Test a retry"`. The chat
+uses `DUX_WORKFLOW` too. Each run keeps its workflow. Use the same
+`--request-id <UUID>` and inputs to retry a start.
 
 ## Server and SQLite
 
