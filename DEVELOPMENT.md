@@ -11,8 +11,8 @@ python3 scripts/setup-opentui.py
 cargo run
 ```
 
-After setup, `cargo run` is enough. Press **p** to toggle performance stats
-in a terminal of at least 42 columns by 18 rows. Press **q** to quit.
+After setup, `cargo run` is enough. Press **Ctrl+D** to toggle dev tools
+or **Cmd+D** if your terminal forwards Command keys. Press **q** to quit.
 
 The setup script downloads the matching native library from the
 [OpenTUI release](https://github.com/anomalyco/opentui/releases/tag/v0.9.18),
@@ -23,6 +23,24 @@ archive for the Git hook. To use your own matching library, set
 The prebuilt library includes LGPL-licensed FFmpeg. Before distributing a
 binary, follow [OpenTUI's linking and distribution instructions](https://opentui.com/docs/bindings/rust/install)
 and include the notices and relinking information from the native archive.
+
+## Dev tools
+
+Open dev tools in the main view or `dux watch` with at least 42 columns and
+18 rows. Use **←** and **→** to switch panels and **Esc** to close. **↑**
+and **↓** still scroll the workflow.
+
+- **Performance** shows OpenTUI's frame rate, timings and updated cell counts.
+- **Activity** shows the last nine updates this terminal received, newest
+  first, with elapsed time since the view opened. It keeps recording while
+  the tools are closed. Use the run history for steps between snapshots.
+
+To add a panel, build an OpenTUI widget and register it alongside Activity
+in [`packages/tui/src/dev_tools.rs`](packages/tui/src/dev_tools.rs) with
+`Panel::widget("My panel", &body, my_panel(app))`. The widget can subscribe
+to a typed message with `app.on_message` and receive updates from a producer
+through `app.proxy()`. Keep any history bounded. Use the existing snapshot
+stream for run data and keep database access on the server.
 
 ## Workspace
 
