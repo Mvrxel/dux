@@ -1,0 +1,22 @@
+#!/bin/sh
+set -eu
+
+snapshot=$(mktemp -d)
+trap 'rm -rf -- "$snapshot"' EXIT
+git checkout-index --all --ignore-skip-worktree-bits --prefix="$snapshot/"
+
+set --
+if ! git diff --cached --quiet -- Cargo.toml Cargo.lock deny.toml scripts/setup-opentui.py; then
+    set -- --deps
+fi
+
+if [ ! -x "$snapshot/check.sh" ]; then
+    echo "Commit blocked. Stage the executable check.sh with this project." >&2
+    exit 1
+fi
+
+for name in $(git rev-parse --local-env-vars); do
+    unset "$name"
+done
+echo "Checking staged files..." >&2
+"$snapshot/check.sh" "$@"

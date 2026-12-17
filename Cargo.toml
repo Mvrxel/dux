@@ -1,0 +1,45 @@
+[package]
+name = "dux"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+opentui = "=0.9.18"
+
+[profile.release]
+overflow-checks = true
+
+[lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+
+[lints.clippy]
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+
+expect_used = "deny"
+indexing_slicing = "deny"
+panic = "deny"
+string_slice = "deny"
+unreachable = "deny"
+unwrap_used = "deny"
+
+exit = "deny"
+let_underscore_must_use = "deny"
+map_err_ignore = "deny"
+mem_forget = "deny"
+unused_result_ok = "deny"
+
+cast_possible_truncation = "deny"
+cast_possible_wrap = "deny"
+cast_precision_loss = "deny"
+cast_sign_loss = "deny"
+
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+
+needless_collect = "deny"
+redundant_clone = "deny"
+unnecessary_wraps = "deny"
+unused_async = "deny"
