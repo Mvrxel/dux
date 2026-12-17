@@ -1,3 +1,4 @@
+mod chat;
 mod chatgpt;
 mod engine;
 
@@ -38,6 +39,7 @@ impl<S> Clone for Worker<S> {
 
 #[derive(Clone)]
 struct Host {
+    provider: std::sync::Arc<dyn chat::ModelProvider>,
     engine: Worker<Engine>,
     changed: watch::Sender<()>,
     shutdown: watch::Sender<bool>,
@@ -264,6 +266,7 @@ fn routes(host: Host, token: Uuid, accounts: Router) -> Router {
         .route("/v1/spaces", post(open_space))
         .route("/v1/spaces/{space}", get(space))
         .route("/v1/spaces/{space}/events", get(space_events))
+        .route("/v1/spaces/{space}/messages", post(chat::send))
         .route("/v1/spaces/{space}/runs", post(start_in))
         .route("/v1/spaces/{space}/runs/{id}/steer", post(steer))
         .route("/v1/runs", post(start))
@@ -307,10 +310,18 @@ fn routes(host: Host, token: Uuid, accounts: Router) -> Router {
 pub async fn serve(
     home: &std::path::Path,
 ) -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    run_server(home, "https://api.openai.com/v1/responses".to_owned()).await
+}
+
+async fn run_server(
+    home: &std::path::Path,
+    url: String,
+) -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let lock = dux_local::lock(&home.join("server.lock"))?;
     lock.try_lock()
         .map_err(|error| format!("Cannot claim server lock: {error}"))?;
-    let engine = Engine::open(Connection::open(home.join("dux.db"))?)?;
+    let engine = Engine::open(Connection::open(home.join("dux.db"))?)
+        .map_err(|e| format!("Cannot open the local database: {e:?}"))?;
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let endpoint = Endpoint {
         port: listener.local_addr()?.port(),
@@ -321,9 +332,11 @@ pub async fn serve(
     let (shutdown, mut stopping) = watch::channel(false);
     let worker = changed.clone();
     let thread = std::thread::spawn(move || run_engine(engine, receiver, worker));
-    let (accounts, account_worker) = chatgpt::routes(home);
+    let (accounts, account_worker, provider) =
+        chatgpt::routes(home, url).map_err(|e| format!("Cannot start model provider: {e:?}"))?;
     let router = routes(
         Host {
+            provider: std::sync::Arc::new(provider),
             engine: Worker(queue),
             changed,
             shutdown,

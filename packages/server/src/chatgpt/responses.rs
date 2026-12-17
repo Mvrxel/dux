@@ -1,0 +1,158 @@
+use super::{NOT_CONNECTED, Service};
+use crate::{
+    Fault, Result,
+    chat::ModelProvider,
+    engine::chat::{Generation, MAX_ANSWER},
+};
+use futures_util::future::BoxFuture;
+use serde::Deserialize;
+use serde_json::json;
+use std::time::Duration;
+use tokio::sync::mpsc;
+
+pub(crate) struct Responses {
+    accounts: Service,
+    client: reqwest::Client,
+    url: String,
+}
+
+const INVALID: Fault = Fault::Provider("Unexpected response from the model.");
+const DISCONNECTED: Fault = Fault::Provider("The model stream ended before completion.");
+
+fn network(error: reqwest::Error) -> Fault {
+    if error.is_timeout() {
+        Fault::Provider("The model request timed out.")
+    } else if error.is_connect() {
+        Fault::Provider("Could not reach the model.")
+    } else {
+        DISCONNECTED
+    }
+}
+
+impl Responses {
+    pub(super) fn new(accounts: Service, url: String) -> Result<Self> {
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .connect_timeout(Duration::from_secs(10))
+            .read_timeout(Duration::from_secs(90))
+            .timeout(Duration::from_secs(600))
+            .build()
+            .map_err(|e| Fault::Storage(e.into()))?;
+        Ok(Self {
+            accounts,
+            client,
+            url,
+        })
+    }
+
+    async fn access(&self) -> Result<String> {
+        self.accounts
+            .call(|accounts| {
+                let mut profile = accounts.read()?;
+                if profile.needs_refresh() {
+                    accounts.refresh(&mut profile)?;
+                }
+                let session = profile.session().ok_or(Fault::Conflict(NOT_CONNECTED))?;
+                if !session.plan_enabled {
+                    return Err(Fault::Conflict(
+                        "Sign in again and allow dux to use your ChatGPT plan.",
+                    ));
+                }
+                Ok(session.access.clone())
+            })
+            .await
+    }
+}
+
+impl ModelProvider for Responses {
+    fn stream<'a>(
+        &'a self,
+        request: &'a Generation,
+        output: mpsc::Sender<String>,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            let input: Vec<_> = request
+                .messages
+                .iter()
+                .map(|message| {
+                    json!({
+                        "role": message.role, "content": message.text
+                    })
+                })
+                .collect();
+            let response = self
+                .client
+                .post(&self.url)
+                .bearer_auth(self.access().await?)
+                .json(&json!({"model":request.model, "input":input,"stream":true,"store":false}))
+                .send()
+                .await
+                .map_err(network)?;
+            if !response.status().is_success() {
+                return Err(Fault::Provider(match response.status().as_u16() {
+                    401 => "ChatGPT rejected the session. Sign in again.",
+                    403 => "ChatGPT access is restricted for this account.",
+                    429 => "ChatGPT limit reached. Check https://chatgpt.com/settings/usage",
+                    500..=599 => "The model is temporarily unavailable.",
+                    _ => "Request rejected. Check your model with /models.",
+                }));
+            }
+            consume(response, output).await
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct Event {
+    #[serde(rename = "type")]
+    kind: String,
+    delta: Option<String>,
+}
+
+async fn consume(mut response: reqwest::Response, output: mpsc::Sender<String>) -> Result<()> {
+    let mut line = Vec::new();
+    let mut size = 0usize;
+    while let Some(chunk) = response.chunk().await.map_err(network)? {
+        for piece in chunk.split_inclusive(|&byte| byte == b'\n') {
+            if line.len().saturating_add(piece.len()) > 1024 * 1024 {
+                return Err(INVALID);
+            }
+            line.extend_from_slice(piece);
+            if !line.ends_with(b"\n") {
+                continue;
+            }
+            if let Some(data) = line.strip_prefix(b"data:") {
+                let event: Event = serde_json::from_slice(data).map_err(|error| {
+                    eprintln!("Failed to decode a model event: {error}");
+                    INVALID
+                })?;
+                match event.kind.as_str() {
+                    "response.output_text.delta" | "response.refusal.delta" => {
+                        let mut text = event.delta.ok_or(INVALID)?;
+                        text.retain(|c| !c.is_control() || matches!(c, '\n' | '\t'));
+                        size = size.saturating_add(text.len());
+                        if size > MAX_ANSWER {
+                            return Err(Fault::Provider(
+                                "The reply exceeded the local size limit.",
+                            ));
+                        }
+                        if !text.is_empty() && output.send(text).await.is_err() {
+                            return Err(DISCONNECTED);
+                        }
+                    }
+                    "response.completed" if size > 0 => return Ok(()),
+                    "response.completed" => {
+                        return Err(Fault::Provider("The model returned no text."));
+                    }
+                    "response.failed" | "response.incomplete" | "error" => {
+                        return Err(Fault::Provider("The model could not finish this reply."));
+                    }
+                    _ => (),
+                }
+            }
+            line.clear();
+        }
+    }
+    Err(DISCONNECTED)
+}

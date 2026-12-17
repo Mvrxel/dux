@@ -1,4 +1,5 @@
 mod openai;
+mod responses;
 
 use crate::{Fault, Result, Worker};
 use axum::{
@@ -404,11 +405,15 @@ async fn browser_callback(
         .await
 }
 
-pub(super) fn routes(home: &std::path::Path) -> (Router, JoinHandle<()>) {
-    build(home, Box::new(openai::OpenAi::new()))
+pub(super) fn routes(
+    home: &std::path::Path,
+    url: String,
+) -> Result<(Router, JoinHandle<()>, responses::Responses)> {
+    let (router, worker, service) = build(home, Box::new(openai::OpenAi::new()));
+    Ok((router, worker, responses::Responses::new(service, url)?))
 }
 
-fn build(home: &std::path::Path, provider: Box<dyn Provider>) -> (Router, JoinHandle<()>) {
+fn build(home: &std::path::Path, provider: Box<dyn Provider>) -> (Router, JoinHandle<()>, Service) {
     let (queue, receiver) = mpsc::sync_channel::<crate::Job<Accounts>>(8);
     let mut accounts = Accounts {
         file: home.join("chatgpt.json"),
@@ -421,6 +426,7 @@ fn build(home: &std::path::Path, provider: Box<dyn Provider>) -> (Router, JoinHa
             job(&mut accounts);
         }
     });
+    let service = Arc::new(Worker(queue));
     let router = Router::new()
         .route("/v1/chatgpt/login", post(start))
         .route(
@@ -460,6 +466,6 @@ fn build(home: &std::path::Path, provider: Box<dyn Provider>) -> (Router, JoinHa
             "/v1/chatgpt/logout",
             post(|State(s): State<Service>| async move { s.call(|a| a.logout().map(Json)).await }),
         )
-        .with_state(Arc::new(Worker(queue)));
-    (router, worker)
+        .with_state(service.clone());
+    (router, worker, service)
 }

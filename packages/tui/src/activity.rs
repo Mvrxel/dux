@@ -92,10 +92,12 @@ impl Activity {
         self.title
             .set_text(format!("Activity   #{}  ·  {}", run.id, run.workflow));
         self.hint.set_text(
-            if matches!(
-                run.status,
-                dux_protocol::Status::Approved | dux_protocol::Status::Rejected
-            ) {
+            if run.chat.is_some()
+                || matches!(
+                    run.status,
+                    dux_protocol::Status::Approved | dux_protocol::Status::Rejected
+                )
+            {
                 "Ctrl+P / N  Browse   Esc  Close"
             } else {
                 "Ctrl+R  Steer    Ctrl+P / N  Browse"
@@ -185,11 +187,18 @@ impl Transcript {
                 continue;
             };
             let run = &entry.run;
-            row.visible(true).set_text(vec![
+            let mut parts = vec![
                 format!("#{}  ", run.id).fg(theme.accent),
                 format!("{}{}\n", run.task, follow_ups(entry)).fg(theme.foreground),
                 format!("    ↳ {} · {}", run.workflow, run.status.label()).fg(theme.muted),
-            ]);
+            ];
+            if let Some(chat) = &run.chat {
+                parts.push(format!("\n{}", chat.answer()).fg(theme.foreground));
+                if let Some(error) = &chat.error {
+                    parts.push(format!("\n{error}").fg(theme.error));
+                }
+            }
+            row.visible(true).set_text(parts);
         }
     }
 }

@@ -1,3 +1,4 @@
+pub(crate) mod chat;
 mod spaces;
 
 use dux_protocol::{ActivityKind, Decision, Run, RunId, Start, Status};
@@ -29,7 +30,10 @@ impl From<serde_json::Error> for Fault {
 
 type Result<T> = std::result::Result<T, Fault>;
 
-pub struct Engine(Connection);
+pub struct Engine {
+    db: Connection,
+    pub(crate) streams: std::collections::HashMap<RunId, tokio::task::AbortHandle>,
+}
 
 fn validate_task(task: &str) -> Result<()> {
     if task.len() > 512
@@ -46,7 +50,7 @@ fn validate_task(task: &str) -> Result<()> {
 }
 
 impl Engine {
-    pub fn open(db: Connection) -> rusqlite::Result<Self> {
+    pub fn open(db: Connection) -> Result<Self> {
         db.execute_batch(
             "PRAGMA journal_mode = WAL;
             PRAGMA synchronous = FULL;
@@ -66,13 +70,18 @@ impl Engine {
                 FROM runs, json_each(snapshot, '$.history') AS entry;",
         )?;
         spaces::schema(&db)?;
-        Ok(Self(db))
+        let mut engine = Self {
+            db,
+            streams: Default::default(),
+        };
+        engine.interrupt_chat()?;
+        Ok(engine)
     }
 
     pub fn get(&self, id: Option<RunId>) -> Result<Option<Run>> {
         let snapshot: Option<String> = match id {
             Some(id) => Some(
-                self.0
+                self.db
                     .query_row("SELECT snapshot FROM runs WHERE id = ?1", [id.0], |row| {
                         row.get(0)
                     })
@@ -80,7 +89,7 @@ impl Engine {
                     .ok_or(Fault::Missing)?,
             ),
             None => self
-                .0
+                .db
                 .query_row(
                     "SELECT snapshot FROM runs ORDER BY id DESC LIMIT 1",
                     [],
@@ -100,12 +109,12 @@ impl Engine {
     pub fn start_in(&mut self, space: Option<i64>, start: Start) -> Result<Run> {
         validate_task(&start.task)?;
         if let Some(id) = space {
-            spaces::directory(&self.0, id)?;
+            spaces::directory(&self.db, id)?;
         }
         if dux_workflows::find(&start.workflow).is_none() {
             return Err(Fault::Invalid("Unknown workflow"));
         }
-        let tx = self.0.transaction()?;
+        let tx = self.db.transaction()?;
         let key = start.request_id.to_string();
         let existing: Option<String> = tx
             .query_row(
@@ -136,6 +145,7 @@ impl Engine {
             status: Status::Queued,
             history: vec!["Task accepted".into()],
             draft: String::new(),
+            chat: None,
         };
         tx.execute(
             "INSERT INTO runs (id, request_id, snapshot, active) VALUES (?1, ?2, ?3, 1)",
@@ -154,7 +164,7 @@ impl Engine {
 
     pub fn tick(&mut self) -> Result<bool> {
         let mut query = self
-            .0
+            .db
             .prepare("SELECT snapshot FROM runs WHERE active = 1 ORDER BY id LIMIT 64")?;
         let pending = query
             .query_map([], |row| row.get::<_, String>(0))?
@@ -163,7 +173,7 @@ impl Engine {
         if pending.is_empty() {
             return Ok(false);
         }
-        let tx = self.0.transaction()?;
+        let tx = self.db.transaction()?;
         for snapshot in pending {
             let mut run: Run = serde_json::from_str(&snapshot)?;
             let instructions = if run.status == Status::Queued {
@@ -201,7 +211,7 @@ impl Engine {
         };
         run.status = status;
         run.history.push(event.into());
-        let tx = self.0.transaction()?;
+        let tx = self.db.transaction()?;
         let kind = if decision.allow {
             ActivityKind::Approved
         } else {
