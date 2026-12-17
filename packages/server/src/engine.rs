@@ -7,6 +7,7 @@ use uuid::Uuid;
 pub enum Fault {
     Invalid(&'static str),
     Missing,
+    Provider(&'static str),
     Conflict(&'static str),
     Busy,
     Storage(Box<dyn std::error::Error + Send + Sync>),

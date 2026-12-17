@@ -1,3 +1,4 @@
+mod chatgpt;
 mod dev_tools;
 
 use dux_client::Client;
@@ -39,7 +40,8 @@ enum Command {
 pub fn watch(mut client: Client, home: PathBuf, workflow: String) -> opentui::Result<()> {
     let app = App::new(AppOptions::default())?;
     let (commands, queue) = mpsc::sync_channel(8);
-    mount(&app, commands, workflow);
+    let accounts = mount(&app, commands, workflow);
+    chatgpt::run(app.proxy(), home.clone(), accounts);
     let (proxy, following) = (app.proxy(), home.clone());
     thread::spawn(move || {
         loop {
@@ -144,7 +146,7 @@ impl Chat {
                 part.visible(false);
             }
             self.typing.visible(false);
-            self.input.placeholder("Message dux");
+            self.input.placeholder("Message dux · / ChatGPT");
             return;
         };
         let pending = state.pending().is_some();
@@ -209,7 +211,7 @@ impl Chat {
         self.input.placeholder(if pending {
             "Reply y to approve or n to reject"
         } else {
-            "Message dux"
+            "Message dux · / ChatGPT"
         });
     }
 }
@@ -223,7 +225,11 @@ fn answer(reply: &str) -> Option<bool> {
     }
 }
 
-fn mount(app: &App, commands: mpsc::SyncSender<Command>, workflow: String) {
+fn mount(
+    app: &App,
+    commands: mpsc::SyncSender<Command>,
+    workflow: String,
+) -> mpsc::Receiver<chatgpt::Command> {
     let theme = app.theme();
     let avatar = || " D ".bg(AMBER).fg(WHITE).bold();
     let key = |label: &'static str| -> Span<'static> {
@@ -361,15 +367,19 @@ fn mount(app: &App, commands: mpsc::SyncSender<Command>, workflow: String) {
         .shrink(0.0)
         .child(&Text::new(app, "› ").fg(theme.warning).shrink(0.0))
         .child(&input);
+    let chat_body = View::new(app)
+        .grow(1.0)
+        .min_height(0)
+        .child(&body)
+        .child(&notice)
+        .child(&composer);
     let conversation = View::new(app)
         .padding_x(2)
         .grow(1.0)
         .min_height(0)
         .min_width(0)
         .child(&header)
-        .child(&body)
-        .child(&notice)
-        .child(&composer);
+        .child(&chat_body);
     // The composer gives up its breathing room when the dev tools leave the chat only a few rows.
     conversation.on_resize(move |_, rect| {
         let space = u16::from(rect.height >= 12.0);
@@ -385,6 +395,7 @@ fn mount(app: &App, commands: mpsc::SyncSender<Command>, workflow: String) {
             (" Ctrl+O ", " draft "),
         ],
     );
+    let accounts = chatgpt::mount(app, &conversation, &chat_body, &input);
     app.focus(&input);
 
     let chat = Rc::new(Chat {
@@ -442,6 +453,9 @@ fn mount(app: &App, commands: mpsc::SyncSender<Command>, workflow: String) {
     }
 
     app.on_key_capture(move |cx, key| {
+        if !chat_body.is_visible() {
+            return;
+        }
         if key.matches("enter") {
             send(&input, &state, &commands, &workflow, &notice);
         } else if key.matches("ctrl+t") {
@@ -465,6 +479,7 @@ fn mount(app: &App, commands: mpsc::SyncSender<Command>, workflow: String) {
         }
         cx.stop_propagation();
     });
+    accounts
 }
 
 /// Turns the composer's text into one command. A reply to a pending approval answers the approval
