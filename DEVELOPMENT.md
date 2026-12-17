@@ -13,7 +13,7 @@ cargo install --locked --path packages/cli
 
 Use `dux` to open the current directory or `dux ~/code/my-project` to open
 another one. Use `dux --help` for usage and `dux --version` for the installed
-version. Press **q** to quit.
+version. Press **Ctrl+C** to quit. Runs continue on the server.
 
 During development, use `cargo run` from the checkout after the setup step
 to try changes without reinstalling.
@@ -28,12 +28,28 @@ The prebuilt library includes LGPL-licensed FFmpeg. Before distributing a
 binary, follow [OpenTUI's linking and distribution instructions](https://opentui.com/docs/bindings/rust/install)
 and include the notices and relinking information from the native archive.
 
+## Chat
+
+Write a goal and press **Enter** to start a run. Add steps after semicolons.
+
+```text
+Keep tasks alive; Save work locally
+```
+
+The chat follows the latest run. Press **Ctrl+T** to read its updates and
+**Ctrl+O** to read the draft. Once the handoff is waiting, reply `y` to
+approve it or `n` to reject it. Any other message starts a new run with the
+`reviewed` workflow. The first valid decision wins.
+
+A message that could not be sent returns to the composer with the reason.
+Sending the same text again starts it once.
+
 ## Dev tools
 
 Press **Ctrl+D** to toggle dev tools or **Cmd+D** if your terminal forwards
 Command keys. Dev tools need at least 42 columns and 18 rows. Use **←** and
 **→** to switch panels and **Esc** to close. **↑** and **↓** still scroll
-the workflow.
+the chat.
 
 - **Performance** shows OpenTUI's frame rate, timings and updated cell counts.
 - **Activity** shows the last nine updates this terminal received, newest

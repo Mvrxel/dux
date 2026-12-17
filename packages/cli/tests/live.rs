@@ -247,7 +247,7 @@ fn open_terminal(home: &Path, cwd: &Path, args: &[&str], expected: &Path) {
         fs::read_link(format!("/proc/{}/cwd", client.0.id())).expect("inspect the open directory");
     assert_eq!(path, expected);
     terminal
-        .write_all(b"q")
+        .write_all(b"\x03")
         .expect("the client must accept quit");
     client.expect_success();
 }

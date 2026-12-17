@@ -34,7 +34,8 @@ with `--text-only` to isolate a display problem.
 ## Drive
 
 The default run follows two tasks through review, approval, export and
-rejection. For a focused UI check, replace those tasks with a sequence of
+rejection. It sends the first task and its approval in the chat. Another
+client starts and rejects the second. For a focused UI check, replace those tasks with a sequence of
 tmux key names and the text expected after each key.
 
 ```sh
@@ -54,6 +55,6 @@ Compare the matching text files with `actions.txt` and the exported
 `handoff.md`. Report the command, observed result and paths to the relevant
 artifacts. A text-only run leaves visual appearance unverified.
 
-The driver sends `q`, stops its private server and removes temporary state.
+The driver sends Ctrl+C, stops its private server and removes temporary state.
 Evidence survives cleanup, including the last screen on an expectation
 timeout. Keep profile files and bearer tokens out of reports.

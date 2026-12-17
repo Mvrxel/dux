@@ -61,6 +61,7 @@ fn activity(app: &App) -> View {
             Update::Snapshot(Some(run)) => format!("#{}  {}", run.id, run.status.label()),
             Update::Snapshot(None) => "Live · No runs".into(),
             Update::Offline => "Reconnecting".into(),
+            Update::Failed { .. } => "Not sent".into(),
         };
         let elapsed = cx.now().duration_since(start).as_secs_f64();
         if entries.len() == ROWS {
@@ -79,9 +80,17 @@ struct Workspace {
     panels: Rc<[Panel]>,
     status: Text,
     shortcuts: Text,
+    hints: &'static [(&'static str, &'static str)],
 }
 
-pub(super) fn mount(app: &App, workflow: &View, status: Text) {
+/// Docks the tools beside `workflow`. `status` reports when they cannot fit, and `hints` are the
+/// workflow's own keys, listed in the shortcut bar while the tools are closed.
+pub(super) fn mount(
+    app: &App,
+    workflow: &View,
+    status: Text,
+    hints: &'static [(&'static str, &'static str)],
+) {
     let body = View::new(app)
         .grow(1.0)
         .min_height(0)
@@ -129,6 +138,7 @@ pub(super) fn mount(app: &App, workflow: &View, status: Text) {
         panels,
         status,
         shortcuts,
+        hints,
     });
     workspace.layout(app, false);
     let resize = Rc::clone(&workspace);
@@ -151,12 +161,11 @@ impl Workspace {
         let (width, height) = app.size();
         let too_small = open && (width < MIN_WIDTH || height < MIN_HEIGHT);
         let visible = open && !too_small;
-        if too_small {
-            self.status
-                .set_text(format!("Need {MIN_WIDTH} × {MIN_HEIGHT}"));
+        self.status.set_text(if too_small {
+            format!("Need {MIN_WIDTH} × {MIN_HEIGHT}")
         } else {
-            self.status.set_text(format!("{width} × {height}"));
-        }
+            String::new()
+        });
         if width >= SIDE_BY_SIDE {
             self.content.direction(FlexDirection::RowReverse);
             self.dock.width(MIN_WIDTH).height(Length::Auto);
@@ -166,7 +175,7 @@ impl Workspace {
         }
         self.dock.visible(visible);
         select(app, &self.panels, visible.then(|| self.tabs.selected()));
-        self.shortcuts.set_text(shortcuts(app, visible));
+        self.shortcuts.set_text(shortcuts(app, visible, self.hints));
     }
 
     fn handle_key(&self, app: &App, key: &KeyEvent) -> bool {
@@ -188,24 +197,34 @@ impl Workspace {
     }
 }
 
-fn shortcuts(app: &App, open: bool) -> Vec<Span<'static>> {
+fn shortcuts(
+    app: &App,
+    open: bool,
+    workflow: &'static [(&'static str, &'static str)],
+) -> Vec<Span<'static>> {
     let theme = app.theme();
     let key = |label: &'static str| label.bg(theme.highlight_bg).fg(theme.accent).bold();
-    let wide = app.size().0 >= 52;
-    let mut hints = if open {
-        vec![
+    let width = app.size().0;
+    let mut hints = Vec::new();
+    if open {
+        hints.extend([
             key(" ←→ "),
             " panel ".into(),
             key(" Esc "),
             " close ".into(),
-        ]
+        ]);
     } else {
-        let toggle = if wide { " Ctrl+D / Cmd+D " } else { " Ctrl+D " };
-        vec![key(toggle), " dev tools ".into()]
-    };
-    if wide {
+        if width >= 84 {
+            for (shortcut, action) in workflow {
+                hints.extend([key(shortcut), (*action).into()]);
+            }
+        }
+        hints.extend([key(" Ctrl+D "), " dev tools ".into()]);
+    }
+    // The workflow's keys take the scroll hint's place until the bar fits both on one row.
+    if width >= 52 && (open || !(84..96).contains(&width)) {
         hints.extend([key(" ↑↓ "), " scroll ".into()]);
     }
-    hints.extend([key(" q "), " quit".into()]);
+    hints.extend([key(" Ctrl+C "), " quit".into()]);
     hints
 }

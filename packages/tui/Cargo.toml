@@ -11,6 +11,4 @@ workspace = true
 dux-client.workspace = true
 dux-protocol.workspace = true
 opentui.workspace = true
-
-[dev-dependencies]
 uuid = { workspace = true, features = ["v4"] }

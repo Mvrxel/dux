@@ -6,6 +6,8 @@ use std::{env, path::PathBuf, process::ExitCode};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 const SERVER_ENV: &str = "_DUX_INTERNAL_SERVER";
+/// The workflow that runs a task sent from the chat.
+const WORKFLOW: &str = "reviewed";
 
 fn main() -> ExitCode {
     match run() {
@@ -40,6 +42,6 @@ fn run() -> Result<()> {
         rustix::process::setsid()?;
         return dux_server::serve(&home);
     }
-    dux_tui::watch(daemon::connect(&home)?, home, None)?;
+    dux_tui::watch(daemon::connect(&home)?, home, WORKFLOW.into())?;
     Ok(())
 }
