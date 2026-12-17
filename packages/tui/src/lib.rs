@@ -1,7 +1,7 @@
 mod dev_tools;
 
 use dux_client::Client;
-use dux_protocol::{Run, RunId, Status};
+use dux_protocol::{Run, RunId};
 use opentui::prelude::{App, AppOptions, Color, Container, ScrollBox, Stylize, Text, View, Widget};
 use std::{path::PathBuf, thread, time::Duration};
 
@@ -56,14 +56,12 @@ fn mount(app: &App) {
     let heading = Text::new(app, "").fg(theme.accent);
     let history = Text::new(app, "");
     let draft = Text::new(app, "").fg(theme.muted);
-    let hint = Text::new(app, "").fg(theme.accent);
     let body = ScrollBox::new(app).grow(1.0).min_height(0).child(
         &View::new(app)
             .gap(1)
             .child(&heading)
             .child(&history)
-            .child(&draft)
-            .child(&hint),
+            .child(&draft),
     );
     let workflow = View::new(app)
         .padding_x(2)
@@ -82,10 +80,8 @@ fn mount(app: &App) {
         connection.set_text("Live");
         let Some(run) = snapshot else {
             heading.set_text("Local workflows");
-            history
-                .set_text("Start a task in another terminal.\nThis view follows the latest run.");
-            draft.set_text("dux start \"Ship a fix; Reproduce the bug\"");
-            hint.set_text("");
+            history.set_text("No runs yet.");
+            draft.set_text("");
             return;
         };
         heading.set_text(format!(
@@ -101,14 +97,6 @@ fn mount(app: &App) {
         }
         history.set_text(timeline);
         draft.set_text(run.draft.as_str());
-        hint.set_text(match run.status {
-            Status::AwaitingApproval { .. } => {
-                format!("dux approve {}    or    dux reject {}", run.id, run.id)
-            }
-            Status::Approved => format!("dux export {}", run.id),
-            Status::Rejected => "Export disabled".into(),
-            _ => "Working…".into(),
-        });
     });
 
     app.on_key(move |cx, key| {
@@ -130,7 +118,7 @@ mod tests {
     use uuid::Uuid;
 
     #[test]
-    fn snapshots_replace_stale_guidance_and_preserve_history_across_disconnects() {
+    fn snapshots_update_status_and_preserve_history_across_disconnects() {
         let app = TestApp::new(80, 24);
         mount(&app);
         let send = |update| {
@@ -139,7 +127,7 @@ mod tests {
                 .expect("the UI should accept a message")
         };
         send(Update::Snapshot(None));
-        assert!(app.text().contains("dux start"));
+        assert!(app.text().contains("No runs yet."));
         let run = |status| Run {
             id: RunId(7),
             task: "Keep progress".into(),
@@ -151,14 +139,14 @@ mod tests {
         send(Update::Snapshot(Some(run(Status::AwaitingApproval {
             approval: Uuid::new_v4(),
         }))));
-        assert!(app.text().contains("dux approve 7"));
+        assert!(app.text().contains("Awaiting approval"));
         send(Update::Offline);
         assert!(app.text().contains("Reconnecting"));
         assert!(app.text().contains("Task accepted"));
         send(Update::Snapshot(Some(run(Status::Approved))));
         let screen = app.text();
-        assert!(screen.contains("dux export 7"));
-        assert!(!screen.contains("dux approve"));
+        assert!(screen.contains("Approved"));
+        assert!(!screen.contains("Awaiting approval"));
         assert!(!screen.contains("Reconnecting"));
     }
 
