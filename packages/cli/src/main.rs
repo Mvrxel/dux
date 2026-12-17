@@ -28,6 +28,7 @@ fn run() -> Result<()> {
             arg!([directory] "Defaults to the current directory")
                 .value_parser(value_parser!(PathBuf)),
         )
+        .arg(arg!(--space <NAME> "Open or create a named space in this directory"))
         .args_conflicts_with_subcommands(true)
         .disable_help_subcommand(true)
         .subcommand(
@@ -63,7 +64,14 @@ fn run() -> Result<()> {
         Some(("models", _)) => println!("{}", dux_client::chatgpt::model_list(&client.models()?)),
         Some(("logout", _)) => println!("{}", client.logout()?),
         Some((name, _)) => return Err(format!("unknown command {name}").into()),
-        None => dux_tui::watch(client, home, WORKFLOW.into())?,
+        None => {
+            let directory = env::current_dir()?;
+            let name = args
+                .get_one::<String>("space")
+                .map_or("default", String::as_str);
+            let space = client.open_space(&directory, name)?;
+            dux_tui::watch(client, home, directory, space.id, WORKFLOW.into())?;
+        }
     }
     Ok(())
 }

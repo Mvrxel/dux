@@ -1,0 +1,236 @@
+use super::{Engine, Fault, Result};
+use dux_protocol::{
+    Activity, ActivityKind, Entry, OpenSpace, Run, RunId, SPACE_PAGE, Space, SpaceSnapshot, Status,
+    Steer,
+};
+use rusqlite::{Connection, OptionalExtension, params};
+
+const MAX_SPACES: i64 = 64;
+const MAX_STEERS: usize = 8;
+
+pub(super) fn schema(db: &Connection) -> rusqlite::Result<()> {
+    db.execute_batch(
+        "PRAGMA foreign_keys = ON;
+         CREATE TABLE IF NOT EXISTS spaces (
+             id INTEGER PRIMARY KEY,
+             directory TEXT NOT NULL,
+             name TEXT NOT NULL,
+             UNIQUE(directory, name)
+         ) STRICT;
+         CREATE TABLE IF NOT EXISTS space_runs (
+             run_id INTEGER PRIMARY KEY REFERENCES runs(id),
+             space_id INTEGER NOT NULL REFERENCES spaces(id)
+         ) STRICT;
+         CREATE INDEX IF NOT EXISTS conversation ON space_runs(space_id, run_id);
+         CREATE TABLE IF NOT EXISTS activity (
+             id INTEGER PRIMARY KEY,
+             run_id INTEGER NOT NULL REFERENCES space_runs(run_id),
+             at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+             kind TEXT NOT NULL,
+             actor TEXT NOT NULL,
+             message TEXT NOT NULL,
+             request_id TEXT UNIQUE
+         ) STRICT;
+         CREATE INDEX IF NOT EXISTS timeline ON activity(run_id, id);",
+    )
+}
+
+pub(super) fn directory(db: &Connection, space: i64) -> Result<String> {
+    db.query_row("SELECT directory FROM spaces WHERE id=?1", [space], |row| {
+        row.get(0)
+    })
+    .optional()?
+    .ok_or(Fault::Missing)
+}
+
+pub(super) fn owner(db: &Connection, run: RunId) -> Result<Option<i64>> {
+    Ok(db
+        .query_row(
+            "SELECT space_id FROM space_runs WHERE run_id=?1",
+            [run.0],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+pub(super) fn record(
+    db: &Connection,
+    run: &Run,
+    kind: ActivityKind,
+    actor: &str,
+    message: &str,
+    key: Option<&str>,
+) -> Result<()> {
+    db.execute(
+        "INSERT INTO activity(run_id,kind,actor,message,request_id)
+         SELECT run_id,json_extract(?2,'$'),?3,?4,?5 FROM space_runs WHERE run_id=?1",
+        params![run.id.0, serde_json::to_string(&kind)?, actor, message, key],
+    )?;
+    Ok(())
+}
+
+pub(super) fn instructions(db: &Connection, run: RunId) -> Result<Vec<String>> {
+    let mut statement =
+        db.prepare("SELECT message FROM activity WHERE run_id=?1 AND kind='steered' ORDER BY id")?;
+    Ok(statement
+        .query_map([run.0], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+impl Engine {
+    pub fn open_space(&mut self, input: OpenSpace) -> Result<Space> {
+        let directory = input
+            .directory
+            .to_str()
+            .ok_or(Fault::Invalid("Invalid directory"))?;
+        let name = input.name;
+        if name.is_empty()
+            || name.len() > 64
+            || !name
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        {
+            return Err(Fault::Invalid(
+                "Use up to 64 bytes of letters, digits, dots, - or _ for the space name",
+            ));
+        }
+        let tx = self.0.transaction()?;
+        tx.execute(
+            "INSERT OR IGNORE INTO spaces(directory,name) VALUES(?1,'default')",
+            [directory],
+        )?;
+        tx.execute(
+            "INSERT OR IGNORE INTO spaces(directory,name) SELECT ?1,?2
+             WHERE (SELECT COUNT(*) FROM spaces WHERE directory=?1) < ?3",
+            params![directory, name, MAX_SPACES],
+        )?;
+        let id = tx
+            .query_row(
+                "SELECT id FROM spaces WHERE directory=?1 AND name=?2",
+                params![directory, name],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(Fault::Conflict("This directory already has 64 spaces"))?;
+        tx.commit()?;
+        Ok(Space { id, name })
+    }
+
+    pub fn space(&self, id: i64, focus: Option<RunId>) -> Result<SpaceSnapshot> {
+        let db = &self.0;
+        let path = directory(db, id)?;
+        let mut spaces =
+            db.prepare("SELECT id,name FROM spaces WHERE directory=?1 ORDER BY name")?;
+        let mut name = None;
+        let names = spaces
+            .query_map([path], |row| {
+                let item: String = row.get(1)?;
+                if row.get::<_, i64>(0)? == id {
+                    name = Some(item.clone());
+                }
+                Ok(item)
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let space = Space {
+            id,
+            name: name.ok_or(Fault::Missing)?,
+        };
+        let end = focus.map_or(i64::MAX, |r| r.0);
+        let mut page = db.prepare(
+            "SELECT r.snapshot FROM space_runs s JOIN runs r ON r.id=s.run_id
+             WHERE s.space_id=?1 AND s.run_id<=?2 ORDER BY s.run_id DESC LIMIT ?3",
+        )?;
+        let limit = i64::try_from(SPACE_PAGE + 1).map_err(|e| Fault::Storage(e.into()))?;
+        let mut rows = page.query(params![id, end, limit])?;
+        let mut events = db.prepare(
+            "SELECT id,at,json_quote(kind),actor,message FROM activity WHERE run_id=?1 ORDER BY id",
+        )?;
+        let mut entries = Vec::new();
+        let mut previous = None;
+        while let Some(row) = rows.next()? {
+            let run: Run = serde_json::from_str(&row.get::<_, String>(0)?)?;
+            if entries.len() == SPACE_PAGE {
+                previous = Some(run.id);
+                break;
+            }
+            let mut activity = Vec::new();
+            let mut log = events.query([run.id.0])?;
+            while let Some(item) = log.next()? {
+                activity.push(Activity {
+                    id: item.get(0)?,
+                    at: item.get(1)?,
+                    kind: serde_json::from_str(&item.get::<_, String>(2)?)?,
+                    actor: item.get(3)?,
+                    text: item.get(4)?,
+                });
+            }
+            entries.push(Entry { run, activity });
+        }
+        if focus.is_some() && entries.first().map(|e| e.run.id) != focus {
+            return Err(Fault::Missing);
+        }
+        entries.reverse();
+        let next = db.query_row(
+            "SELECT run_id FROM space_runs WHERE space_id=?1 AND run_id>?2 ORDER BY run_id LIMIT 1",
+            params![id,end], |row| Ok(RunId(row.get(0)?))
+        ).optional()?;
+        Ok(SpaceSnapshot {
+            space,
+            names,
+            entries,
+            focus,
+            previous,
+            next,
+        })
+    }
+
+    pub fn steer(&mut self, space: i64, id: RunId, input: Steer) -> Result<Run> {
+        if owner(&self.0, id)? != Some(space) {
+            return Err(Fault::Missing);
+        }
+        let mut run = self.get(Some(id))?.ok_or(Fault::Missing)?;
+        let key = input.request_id.to_string();
+        let tx = self.0.transaction()?;
+        let prior = tx
+            .query_row(
+                "SELECT run_id,message FROM activity WHERE request_id=?1",
+                [&key],
+                |r| Ok((RunId(r.get(0)?), r.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        if let Some((target, text)) = prior {
+            if target == id && input.text == text {
+                return Ok(run);
+            }
+            return Err(Fault::Conflict(
+                "Request ID already used for a different instruction",
+            ));
+        }
+        super::validate_task(&input.text)?;
+        if matches!(run.status, Status::Approved | Status::Rejected) {
+            return Err(Fault::Conflict("That task has already finished"));
+        }
+        if instructions(&tx, id)?.len() >= MAX_STEERS {
+            return Err(Fault::Conflict(
+                "An offline handoff takes at most eight follow-ups",
+            ));
+        }
+        record(
+            &tx,
+            &run,
+            ActivityKind::Steered,
+            "You",
+            &input.text,
+            Some(&key),
+        )?;
+        run.status = Status::Queued;
+        run.history.push("Follow-up received".into());
+        run.draft.clear();
+        tx.execute(
+            "UPDATE runs SET snapshot=?1,active=1 WHERE id=?2",
+            params![serde_json::to_string(&run)?, id.0],
+        )?;
+        tx.commit()?;
+        Ok(run)
+    }
+}

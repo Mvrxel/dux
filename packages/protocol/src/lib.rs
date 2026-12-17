@@ -128,3 +128,63 @@ impl fmt::Display for Logout {
         }
     }
 }
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpenSpace {
+    pub directory: std::path::PathBuf,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Space {
+    pub id: i64,
+    pub name: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Steer {
+    pub request_id: Uuid,
+    pub text: String,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivityKind {
+    Started,
+    Steered,
+    Drafted,
+    RevisionRequested,
+    Revised,
+    ApprovalRequested,
+    Approved,
+    Rejected,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Activity {
+    pub id: i64,
+    pub at: String,
+    pub kind: ActivityKind,
+    pub actor: String,
+    pub text: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Entry {
+    pub run: Run,
+    pub activity: Vec<Activity>,
+}
+
+pub const SPACE_PAGE: usize = 8;
+
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SpaceSnapshot {
+    pub space: Space,
+    pub names: Vec<String>,
+    pub entries: Vec<Entry>,
+    pub focus: Option<RunId>,
+    pub previous: Option<RunId>,
+    pub next: Option<RunId>,
+}

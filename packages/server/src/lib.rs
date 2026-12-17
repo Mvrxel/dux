@@ -3,7 +3,7 @@ mod engine;
 
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Path, Request, State},
+    extract::{DefaultBodyLimit, Path, RawQuery, Request, State},
     http::{StatusCode, header},
     middleware::{self, Next},
     response::{
@@ -13,7 +13,7 @@ use axum::{
     routing::{get, post},
 };
 use dux_local::Endpoint;
-use dux_protocol::{Decision, Run, RunId, Start, Status};
+use dux_protocol::{Decision, OpenSpace, Run, RunId, Space, SpaceSnapshot, Start, Status, Steer};
 use engine::{Engine, Fault};
 use futures_util::{StreamExt, stream};
 use rusqlite::Connection;
@@ -96,7 +96,7 @@ fn run_engine(mut engine: Engine, queue: mpsc::Receiver<Job<Engine>>, changed: w
 impl IntoResponse for Fault {
     fn into_response(self) -> Response {
         match self {
-            Self::Missing => (StatusCode::NOT_FOUND, "Run not found"),
+            Self::Missing => (StatusCode::NOT_FOUND, "Space or run not found"),
             Self::Invalid(message) => (StatusCode::BAD_REQUEST, message),
             Self::Conflict(message) => (StatusCode::CONFLICT, message),
             Self::Busy => (StatusCode::SERVICE_UNAVAILABLE, "Server busy"),
@@ -110,15 +110,24 @@ impl IntoResponse for Fault {
     }
 }
 
+impl Host {
+    async fn change<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut Engine) -> Result<T> + Send + 'static,
+    ) -> Result<Json<T>> {
+        let changed = self.changed.clone();
+        self.engine
+            .call(move |engine| {
+                let value = f(engine)?;
+                changed.send_replace(());
+                Ok(Json(value))
+            })
+            .await
+    }
+}
+
 async fn start(State(host): State<Host>, Json(input): Json<Start>) -> Result<Json<Run>> {
-    let changed = host.changed.clone();
-    host.engine
-        .call(move |engine| {
-            let run = engine.start(input)?;
-            changed.send_replace(());
-            Ok(Json(run))
-        })
-        .await
+    host.change(move |engine| engine.start(input)).await
 }
 
 async fn decide(
@@ -126,14 +135,75 @@ async fn decide(
     Path(id): Path<RunId>,
     Json(input): Json<Decision>,
 ) -> Result<Json<Run>> {
-    let changed = host.changed.clone();
-    host.engine
-        .call(move |engine| {
-            let run = engine.decide(id, input)?;
-            changed.send_replace(());
-            Ok(Json(run))
-        })
+    host.change(move |engine| engine.decide(id, input)).await
+}
+
+async fn open_space(
+    State(host): State<Host>,
+    Json(mut input): Json<OpenSpace>,
+) -> Result<Json<Space>> {
+    input = tokio::task::spawn_blocking(move || {
+        if !input.directory.is_absolute() || !input.directory.is_dir() {
+            return Err(Fault::Invalid("Supply an absolute project directory"));
+        }
+        input.directory = input
+            .directory
+            .canonicalize()
+            .map_err(|e| Fault::Storage(e.into()))?;
+        Ok(input)
+    })
+    .await
+    .map_err(|e| Fault::Storage(e.into()))??;
+    host.change(move |engine| engine.open_space(input)).await
+}
+
+async fn start_in(
+    State(host): State<Host>,
+    Path(space): Path<i64>,
+    Json(input): Json<Start>,
+) -> Result<Json<Run>> {
+    host.change(move |engine| engine.start_in(Some(space), input))
         .await
+}
+
+async fn steer(
+    State(host): State<Host>,
+    Path((space, id)): Path<(i64, RunId)>,
+    Json(input): Json<Steer>,
+) -> Result<Json<Run>> {
+    host.change(move |engine| engine.steer(space, id, input))
+        .await
+}
+
+fn focus(query: Option<String>) -> Result<Option<RunId>> {
+    query
+        .map(|q| {
+            q.strip_prefix("focus=")
+                .and_then(|v| v.parse().ok())
+                .map(RunId)
+                .ok_or(Fault::Invalid("Expected a run ID in focus"))
+        })
+        .transpose()
+}
+
+async fn space(
+    State(host): State<Host>,
+    Path(id): Path<i64>,
+    RawQuery(query): RawQuery,
+) -> Result<Json<SpaceSnapshot>> {
+    let target = focus(query)?;
+    host.engine
+        .call(move |engine| engine.space(id, target).map(Json))
+        .await
+}
+
+async fn space_events(
+    State(host): State<Host>,
+    Path(id): Path<i64>,
+    RawQuery(query): RawQuery,
+) -> Result<Response> {
+    let target = focus(query)?;
+    events(host, move |engine| engine.space(id, target)).await
 }
 
 async fn show(State(host): State<Host>, Path(id): Path<RunId>) -> Result<Json<Run>> {
@@ -148,10 +218,16 @@ async fn export(State(host): State<Host>, Path(id): Path<RunId>) -> Result<Strin
     Ok(run.draft)
 }
 
-async fn events(host: Host, id: Option<RunId>) -> Result<Response> {
+async fn events<T>(
+    host: Host,
+    read: impl Fn(&mut Engine) -> Result<T> + Copy + Send + 'static,
+) -> Result<Response>
+where
+    T: serde::Serialize + PartialEq + Send + 'static,
+{
     let changed = host.changed.subscribe();
     let shutdown = host.shutdown.subscribe();
-    let initial = host.snapshot(id).await?;
+    let initial = host.engine.call(read).await?;
     let first = Event::default()
         .json_data(&initial)
         .map_err(|error| Fault::Storage(error.into()))?;
@@ -163,7 +239,7 @@ async fn events(host: Host, id: Option<RunId>) -> Result<Response> {
                     _ = shutdown.wait_for(|stopping| *stopping) => return Ok(None),
                     _ = changed.changed() => {}
                 }
-                let snapshot = host.snapshot(id).await.map_err(|error| {
+                let snapshot = host.engine.call(read).await.map_err(|error| {
                     std::io::Error::other(format!("Cannot refresh snapshot: {error:?}"))
                 })?;
                 if snapshot != current {
@@ -177,7 +253,7 @@ async fn events(host: Host, id: Option<RunId>) -> Result<Response> {
     );
     let stream = stream::once(async move { Ok::<_, std::io::Error>(first) }).chain(updates);
     Ok(Sse::new(stream)
-        .keep_alive(KeepAlive::default().interval(Duration::from_secs(3)))
+        .keep_alive(KeepAlive::default().interval(Duration::from_millis(500)))
         .into_response())
 }
 
@@ -185,15 +261,23 @@ fn routes(host: Host, token: Uuid, accounts: Router) -> Router {
     let expected = format!("Bearer {token}");
     Router::new()
         .route("/v1/health", get(|| async { "dux" }))
+        .route("/v1/spaces", post(open_space))
+        .route("/v1/spaces/{space}", get(space))
+        .route("/v1/spaces/{space}/events", get(space_events))
+        .route("/v1/spaces/{space}/runs", post(start_in))
+        .route("/v1/spaces/{space}/runs/{id}/steer", post(steer))
         .route("/v1/runs", post(start))
         .route("/v1/runs/{id}", get(show))
         .route("/v1/runs/{id}/decision", post(decide))
         .route("/v1/runs/{id}/handoff", get(export))
         .route(
             "/v1/runs/{id}/events",
-            get(|State(host), Path(id)| events(host, Some(id))),
+            get(|State(host), Path(id)| events(host, move |engine| engine.get(Some(id)))),
         )
-        .route("/v1/events", get(|State(host)| events(host, None)))
+        .route(
+            "/v1/events",
+            get(|State(host)| events(host, |engine| engine.get(None))),
+        )
         .route(
             "/v1/stop",
             post(|State(host): State<Host>| async move {
