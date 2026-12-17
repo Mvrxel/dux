@@ -1,109 +1,127 @@
-use opentui::prelude::{
-    Align, App, AppOptions, Color, Container, Edge, Justify, Stylize, Text, Widget,
-};
+mod client;
+mod engine;
+mod local;
+mod protocol;
+mod server;
+mod ui;
+mod workflow;
 
-fn main() -> opentui::Result<()> {
-    let app = App::new(AppOptions::default())?;
-    mount(&app);
-    app.run()
+use clap::{Parser, Subcommand};
+use client::Client;
+use protocol::{RunId, Start};
+use std::process::ExitCode;
+use uuid::Uuid;
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+#[derive(Parser)]
+#[command(version, about = "Follow the latest local workflow or manage a run")]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
 }
 
-fn mount(app: &App) {
-    let theme = app.theme();
-    let title = Text::new(
-        app,
-        vec![
-            " D ".bg(Color::hex(0xb45309)).fg(Color::WHITE).bold(),
-            concat!("  ", env!("CARGO_PKG_NAME")).bold(),
-            concat!("  v", env!("CARGO_PKG_VERSION")).fg(theme.muted),
-        ],
-    );
-    let status = Text::new(app, "").fg(theme.muted);
-    let shortcuts = Text::new(
-        app,
-        vec![
-            " p ".bg(theme.highlight_bg).fg(theme.accent).bold(),
-            " performance    ".into(),
-            " q ".bg(theme.highlight_bg).fg(theme.accent).bold(),
-            " quit".into(),
-        ],
-    );
-    app.root()
-        .justify(Justify::Center)
-        .align_items(Align::Center)
-        .gap(1)
-        .child(&title)
-        .child(&status)
-        .child(&shortcuts);
+#[derive(Subcommand)]
+enum Command {
+    /// Draft a Markdown handoff offline. Separate the goal and steps with semicolons.
+    Start {
+        task: String,
+        #[arg(
+            long,
+            env = "DUX_WORKFLOW",
+            default_value = "reviewed",
+            value_name = "solo|reviewed"
+        )]
+        workflow: String,
+        /// Reuse this UUID to retry a submission safely.
+        #[arg(long)]
+        request_id: Option<Uuid>,
+    },
+    /// Follow one run in the terminal.
+    Watch { id: i64 },
+    /// Print a run's history and draft.
+    Show { id: i64 },
+    /// Release a handoff for export.
+    Approve { id: i64 },
+    /// Decline a handoff.
+    Reject { id: i64 },
+    /// Print the approved Markdown to stdout.
+    Export { id: i64 },
+    /// Run the local server in the foreground.
+    Serve {
+        #[arg(long, hide = true)]
+        detached: bool,
+    },
+    /// Stop the local server. Unfinished runs resume on startup.
+    Stop,
+}
 
-    update_layout(app, &status);
-    let resize_status = status.clone();
-    app.on_resize(move |cx, _, _| update_layout(cx, &resize_status));
-    app.on_key(move |cx, key| {
-        if key.matches("p") {
-            cx.toggle_debug_overlay();
-            update_layout(cx, &status);
-        } else if key.matches("q") {
-            cx.quit();
+fn main() -> ExitCode {
+    match run(Cli::parse().command) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("dux: {error}");
+            ExitCode::FAILURE
         }
-    });
+    }
 }
 
-fn update_layout(app: &App, status: &Text) {
-    const MIN_WIDTH: u16 = 42;
-    const MIN_HEIGHT: u16 = 18;
-    let (width, height) = app.size();
-    if app.debug_overlay().is_some() && (width < MIN_WIDTH || height < MIN_HEIGHT) {
-        app.set_debug_overlay(None);
-        status.set_text(format!("Stats need {MIN_WIDTH} × {MIN_HEIGHT}"));
-    } else {
-        status.set_text(format!("OpenTUI  ·  {width} × {height}"));
+fn run(command: Option<Command>) -> Result<()> {
+    let home = local::home()?;
+    let connect = || Client::connect(&home, true);
+    let Some(command) = command else {
+        return ui::watch(connect()?, home, None);
+    };
+    let run = match command {
+        Command::Serve { detached } => {
+            if detached {
+                #[cfg(unix)]
+                rustix::process::setsid()?;
+            }
+            return server::serve(&home);
+        }
+        Command::Start {
+            task,
+            workflow,
+            request_id,
+        } => {
+            let run = connect()?.start(Start {
+                request_id: request_id.unwrap_or_else(Uuid::new_v4),
+                task,
+                workflow,
+            })?;
+            println!(
+                "Started #{} · {}\nWatch with dux watch {}",
+                run.id, run.workflow, run.id
+            );
+            return Ok(());
+        }
+        Command::Watch { id } => {
+            let client = connect()?;
+            client.show(RunId(id))?;
+            return ui::watch(client, home, Some(RunId(id)));
+        }
+        Command::Approve { id } => connect()?.decide(RunId(id), true)?,
+        Command::Reject { id } => connect()?.decide(RunId(id), false)?,
+        Command::Show { id } => connect()?.show(RunId(id))?,
+        Command::Export { id } => {
+            println!("{}", connect()?.export(RunId(id))?);
+            return Ok(());
+        }
+        Command::Stop => return Client::connect(&home, false)?.stop(&home),
+    };
+    println!(
+        "#{} · {} · {}\n{}\n",
+        run.id,
+        run.workflow,
+        run.status.label(),
+        run.task
+    );
+    for (i, event) in run.history.iter().enumerate() {
+        println!("  {}  {event}", i + 1);
     }
-    let overlay_rows = if app.debug_overlay().is_some() { 10 } else { 0 };
-    app.root().padding_edge(Edge::Top, overlay_rows);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::mount;
-    use opentui::testing::TestApp;
-
-    #[test]
-    fn welcome_screen_tracks_terminal_size() {
-        let app = TestApp::new(80, 24);
-        mount(&app);
-        let screen = app.text();
-        assert!(screen.contains("dux"));
-        assert!(screen.contains("80 × 24"));
-
-        app.resize(32, 8);
-        let compact = app.text();
-        assert!(compact.contains("32 × 8"));
-        assert!(compact.contains("quit"));
+    if !run.draft.is_empty() {
+        println!("\n{}", run.draft);
     }
-
-    #[test]
-    fn performance_overlay_toggles_without_exiting() {
-        let app = TestApp::new(42, 18);
-        mount(&app);
-        app.press("p");
-        assert!(app.debug_overlay().is_some());
-        assert!(app.text().contains("dux"));
-        app.press("p");
-        assert!(app.debug_overlay().is_none());
-        assert!(!app.is_quitting());
-        app.press("q");
-        assert!(app.is_quitting());
-    }
-
-    #[test]
-    fn shrinking_the_window_keeps_shortcuts_visible() {
-        let app = TestApp::new(80, 24);
-        mount(&app);
-        app.press("p");
-        app.resize(32, 8);
-        assert!(app.debug_overlay().is_none());
-        assert!(app.text().contains("Stats need 42 × 18"));
-        assert!(app.text().contains("quit"));
-    }
+    Ok(())
 }

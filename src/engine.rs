@@ -1,0 +1,295 @@
+use crate::{
+    protocol::{Decision, Run, RunId, Start, Status},
+    workflow::{self, Action},
+};
+use rusqlite::{Connection, OptionalExtension, params};
+use uuid::Uuid;
+
+#[derive(Debug)]
+pub enum Fault {
+    Invalid(&'static str),
+    Missing,
+    Conflict(&'static str),
+    Busy,
+    Storage(Box<dyn std::error::Error + Send + Sync>),
+}
+
+impl From<rusqlite::Error> for Fault {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Storage(error.into())
+    }
+}
+
+impl From<serde_json::Error> for Fault {
+    fn from(error: serde_json::Error) -> Self {
+        Self::Storage(error.into())
+    }
+}
+
+type Result<T> = std::result::Result<T, Fault>;
+
+pub struct Engine(Connection);
+
+impl Engine {
+    pub fn open(db: Connection) -> rusqlite::Result<Self> {
+        db.execute_batch(
+            "PRAGMA journal_mode = WAL;
+            PRAGMA synchronous = FULL;
+            PRAGMA busy_timeout = 5000;
+            CREATE TABLE IF NOT EXISTS runs (
+                id INTEGER PRIMARY KEY,
+                request_id TEXT UNIQUE NOT NULL,
+                snapshot TEXT NOT NULL CHECK (json_valid(snapshot)),
+                task TEXT AS (snapshot ->> 'task') NOT NULL,
+                workflow TEXT AS (snapshot ->> 'workflow') NOT NULL,
+                state TEXT AS (snapshot ->> 'state') NOT NULL,
+                active INTEGER NOT NULL
+            ) STRICT;
+            CREATE INDEX IF NOT EXISTS pending ON runs(id) WHERE active = 1;
+            CREATE VIEW IF NOT EXISTS history AS
+                SELECT runs.id AS run_id, entry.key + 1 AS step, entry.value AS message
+                FROM runs, json_each(snapshot, '$.history') AS entry;",
+        )?;
+        Ok(Self(db))
+    }
+
+    pub fn get(&self, id: Option<RunId>) -> Result<Option<Run>> {
+        let snapshot: Option<String> = match id {
+            Some(id) => Some(
+                self.0
+                    .query_row("SELECT snapshot FROM runs WHERE id = ?1", [id.0], |row| {
+                        row.get(0)
+                    })
+                    .optional()?
+                    .ok_or(Fault::Missing)?,
+            ),
+            None => self
+                .0
+                .query_row(
+                    "SELECT snapshot FROM runs ORDER BY id DESC LIMIT 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .optional()?,
+        };
+        Ok(snapshot
+            .map(|value| serde_json::from_str(&value))
+            .transpose()?)
+    }
+
+    pub fn start(&mut self, start: Start) -> Result<Run> {
+        if start.task.len() > 512
+            || start.task.chars().any(char::is_control)
+            || start
+                .task
+                .trim_matches(|c: char| c.is_whitespace() || c == ';')
+                .is_empty()
+        {
+            return Err(Fault::Invalid(
+                "Supply a single-line task of up to 512 bytes",
+            ));
+        }
+        if workflow::find(&start.workflow).is_none() {
+            return Err(Fault::Invalid("Unknown workflow"));
+        }
+        let tx = self.0.transaction()?;
+        let key = start.request_id.to_string();
+        let existing: Option<String> = tx
+            .query_row(
+                "SELECT snapshot FROM runs WHERE request_id = ?1",
+                [&key],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(snapshot) = existing {
+            let run: Run = serde_json::from_str(&snapshot)?;
+            if run.task != start.task || run.workflow != start.workflow {
+                return Err(Fault::Conflict(
+                    "Request ID already used for a different task",
+                ));
+            }
+            return Ok(run);
+        }
+        let id = tx.query_row("SELECT COALESCE(MAX(id), 0) + 1 FROM runs", [], |r| {
+            r.get(0)
+        })?;
+        let run = Run {
+            id: RunId(id),
+            workflow: start.workflow,
+            task: start.task,
+            status: Status::Queued,
+            history: vec!["Task accepted".into()],
+            draft: String::new(),
+        };
+        tx.execute(
+            "INSERT INTO runs (id, request_id, snapshot, active) VALUES (?1, ?2, ?3, 1)",
+            params![id, key, serde_json::to_string(&run)?],
+        )?;
+        tx.commit()?;
+        Ok(run)
+    }
+
+    pub fn tick(&mut self) -> Result<bool> {
+        let mut query = self
+            .0
+            .prepare("SELECT snapshot FROM runs WHERE active = 1 ORDER BY id LIMIT 64")?;
+        let pending = query
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(query);
+        if pending.is_empty() {
+            return Ok(false);
+        }
+        let tx = self.0.transaction()?;
+        for snapshot in pending {
+            let mut run: Run = serde_json::from_str(&snapshot)?;
+            let action = workflow::find(&run.workflow)
+                .and_then(|plugin| (plugin.next)(&run))
+                .ok_or_else(|| Fault::Storage("Invalid workflow state".into()))?;
+            advance(&mut run, action)?;
+            let active = !matches!(run.status, Status::AwaitingApproval { .. });
+            tx.execute(
+                "UPDATE runs SET snapshot = ?1, active = ?2 WHERE id = ?3",
+                params![serde_json::to_string(&run)?, active, run.id.0],
+            )?;
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+
+    pub fn decide(&mut self, id: RunId, decision: Decision) -> Result<Run> {
+        let mut run = self.get(Some(id))?.ok_or(Fault::Missing)?;
+        let Status::AwaitingApproval { approval } = run.status else {
+            return Err(Fault::Conflict("This run has no pending approval"));
+        };
+        if decision.approval != approval {
+            return Err(Fault::Conflict("Stale approval"));
+        }
+        let (status, event) = if decision.allow {
+            (Status::Approved, "Handoff approved for export")
+        } else {
+            (Status::Rejected, "Handoff rejected")
+        };
+        run.status = status;
+        run.history.push(event.into());
+        self.0.execute(
+            "UPDATE runs SET snapshot = ?1 WHERE id = ?2",
+            params![serde_json::to_string(&run)?, id.0],
+        )?;
+        Ok(run)
+    }
+}
+
+fn advance(run: &mut Run, action: Action) -> Result<()> {
+    let (status, event) = match (run.status, action) {
+        (Status::Queued, Action::Draft(text)) => {
+            run.draft = text;
+            (Status::Drafted, "Author drafted the handoff")
+        }
+        (Status::Drafted, Action::RequestRevision) => {
+            (Status::Revising, "Reviewer requested a verification step")
+        }
+        (Status::Revising, Action::Revise(text)) => {
+            run.draft = text;
+            (Status::Revised, "Author added a verification step")
+        }
+        (Status::Drafted | Status::Revised, Action::RequestApproval(message)) => (
+            Status::AwaitingApproval {
+                approval: Uuid::new_v4(),
+            },
+            message,
+        ),
+        _ => return Err(Fault::Storage("Invalid workflow transition".into())),
+    };
+    run.status = status;
+    run.history.push(event.into());
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn start(task: &str, workflow: &str) -> Start {
+        Start {
+            task: task.into(),
+            workflow: workflow.into(),
+            request_id: Uuid::new_v4(),
+        }
+    }
+
+    fn engine() -> Engine {
+        Engine::open(Connection::open_in_memory().expect("SQLite must open"))
+            .expect("the schema must initialize")
+    }
+
+    #[test]
+    fn rejects_invalid_goals_and_unknown_plugins_without_admitting_a_run() {
+        let mut engine = engine();
+        for input in [
+            start("  ; ; ", "reviewed"),
+            start("bad\x1b[2J", "solo"),
+            start(&"é".repeat(257), "reviewed"),
+            start("Goal", "missing"),
+        ] {
+            assert!(matches!(engine.start(input), Err(Fault::Invalid(_))));
+        }
+        assert_eq!(engine.get(None).expect("latest lookup must succeed"), None);
+        engine
+            .start(start(&"é".repeat(256), "solo"))
+            .expect("512 bytes are permitted");
+    }
+
+    #[test]
+    fn retry_returns_the_same_run_and_conflicting_reuse_fails() {
+        let mut engine = engine();
+        let request = start("One", "reviewed");
+        let id = request.request_id;
+        let run = engine.start(request).expect("a new request must succeed");
+        let mut retry = start("One", "reviewed");
+        retry.request_id = id;
+        assert_eq!(
+            engine.start(retry).expect("an exact retry must succeed"),
+            run
+        );
+        let mut conflict = start("Two", "reviewed");
+        conflict.request_id = id;
+        assert!(matches!(engine.start(conflict), Err(Fault::Conflict(_))));
+    }
+
+    #[test]
+    fn review_only_requests_missing_verification_and_solo_never_rewrites() {
+        let mut engine = engine();
+        for (workflow, task) in [
+            ("solo", "One"),
+            ("reviewed", "Two; Test retry"),
+            ("reviewed", "Three; Save"),
+        ] {
+            engine
+                .start(start(task, workflow))
+                .expect("the plugin must load");
+        }
+        for _ in 0..4 {
+            assert!(engine.tick().expect("a stage must finish"));
+        }
+        assert!(
+            !engine
+                .tick()
+                .expect("every run should be paused for approval")
+        );
+        let read = |id| {
+            engine
+                .get(Some(RunId(id)))
+                .expect("a run must be readable")
+                .expect("the run was started")
+        };
+        assert_eq!(read(1).draft.trim(), "# One");
+        assert_eq!(read(2).draft, "# Two\n\n- [ ] Test retry");
+        assert_eq!(
+            read(3).draft,
+            "# Three\n\n- [ ] Save\n- [ ] Verify the result and record the evidence."
+        );
+        assert_eq!(read(2).history.len(), 3);
+        assert_eq!(read(3).history.len(), 5);
+    }
+}
