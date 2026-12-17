@@ -9,7 +9,8 @@ use std::{
     time::Duration,
 };
 
-const MENU: &str = "/connect    Continue with ChatGPT\n/status     Check connection\n/models     List available models\n/logout     Sign out";
+const MENU: &str = "/connect    Continue with ChatGPT\n/status     Check connection\n/models     List available models\n/logout     Sign out\n/exit       Quit dux";
+const EXIT: &str = "/exit";
 const HELP: &str = "/ commands    Esc back";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -140,7 +141,12 @@ pub(super) fn mount(
     let field = input.clone();
     let submit = send.clone();
     input.on_submit(move |cx, value| {
-        let Some((command, progress)) = action(value.trim()) else {
+        let value = value.trim();
+        if value == EXIT {
+            cx.quit();
+            return;
+        }
+        let Some((command, progress)) = action(value) else {
             info.set_text("Choose a command above or press Esc.");
             return;
         };
@@ -213,8 +219,9 @@ pub(super) fn mount(
     let pasted = show_menu.clone();
     let chat = composer.clone();
     composer.on_paste(move |cx, text| {
-        if chat.value().is_empty() && action(text.trim()).is_some() {
-            pasted(text.trim());
+        let text = text.trim();
+        if chat.value().is_empty() && (text == EXIT || action(text).is_some()) {
+            pasted(text);
             cx.stop_propagation();
         }
     });
@@ -275,6 +282,27 @@ pub(super) fn mount(
 mod tests {
     use super::{Command, Reply};
     use opentui::testing::TestApp;
+
+    #[test]
+    fn exit_quits_only_the_terminal_on_enter() {
+        for paste in [false, true] {
+            let app = TestApp::new(80, 24);
+            let (tasks, sent) = std::sync::mpsc::sync_channel(1);
+            let commands = crate::mount(&app, tasks, "reviewed".into());
+            if paste {
+                app.paste("/exit");
+            } else {
+                app.press("/");
+                assert!(app.text().contains("/exit"));
+                app.type_text("exit");
+            }
+            assert!(!app.is_quitting());
+            app.press("enter");
+            assert!(app.is_quitting());
+            assert!(sent.try_recv().is_err());
+            assert!(commands.try_recv().is_err());
+        }
+    }
 
     #[test]
     fn small_terminals_keep_the_command_input_and_results_visible() {

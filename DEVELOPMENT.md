@@ -13,7 +13,7 @@ cargo install --locked --path packages/cli
 
 Use `dux` to open the current directory or `dux ~/code/my-project` to open
 another one. Use `dux --help` for usage and `dux --version` for the installed
-version. Press **Ctrl+C** to quit. Runs continue on the server.
+version. Type `/exit` and press **Enter** or press **Ctrl+C** to quit. Runs continue on the server.
 
 During development, use `cargo run` from the checkout after the setup step
 to try changes without reinstalling.
