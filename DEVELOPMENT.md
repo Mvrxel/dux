@@ -13,8 +13,7 @@ cargo install --locked --path packages/cli
 
 Use `dux` to open the current directory or `dux ~/code/my-project` to open
 another one. Use `dux --help` for usage and `dux --version` for the installed
-version. Press **q** to quit. Press **p** to toggle performance stats in a
-terminal of at least 42 columns by 18 rows.
+version. Press **q** to quit.
 
 During development, use `cargo run` from the checkout after the setup step
 to try changes without reinstalling.
@@ -28,6 +27,25 @@ archive for the Git hook. To use your own matching library, set
 The prebuilt library includes LGPL-licensed FFmpeg. Before distributing a
 binary, follow [OpenTUI's linking and distribution instructions](https://opentui.com/docs/bindings/rust/install)
 and include the notices and relinking information from the native archive.
+
+## Dev tools
+
+Press **Ctrl+D** to toggle dev tools or **Cmd+D** if your terminal forwards
+Command keys. Dev tools need at least 42 columns and 18 rows. Use **←** and
+**→** to switch panels and **Esc** to close. **↑** and **↓** still scroll
+the workflow.
+
+- **Performance** shows OpenTUI's frame rate, timings and updated cell counts.
+- **Activity** shows the last nine updates this terminal received, newest
+  first, with elapsed time since the view opened. It keeps recording while
+  the tools are closed. Use the run history for steps between snapshots.
+
+To add a panel, build an OpenTUI widget and register it alongside Activity
+in [`packages/tui/src/dev_tools.rs`](packages/tui/src/dev_tools.rs) with
+`Panel::widget("My panel", &body, my_panel(app))`. The widget can subscribe
+to a typed message with `app.on_message` and receive updates from a producer
+through `app.proxy()`. Keep any history bounded. Use the existing snapshot
+stream for run data and keep database access on the server.
 
 ## Workspace
 
