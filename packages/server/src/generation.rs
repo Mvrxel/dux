@@ -168,7 +168,7 @@ impl Host {
                 .map(|m| m.text.as_str())
                 .collect::<Vec<_>>()
                 .join("\n");
-            let reply = crate::code::process::codex(&job.directory, &task)
+            let reply = crate::execution::process::codex(&job.directory, &task)
                 .await
                 .map_err(|error| {
                     eprintln!("Agent process failed: {error}");

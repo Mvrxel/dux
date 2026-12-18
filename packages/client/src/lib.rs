@@ -76,12 +76,37 @@ impl Client {
         )
     }
 
+    fn delete(&self, route: &str) -> Result<Body> {
+        check(
+            route,
+            self.agent
+                .delete(self.url(route))
+                .config()
+                .timeout_recv_response(Some(response_timeout(route)))
+                .build()
+                .header("Authorization", self.authorization())
+                .call()?,
+        )
+    }
+
+    fn get_json<T: serde::de::DeserializeOwned>(&self, route: &str) -> Result<T> {
+        Ok(self.get(route)?.read_json()?)
+    }
+
+    fn post_json<T: serde::de::DeserializeOwned>(
+        &self,
+        route: &str,
+        data: impl serde::Serialize,
+    ) -> Result<T> {
+        Ok(self.post(route, data)?.read_json()?)
+    }
+
     pub fn start(&self, start: Start) -> Result<Run> {
-        Ok(self.post("runs", start)?.read_json()?)
+        self.post_json("runs", start)
     }
 
     pub fn show(&self, id: RunId) -> Result<Run> {
-        Ok(self.get(&format!("runs/{id}"))?.read_json()?)
+        self.get_json(&format!("runs/{id}"))
     }
 
     pub fn decide(&self, id: RunId, allow: bool) -> Result<Run> {
@@ -93,9 +118,7 @@ impl Client {
 
     /// Answers the approval the caller was shown. The server refuses it once that approval is stale.
     pub fn answer(&self, id: RunId, decision: Decision) -> Result<Run> {
-        Ok(self
-            .post(&format!("runs/{id}/decision"), decision)?
-            .read_json()?)
+        self.post_json(&format!("runs/{id}/decision"), decision)
     }
 
     pub fn export(&self, id: RunId) -> Result<String> {
@@ -115,27 +138,21 @@ impl Client {
     }
 
     pub fn open_space(&self, directory: &Path, name: &str) -> Result<Space> {
-        Ok(self
-            .post(
-                "spaces",
-                OpenSpace {
-                    directory: directory.to_owned(),
-                    name: name.to_owned(),
-                },
-            )?
-            .read_json()?)
+        self.post_json(
+            "spaces",
+            OpenSpace {
+                directory: directory.to_owned(),
+                name: name.to_owned(),
+            },
+        )
     }
 
     pub fn space(&self, id: i64, focus: Option<RunId>) -> Result<SpaceSnapshot> {
-        Ok(self
-            .get(&format!("spaces/{id}{}", focus_query(focus)))?
-            .read_json()?)
+        self.get_json(&format!("spaces/{id}{}", focus_query(focus)))
     }
 
     pub fn start_in(&self, space: i64, start: Start) -> Result<Run> {
-        Ok(self
-            .post(&format!("spaces/{space}/runs"), start)?
-            .read_json()?)
+        self.post_json(&format!("spaces/{space}/runs"), start)
     }
 
     pub fn steer(&self, space: i64, id: RunId, steer: Steer) -> Result<Run> {

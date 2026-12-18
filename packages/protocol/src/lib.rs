@@ -6,6 +6,13 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use uuid::Uuid;
 
+/// The `Run::workflow` names the server gives to runs that a model or script drives.
+pub mod workflow {
+    pub const CHAT: &str = "chat";
+    pub const SCRIPT: &str = "script";
+    pub const AGENT: &str = "agent";
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(transparent)]
 pub struct RunId(pub i64);

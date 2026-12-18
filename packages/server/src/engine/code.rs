@@ -366,7 +366,7 @@ impl Engine {
                 ActivityKind::ApprovalRequested,
                 &format!("Approve {name}? Inspect the operation before allowing it."),
             )?;
-            chat::save(&tx, &run)?;
+            super::save(&tx, &run)?;
         }
         tx.commit()?;
         let receiver = approval.map(|_| {
@@ -406,7 +406,7 @@ impl Engine {
                 "Operation denied"
             },
         )?;
-        chat::save(&tx, &run)?;
+        super::save(&tx, &run)?;
         tx.commit()?;
         if let Some(sender) = self.approvals.remove(&run.id)
             && sender.send(decision.allow).is_err()

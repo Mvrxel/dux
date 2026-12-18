@@ -22,52 +22,41 @@ impl Code<'_> {
 
     /// Returns as soon as the server persists the run. Reuse the same input on retry.
     pub fn execute(&self, input: &Execute) -> Result<Run> {
-        Ok(self.client.post(&self.path("code"), input)?.read_json()?)
+        self.client.post_json(&self.path("code"), input)
     }
 
     pub fn runs(&self) -> Result<Vec<RunId>> {
-        Ok(self.client.get(&self.path("code"))?.read_json()?)
+        self.client.get_json(&self.path("code"))
     }
 
     pub fn calls(&self, run: RunId) -> Result<Vec<Call>> {
-        Ok(self
-            .client
-            .get(&self.path(&format!("runs/{run}/calls")))?
-            .read_json()?)
+        self.client
+            .get_json(&self.path(&format!("runs/{run}/calls")))
     }
 
     pub fn scripts(&self) -> Result<Vec<String>> {
-        Ok(self.client.get(&self.path("scripts"))?.read_json()?)
+        self.client.get_json(&self.path("scripts"))
     }
 
     pub fn save(&self, input: &Save) -> Result<String> {
-        Ok(self
-            .client
-            .post(&self.path("scripts"), input)?
-            .read_json()?)
+        self.client.post_json(&self.path("scripts"), input)
     }
 
     pub fn publish(&self, script: &str) -> Result<String> {
-        Ok(self
-            .client
-            .post(
-                &self.path("scripts/publish"),
-                Publish {
-                    script: script.into(),
-                },
-            )?
-            .read_json()?)
+        self.client.post_json(
+            &self.path("scripts/publish"),
+            Publish {
+                script: script.into(),
+            },
+        )
     }
 
     pub fn schedule(&self, input: &Schedule) -> Result<Scheduled> {
-        Ok(self
-            .client
-            .post(&self.path("schedules"), input)?
-            .read_json()?)
+        self.client.post_json(&self.path("schedules"), input)
     }
 
     pub fn schedules(&self) -> Result<Vec<Scheduled>> {
-        Ok(self.client.get(&self.path("schedules"))?.read_json()?)
+        self.client.get_json(&self.path("schedules"))
     }
 
     pub fn remove(&self, id: i64) -> Result<()> {

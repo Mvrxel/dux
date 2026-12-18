@@ -59,14 +59,6 @@ pub(crate) enum Progress {
     Interrupted,
 }
 
-pub(super) fn save(db: &Connection, run: &Run) -> Result<()> {
-    db.execute(
-        "UPDATE runs SET snapshot=?1 WHERE id=?2",
-        params![serde_json::to_string(run)?, run.id.0],
-    )?;
-    Ok(())
-}
-
 fn history(db: &Connection, space: i64, id: RunId) -> Result<Vec<Vec<Message>>> {
     let mut statement = db.prepare(
         "SELECT snapshot FROM runs JOIN space_runs ON runs.id=space_runs.run_id
@@ -95,7 +87,7 @@ fn history(db: &Connection, space: i64, id: RunId) -> Result<Vec<Vec<Message>>> 
 
 fn generation(db: &Connection, space: i64, run: &Run) -> Result<Generation> {
     let chat = run.chat.as_ref().ok_or(Fault::Missing)?;
-    let history = if run.workflow == "chat" {
+    let history = if run.workflow == dux_protocol::workflow::CHAT {
         history(db, space, run.id)?
     } else {
         Vec::new()
@@ -221,11 +213,11 @@ impl Engine {
         let run = Run {
             id,
             workflow: if script.is_some() {
-                "script"
+                dux_protocol::workflow::SCRIPT
             } else if origin.is_some() {
-                "agent"
+                dux_protocol::workflow::AGENT
             } else {
-                "chat"
+                dux_protocol::workflow::CHAT
             }
             .into(),
             task: input.text,
@@ -335,7 +327,7 @@ impl Engine {
             spaces::record(&tx, &run, kind, "dux", &label, None)?;
             run.history.push(label);
         }
-        save(&tx, &run)?;
+        super::save(&tx, &run)?;
         tx.commit()?;
         if run.status != Status::Generating {
             self.approvals.remove(&id);
@@ -407,7 +399,8 @@ impl Engine {
         }
         let chat = run.chat.as_ref().ok_or(Fault::Missing)?;
         let waiting = matches!(run.status, Status::AwaitingApproval { .. });
-        if run.workflow == "script" && !matches!(command, Command::Cancel(_)) {
+        if run.workflow == dux_protocol::workflow::SCRIPT && !matches!(command, Command::Cancel(_))
+        {
             return Err(Fault::Conflict("Run the script again with new input"));
         }
         match &command {
@@ -457,7 +450,7 @@ impl Engine {
             replace(&tx, &mut run, command)?;
             Some(generation(&tx, space, &run)?)
         };
-        save(&tx, &run)?;
+        super::save(&tx, &run)?;
         tx.commit()?;
         self.approvals.remove(&id);
         if run.status == Status::Cancelled

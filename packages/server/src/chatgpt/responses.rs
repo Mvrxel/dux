@@ -1,8 +1,8 @@
 use super::{NOT_CONNECTED, Service};
 use crate::{
     Fault, Result,
-    chat::{Completion, ModelProvider},
     engine::chat::MAX_ANSWER,
+    generation::{Completion, ModelProvider},
 };
 use dux_protocol::Usage;
 use futures_util::future::BoxFuture;

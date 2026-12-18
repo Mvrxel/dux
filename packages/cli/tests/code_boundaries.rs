@@ -1,6 +1,8 @@
 #![cfg(test)]
 #![cfg(target_os = "linux")]
 
+mod common;
+
 use dux_client::Client;
 use dux_local::Endpoint;
 use dux_protocol::{Control, Decision, Run, RunId, Status, Steer};
@@ -103,12 +105,7 @@ struct Server {
 }
 
 fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .proxy(None)
-        .http_status_as_error(false)
-        .timeout_global(Some(TIMEOUT))
-        .build()
-        .into()
+    common::agent(TIMEOUT)
 }
 
 impl Server {

@@ -92,7 +92,9 @@ impl Activity {
         self.title
             .set_text(format!("Activity   #{}  ·  {}", run.id, run.workflow));
         self.hint.set_text(
-            if run.workflow == "script" && run.status == dux_protocol::Status::Generating {
+            if run.workflow == dux_protocol::workflow::SCRIPT
+                && run.status == dux_protocol::Status::Generating
+            {
                 "/cancel  Stop   /calls  Inspect"
             } else if run.status == dux_protocol::Status::Completed
                 && entry
@@ -101,7 +103,7 @@ impl Activity {
                     .any(|e| e.kind == ActivityKind::CodeFinished)
             {
                 "/calls  Inspect    /save NAME"
-            } else if run.workflow == "script" {
+            } else if run.workflow == dux_protocol::workflow::SCRIPT {
                 "/calls  Inspect    Esc  Close"
             } else if run.status.can_resume() {
                 "/resume  New attempt    Esc  Close"

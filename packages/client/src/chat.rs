@@ -18,37 +18,27 @@ impl Client {
 impl Chat<'_> {
     /// Returns as soon as the server persists the task. Use follow_space for the reply.
     pub fn send(&self, input: &Prompt) -> Result<Run> {
-        Ok(self
-            .client
-            .post(&format!("spaces/{}/messages", self.space), input)?
-            .read_json()?)
+        self.client
+            .post_json(&format!("spaces/{}/messages", self.space), input)
     }
 
     pub fn skills(&self) -> Result<Vec<SkillInfo>> {
-        Ok(self
-            .client
-            .get(&format!("spaces/{}/skills", self.space))?
-            .read_json()?)
+        self.client
+            .get_json(&format!("spaces/{}/skills", self.space))
     }
 
     pub fn cancel(&self, id: RunId, input: &Control) -> Result<Run> {
-        Ok(self
-            .client
-            .post(&format!("spaces/{}/runs/{id}/cancel", self.space), input)?
-            .read_json()?)
+        self.client
+            .post_json(&format!("spaces/{}/runs/{id}/cancel", self.space), input)
     }
 
     pub fn resume(&self, id: RunId, input: &Control) -> Result<Run> {
-        Ok(self
-            .client
-            .post(&format!("spaces/{}/runs/{id}/resume", self.space), input)?
-            .read_json()?)
+        self.client
+            .post_json(&format!("spaces/{}/runs/{id}/resume", self.space), input)
     }
 
     pub fn steer(&self, id: RunId, input: &Steer) -> Result<Run> {
-        Ok(self
-            .client
-            .post(&format!("spaces/{}/runs/{id}/steer", self.space), input)?
-            .read_json()?)
+        self.client
+            .post_json(&format!("spaces/{}/runs/{id}/steer", self.space), input)
     }
 }

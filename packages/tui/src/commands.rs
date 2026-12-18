@@ -78,6 +78,18 @@ fn action(value: &str) -> Option<(Command, &'static str)> {
     }
 }
 
+/// Whether pasted text is a command, so the palette opens with it instead of the composer.
+fn recognized(text: &str) -> bool {
+    matches!(
+        text,
+        EXIT | SETTINGS | THEME | "/space" | "/spaces" | "/cancel" | "/resume" | "/skills"
+    ) || ["/space ", "/model ", "/skill ", "/focus "]
+        .iter()
+        .any(|prefix| text.starts_with(prefix))
+        || super::code::accepts(text)
+        || action(text).is_some()
+}
+
 enum Reply {
     Waiting { url: String, hint: String },
     Notice(String),
@@ -448,18 +460,7 @@ pub(super) fn mount(
     let chat = composer.clone();
     composer.on_paste(move |cx, text| {
         let text = text.trim();
-        if chat.value().is_empty()
-            && (matches!(
-                text,
-                EXIT | SETTINGS | THEME | "/space" | "/spaces" | "/cancel" | "/resume"
-            ) || text.starts_with("/space ")
-                || text.starts_with("/model ")
-                || text.starts_with("/skill ")
-                || text == "/skills"
-                || text.starts_with("/focus ")
-                || super::code::accepts(text)
-                || action(text).is_some())
-        {
+        if chat.value().is_empty() && recognized(text) {
             pasted(cx, text);
             cx.stop_propagation();
         }
@@ -539,6 +540,25 @@ mod tests {
                 matches!(sent.try_recv(), Ok(crate::Command::Start(_, task)) if task.task == "Start")
             );
             assert!(accounts.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn a_command_pasted_into_a_draft_or_inside_other_text_stays_in_the_composer() {
+        for (typed, pasted) in [("Fix ", "/exit"), ("", "see /exit"), ("", "/exits")] {
+            let app = TestApp::new(80, 24);
+            let (tasks, sent) = std::sync::mpsc::sync_channel(1);
+            let commands = crate::mount(&app, tasks, "reviewed".into(), 1);
+            app.type_text(typed);
+            app.paste(pasted);
+            assert!(!app.text().contains("Commands"), "{typed}{pasted}");
+            app.press("enter");
+            assert!(!app.is_quitting());
+            let text = format!("{typed}{pasted}");
+            assert!(
+                matches!(sent.try_recv(), Ok(crate::Command::Start(_, task)) if task.task == text)
+            );
+            assert!(commands.try_recv().is_err());
         }
     }
 

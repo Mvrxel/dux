@@ -66,7 +66,7 @@ pub(super) fn record(
          SELECT run_id,json_extract(?2,'$'),?3,?4,?5 FROM space_runs WHERE run_id=?1",
         params![run.id.0, serde_json::to_string(&kind)?, actor, message, key],
     )?;
-    if run.workflow == "agent"
+    if run.workflow == dux_protocol::workflow::AGENT
         && matches!(
             kind,
             ActivityKind::Steered

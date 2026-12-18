@@ -1,11 +1,11 @@
-use crate::{Client, Result, check};
+use crate::{Client, Result};
 use dux_protocol::{Account, Login, LoginRedirect, Logout, Model};
 use std::env;
 use uuid::Uuid;
 
 impl Client {
     pub fn login(&self) -> Result<Login> {
-        let login: Login = self.post("chatgpt/login", ())?.read_json()?;
+        let login: Login = self.post_json("chatgpt/login", ())?;
         if !login
             .url
             .starts_with("https://auth.openai.com/api/accounts/authorize?")
@@ -17,7 +17,7 @@ impl Client {
     }
 
     pub fn login_result(&self, id: Uuid) -> Result<Option<Account>> {
-        Ok(self.get(&format!("chatgpt/login/{id}"))?.read_json()?)
+        self.get_json(&format!("chatgpt/login/{id}"))
     }
 
     pub fn submit_redirect(&self, id: Uuid, url: String) -> Result<()> {
@@ -26,30 +26,20 @@ impl Client {
     }
 
     pub fn cancel_login(&self, id: Uuid) -> Result<()> {
-        let route = format!("chatgpt/login/{id}");
-        check(
-            &route,
-            self.agent
-                .delete(self.url(&route))
-                .config()
-                .timeout_recv_response(Some(crate::response_timeout(&route)))
-                .build()
-                .header("Authorization", self.authorization())
-                .call()?,
-        )?;
+        self.delete(&format!("chatgpt/login/{id}"))?;
         Ok(())
     }
 
     pub fn account(&self) -> Result<Account> {
-        Ok(self.get("chatgpt/status")?.read_json()?)
+        self.get_json("chatgpt/status")
     }
 
     pub fn models(&self) -> Result<Vec<Model>> {
-        Ok(self.get("chatgpt/models")?.read_json()?)
+        self.get_json("chatgpt/models")
     }
 
     pub fn logout(&self) -> Result<Logout> {
-        Ok(self.post("chatgpt/logout", ())?.read_json()?)
+        self.post_json("chatgpt/logout", ())
     }
 }
 
