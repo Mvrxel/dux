@@ -1,5 +1,6 @@
 mod code;
 mod daemon;
+mod desktop;
 mod login;
 
 use clap::{ArgAction, Command, arg, value_parser};
@@ -28,9 +29,9 @@ fn run() -> Result<()> {
     {
         return dux_codemode::worker();
     }
-    let args = Command::new("dux")
+    let args = desktop::options(Command::new("dux"))
         .version(env!("CARGO_PKG_VERSION"))
-        .about("Open dux in a directory.")
+        .about("Open the dux desktop in a directory.")
         .arg(
             arg!([directory] "Defaults to the current directory")
                 .value_parser(value_parser!(PathBuf)),
@@ -77,6 +78,10 @@ fn run() -> Result<()> {
             let name = args
                 .get_one::<String>("space")
                 .map_or("default", String::as_str);
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            if !args.get_flag("tui") {
+                return desktop::launch(&args, name);
+            }
             let space = client.open_space(&directory, name)?;
             dux_tui::watch(client, home, directory, space.id, WORKFLOW.into())?;
         }

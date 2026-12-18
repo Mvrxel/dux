@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the local dux server and terminal in a disposable profile."""
+"""Exercise the local dux server and desktop or terminal in a disposable profile."""
 
 import argparse
 import json
@@ -31,8 +31,8 @@ def build():
 def wait_for(probe, description):
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
-        if probe():
-            return
+        if result := probe():
+            return result
         time.sleep(0.05)
     raise SystemExit(f"Timed out waiting for {description}")
 
@@ -51,10 +51,10 @@ class Session:
             print(message, file=log)
 
     def launch(self, binary, cols, rows):
-        self.log(f"Launch {binary} in {cols}x{rows}")
+        self.log(f"Launch {binary} --tui in {cols}x{rows}")
         subprocess.run([
             *self.tmux, "new-session", "-d", "-x", str(cols), "-y", str(rows),
-            "env", f"DUX_HOME={self.endpoint.parent}", binary,
+            "env", f"DUX_HOME={self.endpoint.parent}", binary, "--tui",
             ";", "set", "status", "off",
             ";", "set", "-as", "terminal-features", ",xterm*:RGB",
         ], check=True, timeout=10)
@@ -107,7 +107,7 @@ class Session:
                     check=True, timeout=5,
                 )
 
-    def api(self, path, payload=None, expected=200):
+    def api(self, path, payload=None, expected=200, *, quiet=False):
         endpoint = json.loads(self.endpoint.read_text())
         method = "POST" if payload is not None else "GET"
         headers = {"Authorization": f"Bearer {endpoint['token']}", "Content-Type": "application/json"}
@@ -117,7 +117,8 @@ class Session:
             connection.request(method, f"/v1/{path}", body, headers)
             response = connection.getresponse()
             result = response.read().decode()
-            self.log(f"{method} /v1/{path} → {response.status}")
+            if not quiet:
+                self.log(f"{method} /v1/{path} → {response.status}")
             if response.status != expected:
                 raise SystemExit(f"Expected HTTP {expected}, got {response.status}: {result}")
             return result
@@ -136,9 +137,12 @@ class Session:
             if self.terminal:
                 self.terminal.wait(timeout=5)
         finally:
-            if self.endpoint.exists():
-                self.api("stop", {}, expected=204)
-                wait_for(lambda: not self.endpoint.exists(), "the private server to stop")
+            self.stop_server()
+
+    def stop_server(self):
+        if self.endpoint.exists():
+            self.api("stop", {}, expected=204)
+            wait_for(lambda: not self.endpoint.exists(), "the private server to stop")
 
 
 def workflow(session, plugin, task, allow, run_id=None):
@@ -262,14 +266,180 @@ def code_mode(session):
     session.capture("task-closed", "Safari passed too.", absent="Internal check passed")
 
 
+def desktop(binary):
+    """Drive the default UI through Rune, then check the results on the server."""
+    output = Path(mkdtemp(prefix="verify-dux-desktop-", dir=ROOT / "target"))
+    print(f"Evidence in {output}", flush=True)
+    with TemporaryDirectory(prefix="dux-") as home:
+        session = Session(Path(home), output, True)
+        project = Path(home) / "atlas"
+        project.mkdir()
+        env = dict(os.environ, DUX_HOME=home)
+
+        def capture(name, *keys, steps=(), size="1120x760", absent=()):
+            png = output / f"{name}.png"
+            tree = output / f"{name}.json"
+            args = [binary, "--size", size, "--snap", png, "--tree", tree]
+            if steps:
+                path = output / f"{name}.input.json"
+                path.write_text(json.dumps(steps, indent=2))
+                args.extend(["--script", path, "--at", "1.1"])
+            session.log(f"Capture {name} at {size} with {', '.join(keys)}")
+            subprocess.run(args, cwd=project, env=env, check=True, timeout=30)
+            snapshot = json.loads(tree.read_text())
+            # Rune keeps outgoing controls in the tree until the last frame of the fade.
+            visible = {e.get("key") for e in snapshot["elements"] if not e.get("exiting")}
+            if not png.stat().st_size or not set(keys) <= visible:
+                raise SystemExit(f"Missing desktop controls in {tree}: {set(keys) - visible}")
+            if set(absent) & visible:
+                raise SystemExit(f"Unexpected desktop controls in {tree}: {set(absent) & visible}")
+            return snapshot
+
+        def tap(key, at=0.1):
+            return {"t": at, "type": "tap", "key": key}
+
+        def write(text, at=0.21):
+            return {"t": at, "type": "type", "text": text, "every": 0.002}
+
+        def key(name, at):
+            return {"t": at, "type": "key", "name": name}
+
+        def check_composer():
+            capture("commands", "command-list", "command-model", "command-work", "command-focus",
+                    steps=[write("/")])
+            capture("filtered", "command-focus", absent=["command-model", "command-work"],
+                    steps=[tap("commands"), write("fo", 0.35)], size="390x620")
+            capture("keyboard", "work-panel", "open-2", absent=["command-list"],
+                    steps=[write("/"), key("Down", 0.35), key("Enter", 0.45)])
+            result = capture("keyboard-return", "work", absent=["work-panel"], steps=[
+                write("/work"), key("Enter", 0.34), key("Escape", 0.67), write("Back", 0.8)])
+            if not any(e.get("key") == "composer" and e.get("text") == "Back"
+                       for e in result["elements"]):
+                raise SystemExit("Escape did not return typing to the composer")
+            capture("focused", "latest", "toggle-1", steps=[
+                tap("commands"), tap("command-focus", 0.35), write("1", 0.5), key("Enter", 0.6)])
+            capture("models", "models", "local", "model-info", steps=[tap("model")])
+            draft = "Check on both platforms"
+            result = capture("selected", "composer", absent=["models"], steps=[
+                write(draft), tap("model", 0.4), tap("local", 0.75)])
+            field = next(e for e in result["elements"] if e.get("key") == "composer")
+            if field["text"] != draft or not field["focused"] or field["inert"]:
+                raise SystemExit("Choosing a model lost the draft or focus")
+
+        def check_work():
+            panel = capture("work", "work-panel", "open-1", "open-2", "search-tasks",
+                            steps=[tap("work")])
+            rects = {e["key"]: e["rect"] for e in panel["elements"] if e.get("key")}
+            if abs(rects["chat"][2] - rects["work-panel"][0]) > 1:
+                raise SystemExit("Work should open to the right of the conversation")
+            search = [tap("work"), tap("search-tasks", 0.45), write("release", 0.55)]
+            capture("search", "open-2", absent=["open-1"], steps=search)
+            capture("detail", "work-panel", "events-2", "all-tasks",
+                    steps=[*search, tap("open-2", 0.7)])
+            capture("narrow-work", "work-panel", "events-2", size="390x620",
+                    steps=[tap("work"), tap("open-2", 0.48)])
+            for name, size, close in [
+                ("closed", "1120x760", tap("close-work", 0.75)),
+                ("narrow-closed", "390x620", {"t": 0.75, "type": "key", "name": "Escape"}),
+            ]:
+                draft = "Keep this draft"
+                result = capture(name, "composer", "work", size=size, absent=["work-panel"],
+                                 steps=[tap("reply-2"), write(draft), tap("work", 0.32),
+                                        tap("search-tasks", 0.6), write("release", 0.65), close])
+                fields = {e.get("key"): e for e in result["elements"]}
+                if (not any(e.get("text") == "Replying to task #2" for e in result["elements"])
+                        or fields["composer"]["text"] != draft
+                        or not fields["composer"]["focused"]):
+                    raise SystemExit(f"Closing Work lost reply text, target or focus in {name}")
+
+        def wait_run(number, state):
+            def ready():
+                runs = json.loads(session.api(f"spaces/{space['id']}", quiet=True))["entries"]
+                return next((e["run"] for e in runs if e["run"]["id"] == number
+                             and e["run"]["state"] == state), None)
+            run = wait_for(ready, f"task {number} to reach {state}")
+            session.log(f"Task {number} reached {state}")
+            return run
+
+        try:
+            session.log(f"Launch {binary} in a private desktop profile")
+            capture("empty", "composer", "model", "commands", "example", "work",
+                    absent=["work-panel", "models", "command-list"])
+            if session.api("health") != "dux":
+                raise SystemExit("Unexpected response from the dux health check")
+            space = json.loads(session.api("spaces", {"directory": str(project), "name": "default"}))
+            goal = "Fix the startup flicker; Reproduce on a slow connection"
+            capture("send", "composer", steps=[tap("composer"), write(goal),
+                    {"t": 0.48, "type": "key", "name": "Enter"}])
+            prior = wait_run(1, "awaiting_approval")
+            capture("pending", f"approve-1-{prior['approval']}", f"reject-1-{prior['approval']}",
+                    "reply-1", "draft-1")
+            extra = "Keep keyboard focus on the active thread"
+            capture("reply", "composer", steps=[tap("reply-1"), write(extra), tap("send", 0.5)])
+            revised = wait_run(1, "awaiting_approval")
+            if extra not in revised["draft"] or revised["approval"] == prior["approval"]:
+                raise SystemExit("Steering did not produce a fresh approval")
+            session.api("runs/1/decision", {"approval": prior["approval"], "allow": True}, expected=409)
+            approve = f"approve-1-{revised['approval']}"
+            capture("activity", "work-panel", "events-1", approve, steps=[tap("updates-1")])
+            capture("approved", "updates-1", steps=[tap(approve)])
+            wait_run(1, "approved")
+            if session.api("runs/1/handoff") != revised["draft"]:
+                raise SystemExit("The approved handoff did not match the revised draft")
+            session.api(f"spaces/{space['id']}/runs", {
+                "task": "Check the release build; Run the smoke test",
+                "workflow": "solo", "request_id": str(uuid.uuid4()),
+            })
+            second = wait_run(2, "awaiting_approval")
+            reject = f"reject-2-{second['approval']}"
+            chat = capture("conversation", f"approve-2-{second['approval']}", reject, "toggle-1",
+                           "draft-2", absent=["contents-1"])
+            if any(e.get("text", "").startswith("Awaiting approval") or
+                   e.get("text", "").endswith(" updates") for e in chat["elements"]):
+                raise SystemExit("Redundant task metadata in the conversation")
+            capture("expanded", "contents-1", steps=[tap("toggle-1")])
+            capture("narrow", reject, "composer", size="390x620")
+            check_composer()
+            check_work()
+            capture("rejected", "updates-2", steps=[tap(reject)])
+            wait_run(2, "rejected")
+            session.api("runs/2/handoff", expected=409)
+            if sys.platform == "linux":
+                operation = json.loads(session.api(f"spaces/{space['id']}/code", {
+                    "op": "eval", "request_id": str(uuid.uuid4()), "input": {},
+                    "source": 'return (await shell.exec("printf verified")).stdout',
+                }))
+                number = operation["id"]
+                pending = wait_run(number, "awaiting_approval")
+                allow = f"approve-{number}-{pending['approval']}"
+                preview = capture("operation", allow, f"draft-{number}")
+                if not any("printf verified" in e.get("text", "") for e in preview["elements"]):
+                    raise SystemExit("Missing operation details before approval")
+                capture("completed", f"updates-{number}", steps=[tap(allow)])
+                wait_run(number, "completed")
+        finally:
+            session.stop_server()
+    print(f"Passed. Evidence in {output}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--desktop", action="store_true", help="drive the Rune desktop headlessly")
     parser.add_argument("--text-only", action="store_true", help="skip PNGs and X11")
     parser.add_argument("--size", default="110x25", help="terminal COLSxROWS (default 110x25)")
     parser.add_argument("--press", nargs=2, action="append", metavar=("KEY", "EXPECT"),
                         help="replace the demo with a key and expected screen text, repeatable")
     parser.add_argument("--inside-xvfb", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.desktop:
+        if args.text_only or args.press or args.size != "110x25":
+            parser.error("--desktop cannot be combined with terminal options")
+        os.chdir(ROOT)
+        binary = Path(build())
+        subprocess.run(["cargo", "build", "--locked", "--manifest-path", "packages/desktop/Cargo.toml",
+                        "--target-dir", binary.parent.parent], check=True)
+        (ROOT / "target").mkdir(exist_ok=True)
+        return desktop(binary)
     try:
         cols, rows = map(int, args.size.split("x"))
         if not (1 <= cols <= 240 and 1 <= rows <= 100):

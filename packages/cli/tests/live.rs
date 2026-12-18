@@ -231,6 +231,7 @@ fn open_terminal(home: &Path, cwd: &Path, args: &[&str], expected: &Path) {
     let mut client = Process(
         dux(home)
             .current_dir(cwd)
+            .arg("--tui")
             .args(args)
             .stdin(peer.try_clone().expect("the terminal must accept input"))
             .stdout(peer)
