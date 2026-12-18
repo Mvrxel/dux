@@ -1,3 +1,4 @@
+use dux_client::chat::DraftFocus;
 use dux_protocol::{Control, Decision, Entry, Prompt, RunId, SpaceSnapshot, Start, Status, Steer};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -66,29 +67,13 @@ impl State {
 
 impl State {
     pub(super) fn focus_message(&self) -> Option<Uuid> {
-        let page = self.snapshot.as_ref()?;
-        let chat = self.current()?.run.chat.as_ref()?;
-        page.messages
-            .iter()
-            .rev()
-            .map(|p| &p.message)
-            .find(|m| {
-                chat.messages
-                    .iter()
-                    .any(|old| m.id == old.id || m.reply_to == Some(old.id))
-            })
-            .map(|m| m.id)
+        DraftFocus::CurrentChat.message_id(self.snapshot.as_deref()?)
     }
+
     pub(super) fn begin_draft(&mut self, empty: bool) {
-        if empty {
-            self.attention = None;
-        } else if self.attention.is_none() {
-            self.attention = self.snapshot.as_ref().map(|p| dux_protocol::Attention {
-                message_id: self.focus_message(),
-                seen_through: p.sequence,
-            });
-        }
+        DraftFocus::CurrentChat.update(&mut self.attention, self.snapshot.as_deref(), empty);
     }
+
     pub(super) fn answer(&self, chat: &dux_protocol::Chat) -> String {
         let mut lines = Vec::new();
         if let Some(page) = &self.snapshot {

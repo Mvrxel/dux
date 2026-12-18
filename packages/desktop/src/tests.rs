@@ -429,3 +429,45 @@ fn theme_preferences_are_local_and_invalid_preferences_are_reported() {
     assert!(state.theme_error.is_some());
     assert_eq!(state.scheme, ColorScheme::Dark);
 }
+
+#[test]
+fn draft_focus_tracks_the_visible_conversation_when_an_older_run_replies_last() {
+    use dux_client::chat::DraftFocus;
+    let current_id = Uuid::new_v4();
+    let older_id = Uuid::new_v4();
+    let mut snapshot = published(current_id, 12);
+    let mut older = published(older_id, 11);
+    let mut entry = older.entries.pop().expect("older chat");
+    let mut part = older.messages.pop().expect("older reply");
+    entry.run.id = RunId(8);
+    part.message.run_id = entry.run.id;
+    entry.run.chat.as_mut().expect("older chat").messages = vec![part.message.clone()];
+    snapshot.entries.insert(0, entry);
+    snapshot.messages.push(part);
+
+    let mut attention = None;
+    DraftFocus::VisibleRuns.update(&mut attention, Some(&snapshot), false);
+    assert_eq!(
+        attention,
+        Some(Attention {
+            message_id: Some(older_id),
+            seen_through: 12
+        })
+    );
+    assert_eq!(
+        DraftFocus::CurrentChat.message_id(&snapshot),
+        Some(current_id)
+    );
+    snapshot.sequence += 1;
+    snapshot.messages.pop().expect("remove the older reply");
+    DraftFocus::VisibleRuns.update(&mut attention, Some(&snapshot), false);
+    assert_eq!(
+        attention,
+        Some(Attention {
+            message_id: Some(older_id),
+            seen_through: 12
+        })
+    );
+    DraftFocus::VisibleRuns.update(&mut attention, Some(&snapshot), true);
+    assert_eq!(attention, None);
+}

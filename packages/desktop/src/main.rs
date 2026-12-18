@@ -143,25 +143,12 @@ impl State {
 
     fn begin_draft(&mut self) {
         let text = self.input.text.trim_start();
-        if text.is_empty() || (text.starts_with('/') && !text.starts_with("//")) {
-            self.attention = None;
-        } else if self.attention.is_none() {
-            self.attention = Some(Attention {
-                message_id: self
-                    .page
-                    .messages
-                    .iter()
-                    .rev()
-                    .find(|part| {
-                        self.page
-                            .entries
-                            .iter()
-                            .any(|e| e.run.id == part.message.run_id)
-                    })
-                    .map(|part| part.message.id),
-                seen_through: self.page.sequence,
-            });
-        }
+        let empty = text.is_empty() || picker::is_command(text);
+        dux_client::chat::DraftFocus::VisibleRuns.update(
+            &mut self.attention,
+            Some(&self.page),
+            empty,
+        );
     }
 
     fn receive(&mut self, event: Event, tx: &mut Tx) {

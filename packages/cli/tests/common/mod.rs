@@ -1,3 +1,5 @@
+pub mod server;
+
 use std::time::Duration;
 
 /// An HTTP client that reports error statuses as responses and never uses a proxy.

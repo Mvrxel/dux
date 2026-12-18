@@ -1,12 +1,13 @@
 use super::{
     Engine, Fault, Result,
-    chat::Generation,
     code::{Admission, Scope},
-    events, spaces, tasks, topics,
+    events,
+    receipts::{prior, receipt},
+    spaces, tasks, topics,
 };
 use dux_protocol::{
-    ActivityKind, Chat, Definition, Execute, Launch, Message, Notification, Program, Prompt, Role,
-    Run, RunId, SaveWorkflow, Status, Step, Task,
+    ActivityKind, Chat, Definition, Launch, Message, Notification, Role, Run, RunId, SaveWorkflow,
+    Status, Step, Task,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -87,7 +88,7 @@ pub(super) fn skip(db: &Connection, task: i64) -> Result<()> {
     Ok(())
 }
 
-fn arguments(db: &Connection, task: i64, spec: &Step) -> Result<Value> {
+pub(super) fn arguments(db: &Connection, task: i64, spec: &Step) -> Result<Value> {
     let input: String =
         db.query_row("SELECT input FROM tasks WHERE id=?1", [task], |r| r.get(0))?;
     let mut needs = serde_json::Map::new();
@@ -189,7 +190,7 @@ impl Engine {
     pub(crate) fn save_workflow(&mut self, space: i64, save: SaveWorkflow) -> Result<String> {
         spaces::directory(&self.db, space)?;
         let intent = serde_json::to_string(&(space, "save", &save))?;
-        if let Some(result) = tasks::prior(&self.db, save.request_id, &intent)? {
+        if let Some(result) = prior(&self.db, save.request_id, &intent)? {
             return Ok(result);
         }
         let def = save.definition;
@@ -242,7 +243,7 @@ impl Engine {
         let version:i64=tx.query_row("INSERT INTO definitions SELECT ?1,?2,coalesce(max(version),0)+1,?3 FROM definitions WHERE space=?1 AND name=?2 RETURNING version",
             params![space,def.name,serde_json::to_string(&def)?],|r|r.get(0))?;
         let result = format!("{}@{version}", def.name);
-        tasks::receipt(&tx, save.request_id, &intent, &result)?;
+        receipt(&tx, save.request_id, &intent, &result)?;
         tx.commit()?;
         Ok(result)
     }
@@ -256,7 +257,7 @@ impl Engine {
     ) -> Result<Task> {
         let def = self.workflow(space, &reference)?;
         let intent = serde_json::to_string(&(space, &reference, &input, scope.map(|s| s.run)))?;
-        if let Some(result) = tasks::prior::<Task>(&self.db, input.request_id, &intent)? {
+        if let Some(result) = prior::<Task>(&self.db, input.request_id, &intent)? {
             return self.task(space, result.id);
         }
         let model = input.model.as_deref().unwrap_or("");
@@ -305,133 +306,8 @@ impl Engine {
             json!({"reference":reference}),
         )?;
         let result = tasks::view(&tx, space, task, true)?;
-        tasks::receipt(&tx, input.request_id, &intent, &result)?;
+        receipt(&tx, input.request_id, &intent, &result)?;
         tx.commit()?;
         Ok(result)
-    }
-
-    pub(crate) fn ready(&mut self) -> Result<Option<Generation>> {
-        if self.streams.len() >= 8 {
-            return Ok(None);
-        }
-        let answered:Option<(i64,i64)>=self.db.query_row("SELECT m.run,t.space FROM members m JOIN inbox i ON i.id=m.question JOIN runs r ON r.id=m.run JOIN tasks t ON t.id=m.task
-            WHERE i.answer IS NOT NULL AND r.state='queued' AND t.state IN ('active','waiting') ORDER BY m.run LIMIT 1",[],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
-        if let Some((id, space)) = answered {
-            return self.release(space, RunId(id)).map(Some);
-        }
-        let deferred:Option<(i64,i64,bool)>=self.db.query_row("SELECT a.run,space_id,a.request->>'$.delivery.expected_attempt_id'=r.snapshot->>'$.chat.attempt_id'  FROM anchors a JOIN space_runs s ON s.run_id=a.run JOIN runs r ON r.id=a.deferred
-            JOIN runs d ON d.id=a.run WHERE d.state='queued' AND r.state IN ('completed','failed','cancelled','interrupted') LIMIT 1",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
-        if let Some((id, _space, false)) = deferred {
-            let mut run = self.get(Some(RunId(id)))?.ok_or(Fault::Missing)?;
-            run.status = Status::Cancelled;
-            let tx = self.db.transaction()?;
-            tx.execute("UPDATE anchors SET deferred=NULL WHERE run=?1", [id])?;
-            spaces::record(
-                &tx,
-                &run,
-                ActivityKind::Cancelled,
-                "dux",
-                "Deferred target was replaced",
-                None,
-            )?;
-            super::save(&tx, &run)?;
-            tx.commit()?;
-            return Ok(None);
-        }
-        if let Some((id, space, true)) = deferred {
-            return self.release(space, RunId(id)).map(Some);
-        }
-        let owner:Option<(i64,i64,String,String)>=self.db.query_row("SELECT id,space,goal,model FROM tasks WHERE state='waiting' AND wake=1 AND turns>0 ORDER BY id LIMIT 1",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;
-        if let Some((task, space, goal, model)) = owner {
-            return self
-                .admit(
-                    space,
-                    Prompt::new(model, goal),
-                    Some(Admission {
-                        link: Some(Link::Owner(task)),
-                        execute: None,
-                        parent: None,
-                        schedule: None,
-                    }),
-                )
-                .map(|(_, job)| job);
-        }
-        let followup:Option<(i64,i64,String,String)>=self.db.query_row("SELECT d.rowid,t.space,d.followup,e.payload FROM deliveries d JOIN task_events e ON d.event=e.id JOIN tasks t ON e.task=t.id
-          WHERE d.followup IS NOT NULL AND d.run IS NULL AND t.state!='cancelled' ORDER BY d.rowid LIMIT 1",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;
-        if let Some((delivery, space, script, payload)) = followup {
-            let execute = Execute::new(
-                Program::Run {
-                    script: script.clone(),
-                },
-                json!({"event":serde_json::from_str::<Value>(&payload)?}),
-            );
-            return self
-                .admit(
-                    space,
-                    Prompt::new("", format!("Run {script}")),
-                    Some(Admission {
-                        link: Some(Link::Followup(delivery)),
-                        execute: Some(execute),
-                        parent: None,
-                        schedule: None,
-                    }),
-                )
-                .map(|(_, job)| job);
-        }
-        let next:Option<(i64,i64,String,String)>=self.db.query_row("SELECT t.id,space,model,spec FROM steps s JOIN tasks t ON s.task=t.id
-            WHERE t.state IN ('active','waiting') AND s.state='pending' AND NOT EXISTS(SELECT 1 FROM json_each(s.spec,'$.needs') n JOIN steps p ON p.task=s.task AND p.name=n.value WHERE p.state!='completed')
-            ORDER BY s.rowid LIMIT 1",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;
-        let Some((task, space, model, spec)) = next else {
-            return Ok(None);
-        };
-        let step: Step = serde_json::from_str(&spec)?;
-        let input = match arguments(&self.db, task, &step) {
-            Ok(input) => input,
-            Err(Fault::Invalid(reason)) => {
-                let tx = self.db.transaction()?;
-                tx.execute(
-                    "UPDATE steps SET state='failed' WHERE task=?1 AND name=?2",
-                    params![task, step.id],
-                )?;
-                events::emit(
-                    &tx,
-                    task,
-                    "step.failed",
-                    "server",
-                    None,
-                    json!({"step":step.id,"reason":reason}),
-                )?;
-                skip(&tx, task)?;
-                events::evaluate(&tx, task)?;
-                tx.commit()?;
-                return Ok(None);
-            }
-            Err(error) => return Err(error),
-        };
-        let (prompt, execute) = if let Some(script) = step.script {
-            (
-                Prompt::new("", format!("Run {script}")),
-                Some(Execute::new(Program::Run { script }, input)),
-            )
-        } else {
-            let agent = step.agent.ok_or(Fault::Missing)?;
-            let model = if agent.harness.as_deref() == Some("codex") {
-                "external:codex".into()
-            } else {
-                model
-            };
-            (Prompt::new(model, agent.task), None)
-        };
-        self.admit(
-            space,
-            prompt,
-            Some(Admission {
-                execute,
-                link: Some(Link::Step(task, step.id)),
-                parent: None,
-                schedule: None,
-            }),
-        )
-        .map(|(_, job)| job)
     }
 }

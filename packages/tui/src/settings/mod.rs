@@ -1,3 +1,6 @@
+mod picker;
+mod view;
+
 use super::{
     art::Mark,
     theme::{Colors, Preferences, Profile, Styles},
@@ -5,72 +8,32 @@ use super::{
 use opentui::{
     input::KeyEventKind,
     prelude::{
-        Align, App, BorderStyle, Container, Custom, Edge, Input, Justify, KeyCode, KeyEvent,
-        Length, Modifiers, MousePointer, Stylize, Text, View, Widget, WrapMode,
+        App, Container, Custom, Input, Justify, KeyEvent, MousePointer, Stylize, Text, View,
+        Widget, WrapMode,
     },
 };
+use picker::{PAGE, Picker, Results};
 use std::{cell::RefCell, rc::Rc};
 
 const CONTROLS: [&str; 4] = ["Theme", "Mode", "Home art", "Chat width"];
-const PAGE: usize = 10;
 
-fn shortcuts(app: &App, styles: &Styles) -> View {
-    let keys = View::new(app).row().padding_x(1);
-    for column in [
-        [
-            ("/", "Commands"),
-            ("F12", "Dev tools"),
-            ("Ctrl+R", "Steer"),
-            ("Ctrl+C", "Quit"),
-        ],
-        [
-            ("Ctrl+T", "Activity"),
-            ("Ctrl+O", "Draft"),
-            ("Ctrl+P", "Previous"),
-            ("Ctrl+L", "Latest"),
-        ],
-    ] {
-        let list = View::new(app).grow(1.0);
-        for (key, action) in column {
-            list.add(
-                &View::new(app)
-                    .row()
-                    .child(&styles.text(app, key).width(8))
-                    .child(&styles.muted(app, action)),
-            );
-        }
-        keys.add(&list);
-    }
-    keys
+/// A one-line label that truncates instead of wrapping.
+fn line(app: &App) -> Text {
+    Text::new(app, "")
+        .selectable(false)
+        .wrap(WrapMode::None)
+        .truncate(true)
+        .min_width(0)
 }
 
-#[derive(Default)]
-struct Picker {
-    direct: bool,
-    query: String,
-    cursor: usize,
-}
-
-impl Picker {
-    fn matches(&self, profile: &Profile) -> Vec<usize> {
-        let query = self.query.to_ascii_lowercase();
-        profile
-            .schemes
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| s.name.to_ascii_lowercase().contains(&query))
-            .map(|(i, _)| i)
-            .collect()
-    }
-
-    fn filter(&mut self, text: &str) {
-        self.query.extend(
-            text.chars()
-                .filter(|c| c.is_ascii_graphic() || *c == ' ')
-                .take(32_usize.saturating_sub(self.query.len())),
-        );
-        self.cursor = 0;
-    }
+/// A clickable row with a label on each side.
+fn item(app: &App) -> View {
+    View::new(app)
+        .row()
+        .justify(Justify::SpaceBetween)
+        .padding_x(1)
+        .height(1)
+        .mouse_pointer(MousePointer::POINTER)
 }
 
 type Apply = Box<dyn Fn(&Preferences, Colors)>;
@@ -94,9 +57,7 @@ struct Settings {
     options: View,
     rows: [(View, Text); 4],
     help: View,
-    search: Text,
-    list: View,
-    results: Vec<(View, Text, Text)>,
+    themes: Results,
     hint: Text,
 }
 
@@ -193,21 +154,11 @@ impl Settings {
                 self.confirm(app, None);
                 return;
             }
-            let count = picker.matches(&self.appearance.profile).len().max(1);
-            if prev {
-                picker.cursor = (picker.cursor + count - 1) % count;
-            } else if next {
-                picker.cursor = (picker.cursor + 1) % count;
-            } else if key.matches("backspace") {
-                picker.query.pop();
-                picker.cursor = 0;
-            } else if key.matches("ctrl+u") {
-                picker.query.clear();
-                picker.cursor = self.appearance.profile.current();
-            } else if let KeyCode::Char(ch) = key.code
-                && matches!(key.modifiers, Modifiers::NONE | Modifiers::SHIFT)
-            {
-                picker.filter(&ch.to_string());
+            let profile = &self.appearance.profile;
+            if prev || next {
+                picker.step(next, profile);
+            } else {
+                picker.edit(key, profile);
             }
         } else if prev {
             self.selected = (self.selected + CONTROLS.len() - 1) % CONTROLS.len();
@@ -266,8 +217,7 @@ impl Settings {
         self.help
             .visible(!picking && rect.height >= 22.0 && rect.width >= 38.0);
         self.options.visible(!picking);
-        self.list.visible(picking);
-        self.search.visible(picking);
+        self.themes.visible(picking);
         self.hint.visible(rect.height >= 8.0).fg(t.muted);
         if let Some(picker) = &self.picker {
             if matches.len() > self.page_size() {
@@ -278,7 +228,8 @@ impl Settings {
             } else {
                 self.title.set_text("Choose theme");
             }
-            self.render_picker(app, picker, &matches);
+            self.themes
+                .render(app, profile, picker, &matches, self.page_size());
             self.hint.set_text(if wide {
                 "↑↓ Preview    Enter Apply    Esc Cancel"
             } else {
@@ -311,56 +262,6 @@ impl Settings {
             });
         }
     }
-
-    fn render_picker(&self, app: &App, picker: &Picker, matches: &[usize]) {
-        let profile = &self.appearance.profile;
-        let t = app.theme();
-        let query = if picker.query.is_empty() {
-            "Type to filter"
-        } else {
-            &picker.query
-        };
-        self.search.set_text(vec![
-            "› ".fg(t.accent),
-            query.fg(if picker.query.is_empty() {
-                t.muted
-            } else {
-                t.foreground
-            }),
-        ]);
-        let page = self.page_size();
-        let start = picker.cursor / page * page;
-        self.list.height(matches.len().clamp(1, page));
-        for (offset, (row, label, swatches)) in self.results.iter().enumerate() {
-            let index = start + offset;
-            let scheme = matches.get(index).and_then(|i| profile.schemes.get(*i));
-            row.visible(offset < page && (scheme.is_some() || offset == 0));
-            let Some(scheme) = scheme else {
-                row.bg(t.surface);
-                label.set_text("No matching themes").fg(t.muted);
-                swatches.set_text("");
-                continue;
-            };
-            let active = picker.cursor == index;
-            let colors = scheme.colors(profile.prefs.mode.resolve(app));
-            let marker = if active { "› " } else { "  " };
-            let check = if scheme.name == profile.prefs.theme {
-                " ✓"
-            } else {
-                ""
-            };
-            row.bg(if active { t.highlight_bg } else { t.surface });
-            label
-                .set_text(format!("{marker}{}{check}", scheme.name))
-                .fg(if active { t.accent } else { t.foreground });
-            swatches.set_text(vec![
-                "██".fg(colors.ui.background),
-                "██".fg(colors.secondary),
-                "██".fg(colors.ui.accent),
-                "██".fg(colors.ui.foreground),
-            ]);
-        }
-    }
 }
 
 pub(super) fn mount(
@@ -371,116 +272,9 @@ pub(super) fn mount(
     workflow: &str,
     appearance: Appearance,
 ) -> impl Fn(&App, bool) + 'static {
-    let styles = &appearance.styles;
-    let close = styles
-        .muted(app, "Esc  ×")
-        .selectable(false)
-        .mouse_pointer(MousePointer::POINTER);
-    let title = styles.text(app, "Settings").bold();
-    let heading = View::new(app)
-        .row()
-        .padding_x(1)
-        .justify(Justify::SpaceBetween)
-        .child(&title)
-        .child(&close);
-    let logo = Custom::new(
-        app,
-        Mark(appearance.profile.colors(app, appearance.profile.current())),
-    )
-    .size(13, 6);
-    let dimensions = styles.muted(app, "");
-    let about = View::new(app)
-        .row()
-        .padding_x(1)
-        .align_items(Align::Center)
-        .gap(2)
-        .child(&logo)
-        .child(
-            &View::new(app)
-                .child(
-                    &View::new(app)
-                        .row()
-                        .child(&styles.text(app, "dux").bold())
-                        .child(&styles.muted(app, format!("  v{}", env!("CARGO_PKG_VERSION")))),
-                )
-                .child(&styles.muted(app, format!("{workflow} workflow")))
-                .child(&dimensions),
-        );
-    let line = || {
-        Text::new(app, "")
-            .selectable(false)
-            .wrap(WrapMode::None)
-            .truncate(true)
-            .min_width(0)
-    };
-    let item = || {
-        View::new(app)
-            .row()
-            .justify(Justify::SpaceBetween)
-            .padding_x(1)
-            .height(1)
-            .mouse_pointer(MousePointer::POINTER)
-    };
-    let options = View::new(app);
-    let rows = CONTROLS.map(|label| {
-        let value = line();
-        let row = item()
-            .child(&styles.text(app, label).selectable(false).shrink(0.0))
-            .child(&value);
-        options.add(&row);
-        (row, value)
-    });
-    let help = shortcuts(app, styles);
-    let search = line().margin_x(1);
-    let list = View::new(app);
-    let results = (0..PAGE)
-        .map(|_| {
-            let label = line();
-            let swatches = line().shrink(0.0);
-            let row = item().child(&label).child(&swatches);
-            list.add(&row);
-            (row, label, swatches)
-        })
-        .collect();
-    let hint = line().margin_x(1);
-    let dialog = View::new(app)
-        .width(Length::Percent(100.0))
-        .max_width(54)
-        .border(BorderStyle::Rounded)
-        .child(&heading)
-        .child(&about)
-        .child(&options)
-        .child(&help)
-        .child(&search)
-        .child(&list)
-        .child(&hint)
-        .on_mouse(|cx, _| cx.stop_propagation());
-    let overlay = View::new(app)
-        .absolute()
-        .position(Edge::All, 0)
-        .align_items(Align::Center)
-        .justify(Justify::Center)
-        .visible(false)
-        .child(&dialog);
-    chat.add(&overlay);
-    let settings = Rc::new(RefCell::new(Settings {
-        appearance,
-        selected: 0,
-        picker: None,
-        composer: composer.clone(),
-        overlay: overlay.clone(),
-        dialog,
-        title,
-        about,
-        logo,
-        options,
-        rows,
-        help,
-        search,
-        list,
-        results,
-        hint,
-    }));
+    let (settings, close, dimensions) = view::build(app, chat, composer, workflow, appearance);
+    let overlay = settings.overlay.clone();
+    let settings = Rc::new(RefCell::new(settings));
     {
         let view = settings.borrow();
         view.render(app);
@@ -494,7 +288,7 @@ pub(super) fn mount(
                 }
             });
         }
-        for (index, (row, _, _)) in view.results.iter().enumerate() {
+        for (index, (row, _, _)) in view.themes.rows.iter().enumerate() {
             let weak = Rc::downgrade(&settings);
             row.on_click(move |cx, _| {
                 if let Some(settings) = weak.upgrade() {

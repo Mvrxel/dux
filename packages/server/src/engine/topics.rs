@@ -1,4 +1,4 @@
-use super::{Engine, Fault, Result, spaces, tasks};
+use super::{Engine, Fault, Result, parse_uuid, spaces, tasks};
 use dux_protocol::{ChatPart, Message, Prompt, Run, SearchHit, Topic};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -101,7 +101,7 @@ pub(super) fn recent(db: &Connection, space: i64, after: i64) -> Result<Vec<Chat
         }
         out.push(ChatPart {
             message: serde_json::from_str(&data)?,
-            group_id: tasks::uuid(r.get(1)?)?,
+            group_id: parse_uuid(&r.get::<_, String>(1)?)?,
             task_ids: serde_json::from_str(&r.get::<_, String>(2)?)?,
             topic_ids: serde_json::from_str(&r.get::<_, String>(3)?)?,
         });
@@ -166,7 +166,7 @@ fn search(
     let mut out = Vec::new();
     while let Some(r) = rows.next()? {
         out.push(SearchHit {
-            message_id: tasks::uuid(r.get(0)?)?,
+            message_id: parse_uuid(&r.get::<_, String>(0)?)?,
             excerpt: r.get::<_, String>(1)?.chars().take(512).collect(),
             topics: serde_json::from_str(&r.get::<_, String>(2)?)?,
         });

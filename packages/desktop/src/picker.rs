@@ -1,6 +1,10 @@
 use super::{Command, Key, KeyEvent, RunId, State, TextEdit, Tx, Work};
 use dux_protocol::Model;
 
+pub(super) fn is_command(text: &str) -> bool {
+    text.starts_with('/') && !text.starts_with("//")
+}
+
 pub enum Catalog {
     Idle,
     Loading,
@@ -105,8 +109,7 @@ impl State {
 
     fn prefix(&self) -> Option<&str> {
         let text = self.input.text.as_str();
-        (text.starts_with('/') && self.available().any(|a| a.name().starts_with(text)))
-            .then_some(text)
+        (is_command(text) && self.available().any(|a| a.name().starts_with(text))).then_some(text)
     }
 
     pub fn commands(&self) -> impl Iterator<Item = Action> {
@@ -184,7 +187,7 @@ impl State {
             return true;
         }
         let text = self.input.text.trim();
-        if !text.starts_with('/') || text.starts_with("//") {
+        if !is_command(text) {
             return false;
         }
         let (name, value) = text.split_once(' ').unwrap_or((text, ""));

@@ -1,4 +1,4 @@
-use crate::{Fault, Result};
+use crate::{Fault, Result, engine::parse_uuid};
 use dux_protocol::{
     Message, Space,
     live::{
@@ -7,7 +7,6 @@ use dux_protocol::{
     },
 };
 use rusqlite::{Connection, OptionalExtension, params};
-use uuid::Uuid;
 
 fn head(db: &Connection, space: i64) -> Result<Cursor> {
     let (epoch, seq): (String, i64) = db
@@ -19,17 +18,13 @@ fn head(db: &Connection, space: i64) -> Result<Cursor> {
         .optional()?
         .ok_or(Fault::Missing)?;
     Ok(Cursor {
-        epoch: uuid(&epoch)?,
+        epoch: parse_uuid(&epoch)?,
         seq,
     })
 }
 
 fn window() -> Result<i64> {
     i64::try_from(WINDOW).map_err(|e| Fault::Storage(e.into()))
-}
-
-fn uuid(text: &str) -> Result<Uuid> {
-    Uuid::parse_str(text).map_err(|e| Fault::Storage(e.into()))
 }
 
 fn shorten(message: &mut Message, limit: usize) -> usize {
@@ -64,7 +59,7 @@ pub(super) fn page(db: &Connection, space: i64, before: i64, compact: bool) -> R
         };
         history.push(Part {
             position: row.get(0)?,
-            group_id: uuid(&row.get::<_, String>(1)?)?,
+            group_id: parse_uuid(&row.get::<_, String>(1)?)?,
             request_id: crate::engine::live::request_id(db, &message)?,
             message,
             offset,
@@ -89,7 +84,7 @@ fn previews(db: &Connection, space: i64) -> Result<Vec<Preview>> {
         let offset = shorten(&mut message, 512);
         out.push(Preview {
             key: row.get(0)?,
-            attempt_id: uuid(&row.get::<_, String>(1)?)?,
+            attempt_id: parse_uuid(&row.get::<_, String>(1)?)?,
             message,
             offset,
         });

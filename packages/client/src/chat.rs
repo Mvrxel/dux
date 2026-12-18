@@ -42,3 +42,52 @@ impl Chat<'_> {
             .post_json(&format!("spaces/{}/runs/{id}/steer", self.space), input)
     }
 }
+
+/// Which messages the composer shows when a draft starts.
+#[derive(Clone, Copy)]
+pub enum DraftFocus {
+    VisibleRuns,
+    CurrentChat,
+}
+
+impl DraftFocus {
+    pub fn message_id(self, page: &dux_protocol::SpaceSnapshot) -> Option<uuid::Uuid> {
+        let chat = page
+            .entries
+            .last()
+            .and_then(|entry| entry.run.chat.as_ref());
+        page.messages
+            .iter()
+            .rev()
+            .map(|part| &part.message)
+            .find(|message| match self {
+                Self::VisibleRuns => page
+                    .entries
+                    .iter()
+                    .any(|entry| entry.run.id == message.run_id),
+                Self::CurrentChat => chat.is_some_and(|chat| {
+                    chat.messages
+                        .iter()
+                        .any(|old| message.id == old.id || message.reply_to == Some(old.id))
+                }),
+            })
+            .map(|message| message.id)
+    }
+
+    /// Keep a draft anchored to the first snapshot even as new replies arrive.
+    pub fn update(
+        self,
+        attention: &mut Option<dux_protocol::Attention>,
+        page: Option<&dux_protocol::SpaceSnapshot>,
+        empty: bool,
+    ) {
+        if empty {
+            *attention = None;
+        } else if attention.is_none() {
+            *attention = page.map(|page| dux_protocol::Attention {
+                message_id: self.message_id(page),
+                seen_through: page.sequence,
+            });
+        }
+    }
+}

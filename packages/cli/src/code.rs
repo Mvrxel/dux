@@ -108,12 +108,87 @@ fn show(client: &Client, mut run: Run) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn run(client: &Client, command: &str, args: &ArgMatches) -> Result<()> {
-    let get = |key: &str| {
-        args.get_one::<String>(key)
-            .map(String::as_str)
-            .ok_or("Missing argument")
+fn required<'a>(args: &'a ArgMatches, key: &str) -> Result<&'a str> {
+    args.get_one::<String>(key)
+        .map(String::as_str)
+        .ok_or_else(|| "Missing argument".into())
+}
+
+fn task(tasks: &dux_client::tasks::Tasks<'_>, args: &ArgMatches) -> Result<()> {
+    let id = required(args, "id")?.parse()?;
+    let result = match required(args, "action")? {
+        "history" => json!(tasks.history(id, 0)?),
+        "show" => json!(tasks.get(id)?),
+        action => {
+            let control = dux_protocol::TaskControl {
+                request_id: Uuid::new_v4(),
+                expected_revision: required(args, "revision")
+                    .map_err(|_e| "Supply --revision N from the task snapshot")?
+                    .parse()?,
+                text: args.get_one::<String>("text").cloned(),
+            };
+            json!(match action {
+                "steer" => tasks.steer(id, &control)?,
+                "cancel" => tasks.cancel(id, &control)?,
+                "resume" => tasks.resume(id, &control)?,
+                _ => return Err("Unknown task control".into()),
+            })
+        }
     };
+    println!("{}", serde_json::to_string_pretty(&result)?);
+    Ok(())
+}
+
+fn workflow(tasks: &dux_client::tasks::Tasks<'_>, args: &ArgMatches) -> Result<()> {
+    let name = required(args, "name")?;
+    match required(args, "action")? {
+        "save" => println!(
+            "{}",
+            tasks.save(&dux_protocol::SaveWorkflow {
+                request_id: Uuid::new_v4(),
+                definition: serde_json::from_slice(&std::fs::read(name)?)?
+            })?
+        ),
+        "get" => println!("{}", serde_json::to_string_pretty(&tasks.workflow(name)?)?),
+        "run" => println!(
+            "{}",
+            serde_json::to_string_pretty(&tasks.launch(
+                name,
+                &dux_protocol::Launch {
+                    request_id: Uuid::new_v4(),
+                    input: serde_json::from_str(required(args, "input")?)?,
+                    model: args.get_one::<String>("model").cloned(),
+                    notify: Default::default()
+                }
+            )?)?
+        ),
+        _ => return Err("Unknown workflow command".into()),
+    }
+    Ok(())
+}
+
+fn program(command: &str, args: &ArgMatches) -> Result<Execute> {
+    let mut input: Value = serde_json::from_str(required(args, "input")?)?;
+    let program = if command == "code" {
+        Program::Eval {
+            source: required(args, "source")?.into(),
+        }
+    } else {
+        if let Some(branch) = args.get_one::<String>("branch") {
+            input
+                .as_object_mut()
+                .ok_or("Expected an object for --branch")?
+                .insert("branch".into(), json!(branch));
+        }
+        Program::Run {
+            script: required(args, "script")?.into(),
+        }
+    };
+    Ok(Execute::new(program, input))
+}
+
+pub(super) fn run(client: &Client, command: &str, args: &ArgMatches) -> Result<()> {
+    let get = |key: &str| required(args, key);
     let space = client.open_space(&std::env::current_dir()?, get("space")?)?;
     let code = client.code(space.id);
     let tasks = client.tasks(space.id);
@@ -146,75 +221,10 @@ pub(super) fn run(client: &Client, command: &str, args: &ArgMatches) -> Result<(
             serde_json::to_string_pretty(&tasks.search(get("query")?)?)?
         ),
         "capabilities" => println!("{}", tasks.capabilities()?),
-        "task" => {
-            let id = get("id")?.parse()?;
-            let result = match get("action")? {
-                "history" => json!(tasks.history(id, 0)?),
-                "show" => json!(tasks.get(id)?),
-                action => {
-                    let control = dux_protocol::TaskControl {
-                        request_id: Uuid::new_v4(),
-                        expected_revision: get("revision")
-                            .map_err(|_e| "Supply --revision N from the task snapshot")?
-                            .parse()?,
-                        text: args.get_one::<String>("text").cloned(),
-                    };
-                    json!(match action {
-                        "steer" => tasks.steer(id, &control)?,
-                        "cancel" => tasks.cancel(id, &control)?,
-                        "resume" => tasks.resume(id, &control)?,
-                        _ => return Err("Unknown task control".into()),
-                    })
-                }
-            };
-            println!("{}", serde_json::to_string_pretty(&result)?);
-        }
+        "task" => task(&tasks, args)?,
         "workflows" => println!("{}", tasks.workflows()?.join("\n")),
-        "workflow" => {
-            let name = get("name")?;
-            match get("action")? {
-                "save" => println!(
-                    "{}",
-                    tasks.save(&dux_protocol::SaveWorkflow {
-                        request_id: Uuid::new_v4(),
-                        definition: serde_json::from_slice(&std::fs::read(name)?)?
-                    })?
-                ),
-                "get" => println!("{}", serde_json::to_string_pretty(&tasks.workflow(name)?)?),
-                "run" => println!(
-                    "{}",
-                    serde_json::to_string_pretty(&tasks.launch(
-                        name,
-                        &dux_protocol::Launch {
-                            request_id: Uuid::new_v4(),
-                            input: serde_json::from_str(get("input")?)?,
-                            model: args.get_one::<String>("model").cloned(),
-                            notify: Default::default()
-                        }
-                    )?)?
-                ),
-                _ => return Err("Unknown workflow command".into()),
-            }
-        }
-        "code" | "run" => {
-            let mut input: Value = serde_json::from_str(get("input")?)?;
-            let program = if command == "code" {
-                Program::Eval {
-                    source: get("source")?.into(),
-                }
-            } else {
-                if let Some(branch) = args.get_one::<String>("branch") {
-                    input
-                        .as_object_mut()
-                        .ok_or("Expected an object for --branch")?
-                        .insert("branch".into(), json!(branch));
-                }
-                Program::Run {
-                    script: get("script")?.into(),
-                }
-            };
-            show(client, code.execute(&Execute::new(program, input))?)?
-        }
+        "workflow" => workflow(&tasks, args)?,
+        "code" | "run" => show(client, code.execute(&program(command, args)?)?)?,
         "runs" => println!("{}", serde_json::to_string(&code.runs()?)?),
         "calls" => println!(
             "{}",

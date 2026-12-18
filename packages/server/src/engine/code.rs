@@ -1,4 +1,4 @@
-use super::{Engine, Fault, Result, chat, spaces};
+use super::{Engine, Fault, Result, chat, parse_uuid, spaces};
 use dux_protocol::{ActivityKind, Call, Decision, Execute, Program, Run, RunId, Save, Status};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
@@ -238,9 +238,7 @@ impl Engine {
             .prepare("SELECT name,state FROM code_ops WHERE call_id=?1 ORDER BY id LIMIT 64")?;
         let mut calls = Vec::new();
         while let Some(row) = rows.next()? {
-            let uuid = |i: usize| -> Result<Uuid> {
-                Uuid::parse_str(&row.get::<_, String>(i)?).map_err(|e| Fault::Storage(e.into()))
-            };
+            let uuid = |i: usize| -> Result<Uuid> { parse_uuid(&row.get::<_, String>(i)?) };
             let result: Option<String> = row.get(4)?;
             let operations = ops
                 .query_map([row.get::<_, String>(0)?], |r| {
@@ -254,9 +252,9 @@ impl Engine {
                 message: uuid(6)?,
                 parent: row
                     .get::<_, Option<String>>(7)?
-                    .map(|s| Uuid::parse_str(&s))
-                    .transpose()
-                    .map_err(|e| Fault::Storage(e.into()))?,
+                    .as_deref()
+                    .map(parse_uuid)
+                    .transpose()?,
                 operations,
                 id: uuid(0)?,
                 run: id,

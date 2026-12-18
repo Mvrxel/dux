@@ -1,4 +1,9 @@
-use super::{Command, Profile, Retry, Update, commands, mount_with_profile};
+use super::{
+    chat::mount_with_profile,
+    commands,
+    state::{Command, Retry, Update},
+    theme::Profile,
+};
 use dux_client::{
     Client,
     workspace::{Selection, Update as Live},

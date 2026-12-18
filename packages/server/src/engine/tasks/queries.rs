@@ -1,0 +1,139 @@
+//! Reads task membership, ownership and the views clients and coordinators see.
+
+use crate::engine::{Engine, Fault, Result, code, events, parse_uuid, spaces, workflows};
+use dux_protocol::{RunId, StepStatus, Task};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::{Value, json};
+
+pub(in crate::engine) fn membership(db: &Connection, run: RunId) -> Result<Option<i64>> {
+    Ok(db
+        .query_row("SELECT task FROM members WHERE run=?1", [run.0], |r| {
+            r.get(0)
+        })
+        .optional()?)
+}
+
+pub(in crate::engine) fn owner(db: &Connection, run: RunId) -> Result<i64> {
+    db.query_row(
+        "SELECT id FROM tasks WHERE owner=?1 AND state='active'",
+        [run.0],
+        |r| r.get(0),
+    )
+    .optional()?
+    .ok_or(Fault::Conflict("Only the active coordinator can do this"))
+}
+
+pub(in crate::engine) fn view(db: &Connection, space: i64, id: i64, detail: bool) -> Result<Task> {
+    let mut stmt=db.prepare("SELECT
+                 revision,origin,goal,json_quote(state),json_quote(notify),owner,turns,workflow,summary
+                 FROM tasks WHERE space=?1 AND id=?2")?;
+    let mut rows = stmt.query(params![space, id])?;
+    let r = rows.next()?.ok_or(Fault::Missing)?;
+    let mut task = Task {
+        id,
+        revision: r.get(0)?,
+        origin: parse_uuid(&r.get::<_, String>(1)?)?,
+        goal: r.get(2)?,
+        state: serde_json::from_str(&r.get::<_, String>(3)?)?,
+        notify: serde_json::from_str(&r.get::<_, String>(4)?)?,
+        coordinator: r.get::<_, Option<i64>>(5)?.map(RunId),
+        remaining_turns: r.get(6)?,
+        workflow: r.get(7)?,
+        summary: r.get(8)?,
+        topics: db
+            .prepare("SELECT DISTINCT topic FROM links WHERE task=?1 LIMIT 16")?
+            .query_map([id], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?,
+        workers: vec![],
+        steps: vec![],
+        events: vec![],
+    };
+    task.workers = db
+        .prepare("SELECT run FROM members WHERE task=?1 AND role='worker' ORDER BY run")?
+        .query_map([id], |r| Ok(RunId(r.get(0)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    if detail {
+        task.steps = db
+            .prepare("SELECT name,state,run FROM steps WHERE task=?1 ORDER BY rowid")?
+            .query_map([id], |r| {
+                Ok(StepStatus {
+                    id: r.get(0)?,
+                    state: r.get(1)?,
+                    run_id: r.get::<_, Option<i64>>(2)?.map(RunId),
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        task.events = events::latest(db, id, 12)?;
+    }
+    Ok(task)
+}
+
+/// Builds the task board a member run sees; only the coordinator gets events and steering.
+pub(in crate::engine) fn context(
+    db: &Connection,
+    space: i64,
+    id: i64,
+    run: RunId,
+) -> Result<Value> {
+    let mut task = view(db, space, id, true)?;
+    let peers: String = db.query_row("SELECT peers FROM members WHERE run=?1", [run.0], |r| {
+        r.get(0)
+    })?;
+    let input: Option<String> = db
+        .query_row(
+            "SELECT input FROM steps JOIN tasks ON tasks.id=steps.task WHERE run=?1",
+            [run.0],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if task.coordinator != Some(run) {
+        task.events.clear();
+        task.summary = None;
+    }
+    let mut board = json!({"task":task,"actor":run,"peers":serde_json::from_str::<Value>(&peers)?});
+    if task.coordinator == Some(run) {
+        let changes = db
+            .prepare(
+                "SELECT payload->>'$.data.text' FROM task_events WHERE task=?1 AND
+                 kind='task.steered' ORDER BY seq DESC LIMIT 8",
+            )?
+            .query_map([id], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        board
+            .as_object_mut()
+            .ok_or(Fault::Missing)?
+            .insert("instructions_newest_first".into(), json!(changes));
+    }
+    if input.is_some() {
+        board
+            .as_object_mut()
+            .ok_or(Fault::Missing)?
+            .insert("step".into(), workflows::step_input(db, id, run)?);
+    }
+    Ok(board)
+}
+
+pub(in crate::engine) fn list(db: &Connection, space: i64, detail: bool) -> Result<Vec<Task>> {
+    let mut stmt = db.prepare("SELECT id FROM tasks WHERE space=?1 ORDER BY id DESC LIMIT 32")?;
+    stmt.query_map([space], |r| r.get(0))?
+        .map(|id| view(db, space, id?, detail))
+        .collect()
+}
+
+impl Engine {
+    pub(crate) fn tasks(&self, space: i64) -> Result<Vec<Task>> {
+        self.task_list(space, false)
+    }
+    pub(crate) fn task_list(&self, space: i64, detail: bool) -> Result<Vec<Task>> {
+        spaces::directory(&self.db, space)?;
+        list(&self.db, space, detail)
+    }
+    pub(crate) fn task(&self, space: i64, id: i64) -> Result<Task> {
+        view(&self.db, space, id, true)
+    }
+    pub(crate) fn current(&self, scope: code::Scope) -> Result<Option<Task>> {
+        membership(&self.db, scope.run)?
+            .map(|id| self.task(scope.space, id))
+            .transpose()
+    }
+}

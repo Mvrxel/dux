@@ -136,7 +136,7 @@ async fn verifies_signatures_nonce_and_issued_audience() {
 async fn manual_login_persists_rotating_credentials_and_lists_only_visible_models() {
     let (service, _) = provider().await;
     let home = tempfile::tempdir().expect("temporary home");
-    let (routes, _worker, _service) = super::super::build(home.path(), Box::new(service));
+    let (routes, _worker, _service) = super::super::routes::build(home.path(), Box::new(service));
     let api = format!("{}/v1/chatgpt", serve(routes).await);
     tokio::task::spawn_blocking(move || {
         let agent: Agent = Agent::config_builder()

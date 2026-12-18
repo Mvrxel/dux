@@ -1,4 +1,4 @@
-use super::{Update, theme::Styles};
+use super::{state::Update, theme::Styles};
 use opentui::{
     input::KeyEventKind,
     native::Corner,

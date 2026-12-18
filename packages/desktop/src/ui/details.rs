@@ -3,9 +3,8 @@ use crate::picker::Menu;
 use rune::HasPopup;
 
 impl Palette {
-    pub(super) fn details(&self, s: &State, width: f32, height: f32) -> El {
-        let model = self
-            .button("model", "Choose model")
+    fn model_button(&self, s: &State) -> El {
+        self.button("model", "Choose model")
             .w_full()
             .h(48.0)
             .radius(16.0)
@@ -24,8 +23,10 @@ impl Palette {
                     .truncate(),
             )
             .child(icon(&SELECT, 15.0).color(self.muted))
-            .on_press(State::open_models);
-        let mut card = col().w_full().gap(12.0).child(model);
+            .on_press(State::open_models)
+    }
+
+    fn theme_options(&self, s: &State) -> El {
         let mut themes = row()
             .key("appearance")
             .role("group")
@@ -41,7 +42,15 @@ impl Palette {
                     .on_press(move |s: &mut State, tx: &mut Tx| s.choose_theme(scheme, tx)),
             );
         }
-        card = card.child(themes);
+        themes
+    }
+
+    fn preferences(&self, s: &State) -> El {
+        let mut card = col()
+            .w_full()
+            .gap(12.0)
+            .child(self.model_button(s))
+            .child(self.theme_options(s));
         if let Some(err) = &s.theme_error {
             card = card.child(self.warning(err));
         }
@@ -74,6 +83,47 @@ impl Palette {
                     .child(self.note(&usage.to_string())),
             );
         }
+        card
+    }
+
+    fn recent_topics(&self, s: &State, topics: &[dux_protocol::Topic]) -> El {
+        let mut recent = col()
+            .w_full()
+            .gap(4.0)
+            .child(self.note("Recent topics").pl(5.0));
+        for topic in topics.iter().take(6) {
+            let key = format!("topic-{}", topic.id);
+            let line =
+                if let Some(task) = s.page.tasks.iter().find(|t| t.topics.contains(&topic.id)) {
+                    let id = task.id;
+                    self.button(&key, &topic.title)
+                        .radius(10.0)
+                        .on_press(move |s: &mut State| s.open_work(Work::Task(id)))
+                } else {
+                    row().key(key).center_y().help(&topic.brief)
+                };
+            recent = recent.child(
+                line.w_full()
+                    .gap(9.0)
+                    .px(12.0)
+                    .h(46.0)
+                    .radius(16.0)
+                    .fill(self.surface)
+                    .child(icon(&TOPIC, 17.0).color(self.muted))
+                    .child(
+                        self.label(&topic.title)
+                            .grow(1.0)
+                            .shrink()
+                            .min_w(0.0)
+                            .truncate()
+                            .help_when_truncated(&topic.title),
+                    ),
+            );
+        }
+        recent
+    }
+
+    pub(super) fn details(&self, s: &State, width: f32, height: f32) -> El {
         let mut details = col()
             .key("details-view")
             .w_full()
@@ -84,7 +134,7 @@ impl Palette {
             .px(15.0)
             .pb(18.0)
             .gap(15.0)
-            .child(card);
+            .child(self.preferences(s));
         match &s.inspection {
             Some(Ok(Inspection::Details { topics, routines })) => {
                 if !routines.is_empty() {
@@ -110,41 +160,7 @@ impl Palette {
                     }
                 }
                 if !topics.is_empty() {
-                    let mut recent = col()
-                        .w_full()
-                        .gap(4.0)
-                        .child(self.note("Recent topics").pl(5.0));
-                    for topic in topics.iter().take(6) {
-                        let key = format!("topic-{}", topic.id);
-                        let line = if let Some(task) =
-                            s.page.tasks.iter().find(|t| t.topics.contains(&topic.id))
-                        {
-                            let id = task.id;
-                            self.button(&key, &topic.title)
-                                .radius(10.0)
-                                .on_press(move |s: &mut State| s.open_work(Work::Task(id)))
-                        } else {
-                            row().key(key).center_y().help(&topic.brief)
-                        };
-                        recent = recent.child(
-                            line.w_full()
-                                .gap(9.0)
-                                .px(12.0)
-                                .h(46.0)
-                                .radius(16.0)
-                                .fill(self.surface)
-                                .child(icon(&TOPIC, 17.0).color(self.muted))
-                                .child(
-                                    self.label(&topic.title)
-                                        .grow(1.0)
-                                        .shrink()
-                                        .min_w(0.0)
-                                        .truncate()
-                                        .help_when_truncated(&topic.title),
-                                ),
-                        );
-                    }
-                    details = details.child(recent);
+                    details = details.child(self.recent_topics(s, topics));
                 }
             }
             Some(Err(error)) => details = details.child(self.warning(&error.to_string())),
