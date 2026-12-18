@@ -4,6 +4,6 @@
 
 **Steer a team of coding agents as easily as one.**
 
-dux is an experimental terminal harness exploring how precise orchestration and clear handoffs can produce better code.
+dux is an experimental coding agent harness. Its desktop app and terminal interface share one local server, so work continues when you close the window.
 
 [Quick start →](DEVELOPMENT.md#run)

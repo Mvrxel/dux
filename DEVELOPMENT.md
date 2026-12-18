@@ -1,22 +1,111 @@
 # Developing dux
 
-dux uses the [official OpenTUI bindings](https://opentui.com/docs/bindings/rust).
-
 ## Run
 
-With stable Rust and Python 3.11 or newer, install `dux` from the checkout.
+On macOS or Linux, install stable Rust and Python 3.11 or newer. From the
+checkout, build the launcher and the Rune desktop together.
+
+```sh
+./scripts/build-desktop.sh
+./target/debug/dux
+```
+
+Open another directory with `./target/debug/dux ~/code/my-project`. Once
+both binaries are built, `cargo run` also opens the desktop. Rerun the build
+script after editing the desktop. To put both executables on your PATH,
+install them into the same Cargo bin directory.
 
 ```sh
 python3 scripts/setup-opentui.py
+cargo install --locked --path packages/desktop
 cargo install --locked --path packages/cli
 ```
 
-Use `dux` to open the current directory or `dux ~/code/my-project` to open
-another one. Use `dux --help` for usage and `dux --version` for the installed
-version. Type `/exit` and press **Enter** or press **Ctrl+C** to quit. Runs continue on the server.
+Run `dux` for the desktop, `dux --tui` for the terminal, or `dux --help` for
+commands. Close the window or press **Ctrl+C** in the terminal to disconnect.
+The server keeps working.
 
-During development, use `cargo run` from the checkout after the setup step
-to try changes without reinstalling.
+## Desktop
+
+The window opens to one conversation for the project. Use `dux --space NAME`
+to open a named space. **Details** opens a panel on the right. On narrow
+windows it covers the conversation. Close it with **×** or **Esc** to
+return to your draft.
+
+- **Details** lets you choose a model and shows the space's routines and
+  recent topics when available. Token counts cover the displayed runs with
+  reported usage. They do not measure your remaining subscription allowance.
+- **Work** lists server tasks by goal and standalone runs in the current
+  view. Search filters this list. Choose a row to open **Activity**.
+- **Activity** shows a run's history or a task's summary, recent events and
+  workflow steps. Select a coordinator or worker to focus its run.
+
+Each window starts in **Local** mode. Try the sample handoff or type a goal.
+Press **Enter** to send and **Shift+Enter** for a new line. Use the arrow on
+an unfinished handoff to add instructions. The clock opens its activity.
+Review the draft or operation before choosing **Approve** or **Reject**.
+Click a collapsed `handoff.md` to read it again.
+
+For model chat, run `dux login` in a shell. Choose a model in **Details**
+or type `/model`. Choose **Local** to return to offline tasks.
+Hover over a recent public message or tab to its reply arrow to quote
+that specific message. A quoted reply uses the selected model and leaves
+existing work running. To change a worker's instructions, focus the worker
+and use its instruction arrow.
+Use **Stop** and **Resume** on a model response to control that attempt.
+
+Click **+** or type `/` at the start of a message. Keep typing to filter,
+use **↑** and **↓** to select a command, then press **Enter** or **Tab**.
+Press **Esc** to dismiss the list. Start a message with `//` to send a literal
+leading slash.
+
+| Command | Action |
+| --- | --- |
+| `/model` | Choose a model. Use `/model NAME` for a known slug or `/model off` for local tasks. |
+| `/work` | Open the task list. |
+| `/focus ID` | Open a run by number. |
+| `/latest` | Return to the latest tasks. |
+
+### Verify the desktop
+
+```sh
+./scripts/verify-dux.py --desktop
+```
+
+This builds both executables and drives the desktop in a temporary profile
+without a display server, API key or model account. Inspect the PNGs, JSON
+trees, input scripts and `actions.txt` under the printed evidence directory.
+The driver checks the server's actual decisions and export results.
+
+To capture an existing space, use the same launcher. The tree includes
+element keys, accessible labels and layout bounds. Treat both files as private.
+
+```sh
+dux --snap window.png --tree window.json --size 1120x760
+```
+
+Use `--script input.json --at 1.0` with the capture flags to replay one
+second of input. For example, the following script fills the sample task
+without sending it. Scripts can send real messages and approve operations
+in the selected profile. Use the isolated driver for unattended testing.
+
+```json
+[{"t": 0.1, "type": "tap", "key": "example"}]
+```
+
+Run desktop checks locally from the checkout.
+
+```sh
+cargo fmt --manifest-path packages/desktop/Cargo.toml --check
+cargo clippy --manifest-path packages/desktop/Cargo.toml --target-dir target --locked --all-targets --all-features -- -D warnings
+cargo test --manifest-path packages/desktop/Cargo.toml --target-dir target --locked
+(cd packages/desktop && cargo deny --locked check advisories bans sources)
+```
+
+## Terminal
+
+Run `dux --tui` to use the [OpenTUI bindings](https://opentui.com/docs/bindings/rust).
+Type `/exit` and press **Enter** to quit.
 
 The setup script downloads the matching native library from the
 [OpenTUI release](https://github.com/anomalyco/opentui/releases/tag/v0.9.18),
@@ -28,10 +117,10 @@ The prebuilt library includes LGPL-licensed FFmpeg. Before distributing a
 binary, follow [OpenTUI's linking and distribution instructions](https://opentui.com/docs/bindings/rust/install)
 and include the notices and relinking information from the native archive.
 
-## Spaces and activity
+### Terminal spaces and activity
 
-Each directory has a persistent `default` space. Run `dux --space qa` in the
-directory or `dux ~/code/my-project --space qa` from anywhere. In the terminal
+Each directory has a persistent `default` space. Run `dux --tui --space qa` in the
+directory or `dux ~/code/my-project --tui --space qa` from anywhere. In the terminal
 use `/spaces` to list names and `/space NAME` to open or create one. Each
 terminal chooses its own space. Switching spaces keeps work running.
 
@@ -73,7 +162,7 @@ the welcome screen to fill an empty composer. You can edit it before sending.
 A message that could not be sent returns to the composer with the reason.
 Sending the same text again starts it once.
 
-## Terminal settings
+### Terminal settings
 
 Press **F2**, click **Settings**, or submit `/settings` in an empty composer.
 Use **↑** and **↓** to select a row. Press **Enter** or click to change it.
@@ -154,7 +243,7 @@ offline workflows.
 
 ## Chat with a model
 
-Run `/models` after signing in. Use `/model NAME` with a listed slug to enable
+In the terminal, run `/models` after signing in. Use `/model NAME` with a listed slug to enable
 ChatGPT in this terminal. `/model off` returns to the local workflow. Each new
 terminal starts offline. A selected model sends new messages and recent
 completed chat turns in the same space to the Responses API using your plan.
@@ -357,8 +446,12 @@ stream for run data and keep database access on the server.
 
 ## Workspace
 
-The root Cargo workspace builds one `dux` executable. Each package can also be
-checked and tested on its own, for example with `cargo test -p dux-server`.
+The root Cargo workspace builds the `dux` launcher, server and terminal.
+The desktop lives in a separate workspace under `packages/desktop` with a
+pinned Rune revision, its own lockfile and the same Rust lint levels. This
+keeps renderer builds out of the root CI checks. The launcher finds
+`dux-desktop` beside its own executable. Both interfaces use `dux-client`
+for commands and live events.
 
 | Directory | Package | Responsibility |
 | --- | --- | --- |
@@ -366,6 +459,7 @@ checked and tested on its own, for example with `cargo test -p dux-server`.
 | [packages/cli](packages/cli) | `dux` | Commands, server startup and live integration tests |
 | [packages/client](packages/client) | `dux-client` | HTTP requests and live subscriptions |
 | [packages/codemode](packages/codemode) | `dux-codemode` | Sandboxed JavaScript worker, message format and plugin SDK |
+| [packages/desktop](packages/desktop) | `dux-desktop` | Native window and headless rendering |
 | [packages/local](packages/local) | `dux-local` | Profile paths, locks and server discovery files |
 | [packages/protocol](packages/protocol) | `dux-protocol` | Shared command and snapshot types |
 | [packages/server](packages/server) | `dux-server` | HTTP routes, execution, approvals and SQLite |
@@ -380,7 +474,7 @@ each package uses with `dependency-name.workspace = true`. Keep one root lockfil
 ## Server and SQLite
 
 Opening dux starts one local server per profile. Quitting disconnects the
-terminal and leaves the server running. After a server restart, unfinished
+client and leaves the server running. After a server restart, unfinished
 offline workflows resume automatically. The server marks active model requests
 interrupted to avoid repeating a paid call.
 

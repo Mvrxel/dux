@@ -1,0 +1,77 @@
+use rune::Icon;
+
+pub static LOGO: Icon = Icon::svg("dux", include_str!("../../../../assets/icon.svg"));
+
+const fn line(name: &'static str, body: &'static str) -> Icon {
+    Icon {
+        name,
+        view: 24.0,
+        body,
+    }
+}
+
+pub static SEARCH: Icon = line(
+    "search",
+    r#"<circle cx="10.5" cy="10.5" r="7" stroke="currentColor" stroke-width="1.7"/><path d="m16 16 5 5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>"#,
+);
+pub static WORK: Icon = line(
+    "work",
+    r#"<rect x="2.5" y="4" width="19" height="16" rx="3.5" stroke="currentColor" stroke-width="1.5"/><path d="M15 4v16" stroke="currentColor" stroke-width="1.5"/>"#,
+);
+pub static CLOSE: Icon = line(
+    "close",
+    r#"<path d="M6 6l12 12M6 18 18 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>"#,
+);
+pub static SEND: Icon = line(
+    "send",
+    r#"<path d="M12 20V4m-7 7 7-7 7 7" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>"#,
+);
+pub static ACTIVITY: Icon = line(
+    "activity",
+    r#"<path d="M2 13h5l3-9 4 16 3-10 2 3h3" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>"#,
+);
+pub static CHECK: Icon = line(
+    "check",
+    r#"<path d="m5 12 4 4 10-10" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+);
+pub static REPLY: Icon = line(
+    "reply",
+    r#"<path d="M10 5 3 11l7 6v-4c6 0 9 2 11 6 0-8-4-10-11-10Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>"#,
+);
+
+pub static BACK: Icon = line(
+    "back",
+    r#"<path d="M15 5l-7 7 7 7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#,
+);
+pub static CHEVRON: Icon = line(
+    "chevron",
+    r#"<path d="m6 9 6 6 6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+);
+pub static LAYERS: Icon = line(
+    "layers",
+    r#"<path d="m12 3 10 5-10 5L2 8l10-5ZM2 12l10 5 10-5M2 16l10 5 10-5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>"#,
+);
+pub static PLUS: Icon = line(
+    "plus",
+    r#"<path d="M12 4v16M4 12h16" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>"#,
+);
+pub static CLOCK: Icon = line(
+    "history",
+    r#"<path d="M3 11a9 9 0 1 1 2.5 7.3M3 5.5V11h5.5M12 7v5l3 2" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.7"/>"#,
+);
+pub static REVIEW: Icon = line(
+    "review",
+    r#"<circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.7"/><path d="M12 7v6M12 16v.2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>"#,
+);
+pub static DONE: Icon = line(
+    "done",
+    r#"<circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.7"/><path d="m8 12 3 3 5-6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#,
+);
+pub static STOPPED: Icon = line(
+    "stopped",
+    r#"<circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.7"/><path d="M8 12h8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>"#,
+);
+pub static HASH: Icon = line(
+    "hash",
+    r#"<path d="M10 3 6 21M18 3l-4 18M4 9h17M3 15h17" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>"#,
+);

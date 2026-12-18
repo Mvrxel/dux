@@ -1,0 +1,60 @@
+[package]
+name = "dux-desktop"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Keep the native renderer and its lockfile outside the server and CLI builds.
+[workspace]
+resolver = "3"
+
+[lints]
+workspace = true
+
+[dependencies]
+dux-client = { path = "../client", version = "0.1.0" }
+dux-local = { path = "../local", version = "0.1.0" }
+dux-protocol = { path = "../protocol", version = "0.1.0" }
+rune = { version = "=0.0.1", git = "https://github.com/anomalyco/rune", rev = "041364308d604c930b808da18d56c675ef403038", features = ["tooling"] }
+uuid = { version = "1.29.3", features = ["v4"] }
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+overflow-checks = true
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+
+expect_used = "deny"
+indexing_slicing = "deny"
+panic = "deny"
+string_slice = "deny"
+unreachable = "deny"
+unwrap_used = "deny"
+
+exit = "deny"
+let_underscore_must_use = "deny"
+map_err_ignore = "deny"
+mem_forget = "deny"
+unused_result_ok = "deny"
+
+cast_possible_truncation = "deny"
+cast_possible_wrap = "deny"
+cast_precision_loss = "deny"
+cast_sign_loss = "deny"
+
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+
+needless_collect = "deny"
+redundant_clone = "deny"
+unnecessary_wraps = "deny"
+unused_async = "deny"

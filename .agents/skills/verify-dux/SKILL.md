@@ -1,11 +1,26 @@
 ---
 name: verify-dux
-description: Run dux from this checkout, verify offline agent workflows and terminal interactions, and capture real terminal screenshots and text for UI changes, bug reports or demos.
+description: Run dux from this checkout, verify offline workflows and capture desktop or terminal interactions for UI changes, bug reports or demos.
 ---
 
 # Verify dux
 
-## Launch
+## Desktop
+
+From the checkout on macOS or Linux, run `./scripts/verify-dux.py --desktop`.
+It builds both binaries, uses a disposable profile and exercises the default
+Rune interface headlessly. No display server or tmux session is needed.
+Inspect `conversation.png`, `commands.png`, `details.png`, `models.png`, `work.png`,
+`narrow-work.png`, the matching JSON trees and `actions.txt` in the printed
+directory. The driver checks command filtering, keyboard selection, the
+signed-out model picker, search and closing Work with an unsent reply.
+On Linux also compare `task-chat.png`, `quoted.png` and `task-activity.png`.
+Both public replies belong in the chat. The internal summary belongs in Activity.
+Input scripts are saved alongside their captures. For custom captures and
+the separate Cargo checks, see
+[Verify the desktop](../../../DEVELOPMENT.md#verify-the-desktop).
+
+## Terminal
 
 Run from the repository root on Linux with stable Rust, Python 3.11+ and tmux.
 
