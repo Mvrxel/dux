@@ -122,7 +122,11 @@ Hover over a recent public message or tab to its reply arrow to quote
 that specific message. A quoted reply uses the selected model and leaves
 existing work running. To change a worker's instructions, focus the worker
 and use its instruction arrow.
-Use **Stop** and **Resume** on a model response to control that attempt.
+While dux answers, the send arrow becomes **Stop** for the newest response
+on screen. Type a message to bring the arrow back and keep talking. Use
+**Resume** under a stopped response to continue that attempt. Replies draw
+as Markdown, and a reply that is still arriving shows three dots until its
+first words land.
 
 Click **+** or type `/` at the start of a message. Keep typing to filter,
 use **↑** and **↓** to select a command, then press **Enter** or **Tab**.

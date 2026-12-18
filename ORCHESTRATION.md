@@ -13,9 +13,11 @@ for capacity. The scheduler reserves two of eight generation slots for
 interactive work. It checks for automation after three interactive turns.
 Clients can disconnect between any two steps.
 
-Only the model writes assistant messages in personal Spaces. Its first
-response may contain a short opening followed by a tool call. The server
-seals that text before running the tool. A silent call adds no message.
+Only the model writes assistant messages in personal Spaces. The prompt
+asks for one short opening sentence before a turn's first tool call. The
+server seals that text as its own message before running the tool, and the
+final answer follows as a second message. A turn has at most one opening.
+Text before later calls stays private, and a silent call adds no message.
 Intermediate tool results and helper responses stay private. The final
 model answer quotes the original user message, even after task promotion.
 An interrupted provider call needs explicit resumption.

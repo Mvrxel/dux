@@ -3,6 +3,7 @@ mod connection;
 mod details;
 mod icons;
 mod palette;
+mod reply;
 mod spaces;
 mod transcript;
 mod work;
@@ -105,7 +106,7 @@ impl Palette {
                 self.welcome()
             });
         } else {
-            chat = chat.child(self.messages(s, available));
+            chat = chat.child(self.messages(s, available, cx.is_reduced_motion()));
         }
         let mut bottom = col()
             .w_full()

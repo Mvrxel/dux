@@ -166,6 +166,21 @@ impl State {
         matches!(self.reply, Some(Reply::Steer(_)))
     }
 
+    /// The newest chat answer still in progress on this page, and the attempt producing it.
+    /// While an earlier task is in focus, only that task counts: Stop must never reach a
+    /// run the user is not looking at.
+    fn answering(&self) -> Option<(RunId, Uuid)> {
+        use dux_protocol::Status::{Generating, Queued};
+        self.page
+            .entries
+            .iter()
+            .rev()
+            .map(|entry| &entry.run)
+            .filter(|run| matches!(run.status, Generating | Queued))
+            .filter(|run| self.page.focus.is_none_or(|focus| focus == run.id))
+            .find_map(|run| run.chat.as_ref().map(|chat| (run.id, chat.attempt_id)))
+    }
+
     fn begin_draft(&mut self) {
         let text = self.input.text.trim_start();
         let empty = text.is_empty() || picker::is_command(text);
