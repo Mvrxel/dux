@@ -79,7 +79,17 @@ impl Chat {
         } else {
             name.to_string()
         });
-        self.target.visible(state.reply.is_some());
+        self.target
+            .visible(state.reply.is_some() || state.quote.is_some());
+        if let Some(id) = state.quote {
+            let text = page
+                .and_then(|p| p.messages.iter().find(|m| m.message.id == id))
+                .map_or_else(
+                    || "Earlier message".into(),
+                    |m| m.message.text.chars().take(48).collect::<String>(),
+                );
+            self.target.set_text(format!("↳ {text}  ·  Esc to cancel"));
+        }
         if let Some(id) = state.reply {
             self.target
                 .set_text(format!("↳ Steering #{}  ·  Esc to cancel", id));
@@ -175,7 +185,7 @@ impl Chat {
             None => (),
         }
         let answer = run.chat.as_ref().map_or_else(String::new, |chat| {
-            let mut answer = chat.answer().to_owned();
+            let mut answer = state.answer(chat);
             if let Some(reason) = &chat.error {
                 if !answer.is_empty() {
                     answer.push_str("\n\n");

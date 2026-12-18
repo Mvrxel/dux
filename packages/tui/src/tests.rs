@@ -28,6 +28,9 @@ pub(super) fn snapshot(run: Option<Run>) -> Update {
     use dux_protocol::{Entry, Space, SpaceSnapshot};
     Update::Snapshot(
         Arc::new(SpaceSnapshot {
+            sequence: 0,
+            messages: vec![],
+            tasks: vec![],
             space: Space {
                 id: 1,
                 name: "default".into(),
@@ -201,6 +204,8 @@ fn a_message_starts_a_task_and_a_failed_one_is_retried_under_the_same_request() 
         &app,
         Update::Failed {
             retry: Some(super::Retry {
+                attention: None,
+                quote: None,
                 skill: None,
                 space: 1,
                 target: None,
@@ -831,4 +836,62 @@ fn changing_the_theme_keeps_activity_and_the_steering_target_in_the_selected_spa
     assert!(
         matches!(sent.try_recv(), Ok(Command::Steer {space:7,id: RunId(3),input}) if input.text=="Keep Safari")
     );
+}
+
+#[test]
+fn a_new_snapshot_does_not_move_a_draft_and_a_quoted_question_is_an_independent_message() {
+    use dux_protocol::{Chat, ChatPart, Message, Role};
+    let (app, sent) = chat(8);
+    let render = |seq, text: &str| {
+        let message = Message {
+            id: Uuid::new_v4(),
+            run_id: RunId(seq),
+            text: text.into(),
+            role: Role::Assistant,
+            reply_to: None,
+        };
+        let run = Run {
+            id: message.run_id,
+            workflow: "chat".into(),
+            task: "Check login".into(),
+            history: vec![],
+            draft: String::new(),
+            status: Status::Completed,
+            chat: Some(Chat {
+                model: "example".into(),
+                messages: vec![message.clone()],
+                skills: vec![],
+                attempt_id: Uuid::new_v4(),
+                error: None,
+                usage: None,
+            }),
+        };
+        let mut update = snapshot(Some(run));
+        if let Update::Snapshot(page, _) = &mut update {
+            let page = Arc::get_mut(page).expect("one snapshot");
+            page.sequence = seq;
+            page.messages.push(ChatPart {
+                group_id: message.id,
+                message: message.clone(),
+                task_ids: vec![],
+                topic_ids: vec![],
+            });
+        }
+        show(&app, update);
+        message.id
+    };
+    let login = render(1, "Login works.");
+    app.paste("/model example");
+    app.press("enter");
+    app.type_text("Check");
+    let build = render(2, "Build took 10s.");
+    app.type_text(" Safari");
+    app.press("enter");
+    assert!(
+        matches!(sent.try_recv(),Ok(Command::Prompt(_,p)) if p.attention.as_ref().is_some_and(|a|a.message_id==Some(login)&&a.seen_through==1))
+    );
+    app.press("ctrl+r");
+    app.type_text("Which build?");
+    app.press("enter");
+    assert!(matches!(sent.try_recv(),Ok(Command::Prompt(_,p)) if p.reply_to==Some(build)));
 }

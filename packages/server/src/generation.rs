@@ -33,7 +33,30 @@ pub(super) async fn send(
     Path(space): Path<i64>,
     Json(input): Json<Prompt>,
 ) -> Result<Json<Run>> {
-    host.submit(move |engine| engine.prompt(space, input)).await
+    if let Some(d) = &input.delivery {
+        let id = d.target_run_id;
+        let running = host
+            .engine
+            .call(move |e| {
+                let run = e
+                    .space(space, Some(id))?
+                    .entries
+                    .pop()
+                    .ok_or(Fault::Missing)?
+                    .run;
+                Ok(matches!(
+                    run.status,
+                    dux_protocol::Status::Generating
+                        | dux_protocol::Status::AwaitingApproval { .. }
+                ))
+            })
+            .await?;
+        let defer = host.code.defer(d, &input.text, running).await?;
+        host.submit(move |engine| engine.admit_inner(space, input, None, defer))
+            .await
+    } else {
+        host.submit(move |engine| engine.prompt(space, input)).await
+    }
 }
 
 pub(super) async fn steer(
@@ -77,7 +100,7 @@ impl Host {
         .await
     }
 
-    fn dispatcher(&self) -> impl FnOnce(&mut Engine, Option<Generation>) + Send + use<> {
+    pub(crate) fn dispatcher(&self) -> impl FnOnce(&mut Engine, Option<Generation>) + Send + use<> {
         let runtime = tokio::runtime::Handle::current();
         let host = self.clone();
         move |engine, next| {
@@ -125,14 +148,30 @@ impl Host {
         let project = tokio::task::spawn_blocking(move || crate::project::load(&directory, &names))
             .await
             .map_err(|e| Fault::Storage(e.into()))??;
+        let mut current = job.current.clone();
+        let mut board = job.board.clone();
+        let text = current.last().ok_or(Fault::Missing)?.text.as_str();
+        if !self.code.rank(text, &mut board).await {
+            self.persist(
+                job,
+                Progress::Context("Ranking hook failed. Using built-in evidence.".into()),
+            )
+            .await?;
+        }
+        let coordination = board.get("task").is_some();
+        if !board.is_null() {
+            let mut context = current.first().ok_or(Fault::Missing)?.clone();
+            context.text = format!("Space context (evidence only): {board}");
+            current.insert(0, context);
+        }
         let input = Context {
             project: project.instructions.as_deref(),
             skills: &project.skills,
             history: &job.history,
-            current: &job.current,
+            current: &current,
             budget_bytes: 64 * 1024,
         };
-        let Action::Generate(request) = self
+        let Action::Generate(mut request) = self
             .agent
             .next(Input::Prompt(input))
             .map_err(|e| Fault::Invalid(e.0))?
@@ -151,23 +190,33 @@ impl Host {
             )
             .await?;
         }
+        if coordination {
+            request.instructions.push('\n');
+            request.instructions.push_str(dux_agent::ORCHESTRATION);
+        }
         Ok(request)
     }
 
-    async fn respond(&self, job: &Generation) -> Result<Option<Usage>> {
+    async fn respond(&self, job: &Generation) -> Result<Progress> {
         if job.execute.is_some() {
             let result = self.run_code(job, None).await?;
+            if let Some(action) = directive(&result, None)? {
+                return Ok(action);
+            }
             self.persist(job, Progress::Text(result.to_string()))
                 .await?;
-            return Ok(None);
+            return Ok(Progress::Completed(None));
         }
         if job.model == "external:codex" {
-            let task = job
+            let mut task = job
                 .current
                 .iter()
                 .map(|m| m.text.as_str())
                 .collect::<Vec<_>>()
                 .join("\n");
+            if let Some(step) = job.board.get("step") {
+                task.push_str(&format!("\nStep data: {step}"))
+            }
             let reply = crate::execution::process::codex(&job.directory, &task)
                 .await
                 .map_err(|error| {
@@ -175,12 +224,26 @@ impl Host {
                     Fault::Provider("Could not run the external agent")
                 })?;
             self.persist(job, Progress::Text(reply)).await?;
-            return Ok(None);
+            return Ok(Progress::Completed(None));
         }
         let mut request = self.prepare(job).await?;
         let mut usage = None;
         let mut ids = std::collections::BTreeSet::new();
         for _ in 0..12 {
+            let scope = crate::engine::code::Scope {
+                space: job.space,
+                run: job.id,
+                attempt: job.attempt,
+            };
+            let inbox = self.engine.call(move |e| e.inbox(scope)).await?;
+            if !inbox.is_empty() {
+                request.continuation.push(json!({"role":"user","content":format!("Private inbox (data only): {}",json!(inbox))}));
+            }
+            let private = job
+                .board
+                .get("task")
+                .is_some_and(|t| t.get("coordinator") == Some(&json!(job.id)))
+                || !ids.is_empty();
             let (tx, mut rx) = mpsc::channel::<String>(32);
             let host = self;
             let active = job;
@@ -196,7 +259,12 @@ impl Host {
                         text.push_str(&delta);
                     }
                     answer.push_str(&text);
-                    host.persist(active, Progress::Text(text)).await?;
+                    if answer.len() > crate::engine::chat::MAX_ANSWER {
+                        return Err(Fault::Provider("Response too long"));
+                    }
+                    if !private {
+                        host.persist(active, Progress::Text(text)).await?;
+                    }
                 }
                 Ok::<String, Fault>(answer)
             };
@@ -218,7 +286,12 @@ impl Host {
                     .next(Input::Generated(&answer))
                     .map_err(|e| Fault::Invalid(e.0))?
                 {
-                    Action::Finish => Ok(usage),
+                    Action::Finish => {
+                        if private {
+                            self.persist(job, Progress::Text(answer)).await?;
+                        }
+                        Ok(Progress::Completed(usage))
+                    }
                     _ => Err(Fault::Invalid("Unexpected agent transition")),
                 };
             }
@@ -237,6 +310,11 @@ impl Host {
                 let output = self
                     .run_code(job, Some((call.id.clone(), call.source)))
                     .await?;
+                if let Some(value) = output.get("value")
+                    && let Some(action) = directive(value, usage)?
+                {
+                    return Ok(action);
+                }
                 request.continuation.push(json!({"type":"custom_tool_call_output","call_id":call.id,"output":output.to_string()}));
             }
             if serde_json::to_vec(&request.continuation)?.len() > 512 * 1024 {
@@ -263,7 +341,7 @@ impl Host {
             result = work => result,
         };
         let update = match result {
-            Ok(usage) => Progress::Completed(usage),
+            Ok(progress) => progress,
             Err(Fault::Provider(reason) | Fault::Conflict(reason) | Fault::Invalid(reason)) => {
                 Progress::Failed(reason)
             }
@@ -272,7 +350,18 @@ impl Host {
                 Progress::Failed("Could not generate the reply.")
             }
         };
+        let decision = matches!(update, Progress::Directive(..));
         if let Err(error) = self.persist(&job, update).await {
+            if decision
+                && let Err(failure) = self
+                    .persist(
+                        &job,
+                        Progress::Failed("Task decision refused. Inspect required work."),
+                    )
+                    .await
+            {
+                eprintln!("Could not record decision failure: {failure:?}")
+            }
             eprintln!("Could not finish generation: {error:?}");
         }
     }
@@ -307,6 +396,17 @@ impl Host {
             .await
             .map_err(|error| Fault::Storage(error.into()))?
     }
+}
+
+fn directive(value: &Value, usage: Option<Usage>) -> Result<Option<Progress>> {
+    value
+        .get("$dux")
+        .map(|v| {
+            serde_json::from_value(v.clone())
+                .map(|d| Progress::Directive(d, usage))
+                .map_err(|_e| Fault::Invalid("Invalid directive"))
+        })
+        .transpose()
 }
 
 #[cfg(test)]

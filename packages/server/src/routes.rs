@@ -135,7 +135,7 @@ async fn export(State(host): State<Host>, Path(id): Path<RunId>) -> Result<Strin
     Ok(run.draft)
 }
 
-async fn events<T>(
+pub(super) async fn events<T>(
     host: Host,
     read: impl Fn(&mut Engine) -> Result<T> + Copy + Send + 'static,
 ) -> Result<Response>
@@ -177,6 +177,7 @@ where
 pub(crate) fn routes(host: Host, token: Uuid, accounts: Router) -> Router {
     let expected = format!("Bearer {token}");
     Router::new()
+        .nest("/v1/spaces/{space}", crate::orchestration::routes())
         .route("/v1/health", get(|| async { "dux" }))
         .route("/v1/spaces", post(open_space))
         .route("/v1/spaces/{space}", get(space))

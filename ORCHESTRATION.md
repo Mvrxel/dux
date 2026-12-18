@@ -1,0 +1,199 @@
+# Space orchestration
+
+A Space keeps one public conversation for a directory. A Run is one piece of
+execution. Promote a Run to a Task when an objective needs a coordinator,
+multiple workers, or a future result. Topics link decisions to public evidence.
+The server owns every transition and can keep working with all terminals closed.
+
+## Try it locally
+
+The following example needs a Linux Code Mode worker and no model account.
+
+```sh
+dux code 'await tasks.create({goal:"Check login"}); return tasks.complete({summary:"Internal check passed", reply:["Login works again.", "Safari passed too."]})'
+dux tasks
+dux search Safari
+dux capabilities
+```
+
+In the terminal use **Ctrl+T** to inspect goals, worker IDs and private
+summaries. Use **Ctrl+R** in chat to quote the selected message. To address
+a specific part use `dux message "Which browser?" --model MODEL --reply-to UUID`.
+Use `/focus ID` to inspect a worker, then **Ctrl+R** to change its instructions.
+Steering supersedes pending approvals for that attempt. Cancelling a Task
+stops its workers. Cancelling a single worker leaves the Task available for
+recovery.
+
+The server checks each message pointer in the same Space. When composing,
+capture `attention.message_id` and `attention.seen_through` from the last
+rendered Space snapshot. Preserve them across incoming notifications.
+Explicit replies take precedence. Context selection uses local full-text
+search, up to 32 recent public messages within 24 KiB, relevant goals, draft
+focus and unfinished instructions. The ordinary generation handles intent.
+A question can be independent, and an ambiguous correction should prompt
+a clarification. Routing quality depends on the selected model.
+
+## Coordinate through Code Mode
+
+The model still sees one tool, `dux.code`. Its server-supplied operations are
+discoverable with `api()`. See the [declarations](packages/codemode/sdk/code.d.ts).
+Run the following inside a model turn.
+
+```js
+await tasks.create({ goal: "Fix login", notify: "auto" })
+const fix = await agent.spawn({ task: "Fix the cookie path" })
+await agent.spawn({ task: "Check Safari", peers: [fix.id] })
+return tasks.wait()
+```
+
+Approving delegation, a workflow launch or a check watch can authorize up to
+three follow-up turns. A question continuation uses the same budget.
+Waiting releases the JavaScript process. A worker reply settles after its
+descendants finish. The default join waits for all required work. A failure,
+an unanswered request to the owner, or a granted hook can wake the owner
+earlier. Use `tasks.wait({until:"any"})` for the first useful result. A new
+coordinator turn can use `tasks.current()` and `agent.result(id)` for evidence.
+
+```js
+return tasks.complete({
+  summary: "Cookie path verified in Safari",
+  reply: ["Login works again.", "Safari passed too."]
+})
+```
+
+`tasks.block({question})` asks the user for a required decision.
+`tasks.fail({reason,reply})` records a failure. Return a directive from the
+outermost call. Plain chat can return `chat.reply(parts)`. One to three parts
+share a group ID and each has a separate message ID. The optional update
+policy is `auto`, `always`, `on_failure` or `never`. Required decisions and
+approvals remain accessible. Private here means outside the public transcript.
+Authenticated clients can inspect the Task and Activity.
+
+Use `agent.send(id,text)` for a private note delivered at a model boundary.
+A note alone starts no paid work. A worker can address `"parent"` or a linked
+peer. `agent.ask(to,text,{timeoutSeconds:300})` returns a question ID.
+Use `return tasks.wait({question:id})` to suspend and
+`await agent.answer(id,text)` to answer once. Questions expire within an hour.
+A worker can wait for an answer when a continuation is authorized. Direct
+external process workers accept steering through process replacement.
+
+## Reusable workflows
+
+Save a private script with `dux code 'return input.input ?? null'`, then
+`dux calls RUN_ID` and `dux save CALL_UUID echo`. Save this definition as
+`checks.json` in the same Space.
+
+```json
+{
+  "schemaVersion": 1,
+  "name": "checks",
+  "steps": [
+    {"id": "browser", "script": "echo@1"},
+    {"id": "api", "script": "echo@1"},
+    {"id": "join", "needs": ["browser", "api"], "script": "echo@1"}
+  ]
+}
+```
+
+```sh
+dux workflow save checks.json
+dux workflow get checks@1
+dux workflow run checks@1 --input '{"issue":42}'
+dux task 1
+dux task 1 history
+```
+
+Use the returned ID in place of 1. Each version has 1–32 uniquely named
+steps. A step takes a pinned private script or an `agent` object with `task`
+and optional `harness` (`dux` or `codex`). Pass `--model MODEL` for dux agent
+steps. A direct launch authorizes its declared agent work. The server checks
+dependencies and starts independent ready steps within available capacity.
+Script input contains `input.input` and `input.needs` keyed by dependency ID.
+A failed step skips its dependents. Task snapshots include the definition
+reference, step states and run IDs. Script-only launches need no model.
+In a coordinator, `await workflows.run("checks@1", input)` starts one plan
+inside the current Task. Use `return tasks.wait()` to join it.
+
+## Client API
+
+Use the authenticated profile API under `/v1/spaces/{space}`. The Rust
+[client](packages/client/src/tasks.rs) exposes the same transport.
+
+| Request | Result |
+| --- | --- |
+| `POST /messages` | Run admitted with optional `reply_to`, `attention` and plugin `delivery` |
+| `GET /events` | Space snapshots with `sequence`, public `messages`, Tasks and Activity |
+| `GET /search?q=…`, `GET /topics`, `GET /topics/{id}` | Space-local excerpts, briefs and source IDs |
+| `GET /tasks`, `GET /tasks/{id}` | Recent objectives or a specific Task |
+| `GET /tasks/{id}/events` | Live Task snapshots over SSE |
+| `GET /tasks/{id}/history?after=0` | Ordered events, up to 64 per page with `next_after` |
+| `POST /tasks/{id}/steer`, `/cancel`, `/resume` | Send a UUID `request_id`, `expected_revision` and `text` for steer |
+| `GET /workflows`, `GET /workflows/{ref}` | Version references or a definition |
+| `POST /workflows` | Send `request_id` and `definition` to get an immutable reference |
+| `POST /workflows/{ref}/runs` | Send `request_id`, optional `input`, `notify` and `model` to start a Task |
+| `GET /capabilities` | Operations, hook grants and delivery policies |
+
+Repeat a dropped request with the original ID and input. Reusing an ID with
+different input or using a stale revision returns 409. Refresh before deciding
+what to do next. Space sequences and per-Task event sequences are independent.
+A slow subscriber can reconnect to a current snapshot and replay Task history.
+A restart recovers pending deliveries and unstarted steps. Interrupted model
+requests and scripts require explicit intervention. Inspect uncertain effects
+before resuming or starting a replacement workflow.
+
+## Event subscriptions
+
+For profile-installed extensions see the [plugin guide](packages/codemode/sdk/README.md).
+For a saved decision script, register a pinned version with approval.
+
+```js
+const id = await hooks.on({ event: "check.finished", script: "route@1", scope: "task" })
+return id
+```
+
+Task subscriptions expire at termination. Use `scope: "space"` to persist
+across Tasks or `hooks.off(id)` to remove one. A decision script runs in
+isolation with `input.event`. It can return `{action:"record"}`,
+`{action:"ignore"}`, `{action:"send",target:"owner",text:"…"}` or
+`{action:"wake",target:"owner"}`. A `run` proposal must name the exact
+`script` pinned by `allowScript` at registration. That script runs separately
+with the ordinary effect approvals. The server commits each delivery decision
+before dispatch and retains the original event if a hook fails.
+
+## Local webhook connector
+
+The connector is off by default. To enable it, place a private
+`connectors.json` in the server profile, replace the example secret with
+a unique random secret of at least 32 bytes and restart dux.
+
+```json
+{
+  "port": 9751,
+  "connectors": {
+    "ci": {"space": 1, "secret": "REPLACE_WITH_RANDOM_SECRET"}
+  }
+}
+```
+
+Register a required check in Code Mode before delivery.
+
+```js
+await checks.watch({connector:"ci", repository:"app", revision:"abc123", build:"42"})
+return tasks.wait()
+```
+
+Send a POST to `http://127.0.0.1:9751/webhooks/ci` with a JSON body containing
+exactly `repository`, `revision`, `build` and `status` (`passed` or `failed`).
+Use headers `webhook-id`, `webhook-timestamp` (Unix seconds) and
+`webhook-signature` (`v1,` followed by standard Base64 of the HMAC-SHA256 of
+`id.timestamp.rawBody` using the UTF-8 secret). The separate loopback listener
+accepts up to 8 KiB and a five-minute timestamp window. It deduplicates IDs
+durably and acknowledges after commit. Only matching registrations are affected.
+Expose only this connector through a trusted relay if needed. Keep the control
+server private.
+
+An optional `destination` on a connector enables signed status notifications.
+Use an administrator-controlled HTTPS URL or an HTTP fixture at 127.0.0.1.
+Redirects are disabled. The body contains event ID, event type, Space ID and
+Task ID. The receiver should deduplicate by event ID. The server makes up to
+five delivery attempts with exponential backoff and records the outcome.

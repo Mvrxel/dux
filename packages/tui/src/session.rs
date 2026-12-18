@@ -104,6 +104,8 @@ fn deliver(
                 .map(|_| ()),
             Command::Prompt(space, prompt) => {
                 retry = Some(Retry {
+                    attention: prompt.attention.clone(),
+                    quote: prompt.reply_to,
                     skill: prompt.skills.first().cloned(),
                     space,
                     target: None,
@@ -116,6 +118,8 @@ fn deliver(
             }
             Command::Start(space, start) => {
                 retry = Some(Retry {
+                    attention: None,
+                    quote: None,
                     skill: None,
                     space,
                     target: None,
@@ -128,6 +132,8 @@ fn deliver(
             }
             Command::Steer { space, id, input } => {
                 retry = Some(Retry {
+                    attention: None,
+                    quote: None,
                     skill: None,
                     space,
                     target: Some(id),

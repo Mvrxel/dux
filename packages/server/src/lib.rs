@@ -1,7 +1,9 @@
 mod chatgpt;
+mod connectors;
 mod engine;
 mod execution;
 mod generation;
+mod orchestration;
 mod project;
 mod routes;
 
@@ -104,6 +106,7 @@ async fn run_server(
         .map_err(|error| format!("Cannot claim server lock: {error}"))?;
     let engine = Engine::open(Connection::open(home.join("dux.db"))?)
         .map_err(|e| format!("Cannot open the local database: {e:?}"))?;
+    let connectors = connectors::Settings::load(home, &engine)?;
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let endpoint = Endpoint {
         port: listener.local_addr()?.port(),
@@ -124,6 +127,13 @@ async fn run_server(
         changed,
         shutdown,
     };
+    let webhook = if let Some(settings) = connectors {
+        Some(settings.serve(host.clone()).await?)
+    } else {
+        None
+    };
+    let deliveries = tokio::spawn(host.clone().deliver());
+    let coordinator = tokio::spawn(host.clone().coordinate());
     let scheduler = tokio::spawn(host.clone().schedule_loop());
     let router = routes::routes(host, endpoint.token, accounts);
     endpoint.publish(home)?;
@@ -134,6 +144,11 @@ async fn run_server(
             }
         })
         .await?;
+    if let Some(webhook) = webhook {
+        webhook.await??;
+    }
+    deliveries.await?;
+    coordinator.await?;
     scheduler.await?;
     account_worker.await?;
     thread

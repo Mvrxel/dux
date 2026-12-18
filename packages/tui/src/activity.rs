@@ -131,6 +131,33 @@ impl Activity {
         if entry.activity.is_empty() {
             lines.push(run.history.join("\n").into());
         }
+        if let Some(page) = &state.snapshot {
+            for task in page
+                .tasks
+                .iter()
+                .filter(|t| {
+                    !t.state.terminal()
+                        || run
+                            .chat
+                            .as_ref()
+                            .is_some_and(|c| c.messages.iter().any(|m| m.id == t.origin))
+                })
+                .take(8)
+            {
+                lines.push(
+                    format!("\n\nTask #{} · {:?}\n", task.id, task.state)
+                        .fg(theme.accent)
+                        .bold(),
+                );
+                lines.push(task.goal.clone().into());
+                if let Some(text) = &task.summary {
+                    lines.push(format!("\n{text}").fg(theme.muted));
+                }
+                for worker in &task.workers {
+                    lines.push(format!("\n  /focus {worker}").fg(theme.muted));
+                }
+            }
+        }
         self.events.set_text(lines);
     }
 }
@@ -205,7 +232,7 @@ impl Transcript {
                 format!("    ↳ {} · {}", run.workflow, run.status.label()).fg(theme.muted),
             ];
             if let Some(chat) = &run.chat {
-                parts.push(format!("\n{}", chat.answer()).fg(theme.foreground));
+                parts.push(format!("\n{}", state.answer(chat)).fg(theme.foreground));
                 if let Some(error) = &chat.error {
                     parts.push(format!("\n{error}").fg(theme.error));
                 }

@@ -5,6 +5,9 @@ use uuid::Uuid;
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Prompt {
+    pub reply_to: Option<Uuid>,
+    pub attention: Option<crate::Attention>,
+    pub delivery: Option<crate::Delivery>,
     #[serde(default)]
     pub skills: Vec<String>,
     pub request_id: Uuid,
@@ -15,6 +18,9 @@ pub struct Prompt {
 impl Prompt {
     pub fn new(model: impl Into<String>, text: impl Into<String>) -> Self {
         Self {
+            reply_to: None,
+            attention: None,
+            delivery: None,
             request_id: Uuid::new_v4(),
             model: model.into(),
             skills: Vec::new(),

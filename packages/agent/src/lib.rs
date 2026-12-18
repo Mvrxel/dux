@@ -1,4 +1,5 @@
 mod context;
+pub mod routing;
 
 pub use context::{Context, ModelRequest, Skill};
 use std::fmt;
@@ -53,3 +54,4 @@ impl Agent for Dux {
         }
     }
 }
+pub const ORCHESTRATION: &str = include_str!("prompt/orchestration.md");

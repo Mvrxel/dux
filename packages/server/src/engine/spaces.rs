@@ -193,6 +193,9 @@ impl Engine {
             params![id,end], |row| Ok(RunId(row.get(0)?))
         ).optional()?;
         Ok(SpaceSnapshot {
+            sequence: super::topics::sequence(db, id)?,
+            messages: super::topics::recent(db, id)?,
+            tasks: self.tasks(id)?,
             space,
             names,
             entries,
