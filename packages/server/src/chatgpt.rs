@@ -16,6 +16,7 @@ use std::{
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
+pub(crate) const GPT_6_3_ASTRA: &str = "gpt-6.3-astra";
 const LIFETIME: Duration = Duration::from_secs(300);
 const EXPIRED: &str = "Sign-in expired or cancelled. Start again.";
 const NOT_CONNECTED: &str = "Sign in with ChatGPT first.";

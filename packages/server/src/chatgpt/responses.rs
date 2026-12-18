@@ -71,6 +71,44 @@ impl Responses {
     }
 }
 
+fn request_body(model: &str, request: &dux_agent::ModelRequest) -> Value {
+    let mut input: Vec<_> = request
+        .messages
+        .iter()
+        .map(|message| {
+            json!({
+                "role": message.role, "content": message.text
+            })
+        })
+        .collect();
+    input.extend_from_slice(&request.continuation);
+    let tools = if cfg!(target_os = "linux")
+        && let Some((description, code)) = request.tools.code()
+    {
+        vec![
+            json!({"type":"namespace","name":"dux","description":description,
+            "tools":[{"type":"custom","name":"code","description":code}]}),
+        ]
+    } else {
+        Vec::new()
+    };
+    let mut body = json!({
+        "model": model,
+        "instructions": request.instructions,
+        "input": input,
+        "tools": tools,
+        "include":["reasoning.encrypted_content"],
+        "stream": true,
+        "store": false
+    });
+    if model == super::GPT_6_3_ASTRA
+        && let Some(fields) = body.as_object_mut()
+    {
+        fields.insert("reasoning".into(), json!({"effort": "medium"}));
+    }
+    body
+}
+
 impl ModelProvider for Responses {
     fn account(&self) -> BoxFuture<'_, Result<dux_protocol::AccountState>> {
         let limited =
@@ -96,39 +134,11 @@ impl ModelProvider for Responses {
         output: mpsc::Sender<String>,
     ) -> BoxFuture<'a, Result<Completion>> {
         Box::pin(async move {
-            let mut input: Vec<_> = request
-                .messages
-                .iter()
-                .map(|message| {
-                    json!({
-                        "role": message.role, "content": message.text
-                    })
-                })
-                .collect();
-            input.extend_from_slice(&request.continuation);
-            let tools = if cfg!(target_os = "linux")
-                && let Some((description, code)) = request.tools.code()
-            {
-                vec![
-                    json!({"type":"namespace","name":"dux","description":description,
-                    "tools":[{"type":"custom","name":"code","description":code}]}),
-                ]
-            } else {
-                Vec::new()
-            };
             let response = self
                 .client
                 .post(&self.url)
                 .bearer_auth(self.access().await?)
-                .json(&json!({
-                    "model": model,
-                    "instructions": request.instructions,
-                    "input": input,
-                    "tools": tools,
-                    "include":["reasoning.encrypted_content"],
-                    "stream": true,
-                    "store": false
-                }))
+                .json(&request_body(model, request))
                 .send()
                 .await
                 .map_err(network)?;

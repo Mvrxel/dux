@@ -1,6 +1,29 @@
 use super::*;
 
 #[test]
+fn new_profiles_use_astra_unless_overridden() {
+    for (model, expected) in [(None, "gpt-6.3-astra"), (Some("custom"), "custom")] {
+        let root = tempfile::tempdir().expect("private temporary root");
+        let home = root.path().join("profile");
+        let mut command = dux(&home);
+        command.env_remove("DUX_MODEL");
+        if let Some(model) = model {
+            command.env("DUX_MODEL", model);
+        }
+        let (_server, _) = common::server::launch(
+            &home,
+            command,
+            Duration::from_secs(5),
+            Duration::from_millis(20),
+        );
+        assert_eq!(
+            client(&home).profile().expect("new profile").model,
+            expected
+        );
+    }
+}
+
+#[test]
 fn personal_commands_share_the_profile_and_keep_projects_explicit() {
     let root = tempfile::tempdir().expect("private temporary root");
     let home = root.path().join("profile");

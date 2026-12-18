@@ -50,10 +50,11 @@ window. `ask` returns a receipt as soon as the server saves your message.
 `inbox` prints the recent public view. Use `--follow` for live changes.
 Pass `--request-id UUID` to reuse an identity when retrying from a script.
 
-Choose the profile model in **Details** or with `/model NAME`. A new
-profile uses `DUX_MODEL` if set, otherwise `gpt-5.4`. Choose a model
-available to your account. Reported token counts include helper calls
-when the provider supplies usage.
+New profiles default to `gpt-6.3-astra` with `medium` reasoning effort.
+Set `DUX_MODEL` before creating a profile to start with a different model.
+To change the saved model, choose one available to your account in
+**Details** or use `/model NAME`. Reported token counts include helper
+calls when the provider supplies usage.
 
 ### Permissions in Main
 
