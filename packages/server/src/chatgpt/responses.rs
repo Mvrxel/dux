@@ -8,13 +8,17 @@ use dux_protocol::Usage;
 use futures_util::future::BoxFuture;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{
+    sync::atomic::{AtomicI64, Ordering},
+    time::Duration,
+};
 use tokio::sync::mpsc;
 
 pub(crate) struct Responses {
     accounts: Service,
     client: reqwest::Client,
     url: String,
+    limited_until: AtomicI64,
 }
 
 const INVALID: Fault = Fault::Provider("Unexpected response from the model.");
@@ -43,6 +47,7 @@ impl Responses {
         Ok(Self {
             accounts,
             client,
+            limited_until: AtomicI64::new(0),
             url,
         })
     }
@@ -67,6 +72,23 @@ impl Responses {
 }
 
 impl ModelProvider for Responses {
+    fn account(&self) -> BoxFuture<'_, Result<dux_protocol::AccountState>> {
+        let limited =
+            self.limited_until.load(Ordering::Relaxed) > jiff::Timestamp::now().as_second();
+        Box::pin(self.accounts.call(move |accounts| {
+            Ok(
+                if accounts.read()?.session().is_some_and(|s| s.plan_enabled) {
+                    if limited {
+                        dux_protocol::AccountState::LimitReached
+                    } else {
+                        dux_protocol::AccountState::Ready
+                    }
+                } else {
+                    dux_protocol::AccountState::SetupRequired
+                },
+            )
+        }))
+    }
     fn stream<'a>(
         &'a self,
         model: &'a str,
@@ -84,10 +106,12 @@ impl ModelProvider for Responses {
                 })
                 .collect();
             input.extend_from_slice(&request.continuation);
-            let tools = if cfg!(target_os = "linux") {
+            let tools = if cfg!(target_os = "linux")
+                && let Some((description, code)) = request.tools.code()
+            {
                 vec![
-                    json!({"type":"namespace","name":"dux","description":"Run code in the project.",
-                    "tools":[{"type":"custom","name":"code","description":dux_agent::CODE}]}),
+                    json!({"type":"namespace","name":"dux","description":description,
+                    "tools":[{"type":"custom","name":"code","description":code}]}),
                 ]
             } else {
                 Vec::new()
@@ -112,7 +136,20 @@ impl ModelProvider for Responses {
                 return Err(Fault::Provider(match response.status().as_u16() {
                     401 => "ChatGPT rejected the session. Sign in again.",
                     403 => "ChatGPT access is restricted for this account.",
-                    429 => "ChatGPT limit reached. Check https://chatgpt.com/settings/usage",
+                    429 => {
+                        let delay = response
+                            .headers()
+                            .get(reqwest::header::RETRY_AFTER)
+                            .and_then(|v| v.to_str().ok())
+                            .and_then(|v| v.parse::<i64>().ok())
+                            .unwrap_or(30)
+                            .clamp(1, 3600);
+                        self.limited_until.store(
+                            jiff::Timestamp::now().as_second() + delay,
+                            Ordering::Relaxed,
+                        );
+                        "ChatGPT limit reached. Check https://chatgpt.com/settings/usage"
+                    }
                     500..=599 => "The model is temporarily unavailable.",
                     _ => "Request rejected. Check your model with /models.",
                 }));
@@ -127,6 +164,9 @@ struct Event {
     #[serde(rename = "type")]
     kind: String,
     delta: Option<String>,
+    item: Option<Value>,
+    item_id: Option<String>,
+    output_index: Option<usize>,
     response: Option<Summary>,
 }
 
@@ -142,6 +182,7 @@ async fn consume(
     mut response: reqwest::Response,
     output: mpsc::Sender<String>,
 ) -> Result<Completion> {
+    let mut items = std::collections::BTreeMap::new();
     let mut line = Vec::new();
     let mut size = 0usize;
     while let Some(chunk) = response.chunk().await.map_err(network)? {
@@ -159,7 +200,31 @@ async fn consume(
                     INVALID
                 })?;
                 match event.kind.as_str() {
+                    "response.output_item.added" => {
+                        let item = event.item.ok_or(INVALID)?;
+                        let index = event.output_index.ok_or(INVALID)?;
+                        let id = item.get("id").and_then(Value::as_str).ok_or(INVALID)?;
+                        let public = item.get("type").is_some_and(|v| v == "message")
+                            && item.get("role").is_some_and(|v| v == "assistant");
+                        if items.len() >= 128
+                            || id.len() > 256
+                            || items.insert(index, (id.to_owned(), public)).is_some()
+                        {
+                            return Err(INVALID);
+                        }
+                    }
                     "response.output_text.delta" | "response.refusal.delta" => {
+                        if !items.is_empty()
+                            || event.item_id.is_some()
+                            || event.output_index.is_some()
+                        {
+                            let (id, public) = items
+                                .get(&event.output_index.ok_or(INVALID)?)
+                                .ok_or(INVALID)?;
+                            if !public || event.item_id.as_ref() != Some(id) {
+                                return Err(INVALID);
+                            }
+                        }
                         let mut text = event.delta.ok_or(INVALID)?;
                         text.retain(|c| !c.is_control() || matches!(c, '\n' | '\t'));
                         size = size.saturating_add(text.len());
@@ -197,7 +262,13 @@ fn complete(summary: Option<Summary>, size: usize) -> Result<Completion> {
     let mut calls = Vec::new();
     for item in &summary.output {
         match item.get("type").and_then(Value::as_str) {
-            Some("message" | "reasoning") => continue,
+            Some("reasoning") => continue,
+            Some("message")
+                if item.get("role").is_some_and(|v| v == "assistant")
+                    && item.get("status").is_none_or(|v| v == "completed") =>
+            {
+                continue;
+            }
             Some("custom_tool_call")
                 if item.get("name").and_then(Value::as_str) == Some("code")
                     && item.get("namespace").is_none_or(|v| v == "dux")

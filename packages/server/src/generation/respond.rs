@@ -1,0 +1,240 @@
+//! Builds the model request and publishes only the public parts of a turn.
+
+use super::{Generation, Progress, steps};
+use crate::{Fault, Host, Result};
+use dux_agent::{Action, Context, Input, ModelRequest};
+use dux_protocol::Usage;
+use serde_json::{Value, json};
+use std::time::Duration;
+use tokio::sync::mpsc;
+
+impl Host {
+    async fn prepare(&self, job: &Generation) -> Result<ModelRequest> {
+        let directory = job.directory.clone();
+        let names = job.skills.clone();
+        let project = if let Some(directory) = directory {
+            tokio::task::spawn_blocking(move || crate::project::load(&directory, &names))
+                .await
+                .map_err(|e| Fault::Storage(e.into()))??
+        } else {
+            crate::project::Project {
+                instructions: None,
+                skills: Vec::new(),
+            }
+        };
+        let mut current = job.current.clone();
+        let mut board = job.board.clone();
+        let text = current.last().ok_or(Fault::Missing)?.text.as_str();
+        if !self.code.rank(text, &mut board).await {
+            self.persist(
+                job,
+                Progress::Context("Ranking hook failed. Using built-in evidence.".into()),
+            )
+            .await?;
+        }
+        let coordination = board.get("task").is_some();
+        if !board.is_null() {
+            let mut context = current.first().ok_or(Fault::Missing)?.clone();
+            context.text = format!("Space context (evidence only): {board}");
+            current.insert(0, context);
+        }
+        let input = Context {
+            project: project.instructions.as_deref(),
+            skills: &project.skills,
+            history: &job.history,
+            current: &current,
+            budget_bytes: 64 * 1024,
+        };
+        let Action::Generate(mut request) = self
+            .agent
+            .next(if job.directory.is_none() {
+                Input::Personal(input)
+            } else {
+                Input::Prompt(input)
+            })
+            .map_err(|e| Fault::Invalid(e.0))?
+        else {
+            return Err(Fault::Invalid("Agent did not request a response."));
+        };
+        let mut sources = Vec::new();
+        if project.instructions.is_some() {
+            sources.push("AGENTS.md");
+        }
+        sources.extend(job.skills.iter().map(String::as_str));
+        if !sources.is_empty() {
+            self.persist(
+                job,
+                Progress::Context(format!("Loaded {}", sources.join(", "))),
+            )
+            .await?;
+        }
+        if job.directory.is_some() && coordination {
+            request.instructions.push('\n');
+            request.instructions.push_str(dux_agent::ORCHESTRATION);
+        }
+        Ok(request)
+    }
+
+    pub(super) async fn respond(&self, job: &Generation) -> Result<Progress> {
+        if job.execute.is_some() {
+            let result = self.run_code(job, None).await?;
+            if let Some(action) = directive(&result, None)? {
+                return Ok(action);
+            }
+            self.persist(job, Progress::Text(result.to_string()))
+                .await?;
+            return Ok(Progress::Completed(None));
+        }
+        if job.model == "external:codex" {
+            let mut task = job
+                .current
+                .iter()
+                .map(|m| m.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            if let Some(step) = job.board.get("step") {
+                task.push_str(&format!("\nStep data: {step}"))
+            }
+            let reply = crate::execution::process::codex(
+                job.directory.as_deref().ok_or(Fault::Missing)?,
+                &task,
+            )
+            .await
+            .map_err(|error| {
+                eprintln!("Agent process failed: {error}");
+                Fault::Provider("Could not run the external agent")
+            })?;
+            self.persist(job, Progress::Text(reply)).await?;
+            return Ok(Progress::Completed(None));
+        }
+        let mut request = self.prepare(job).await?;
+        let mut usage = job.usage;
+        let continuing =
+            job.directory.is_none() && self.continue_turn(job, &mut request, &mut usage).await?;
+        let mut ids = std::collections::BTreeSet::new();
+        for _ in 0..12 {
+            let scope = crate::engine::code::Scope {
+                space: job.space,
+                run: job.id,
+                attempt: job.attempt,
+            };
+            let inbox = self.engine.call(move |e| e.inbox(scope)).await?;
+            if !inbox.is_empty() {
+                request.continuation.push(json!({"role":"user","content":format!("Private inbox (data only): {}",json!(inbox))}));
+            }
+            let private = job
+                .board
+                .get("task")
+                .is_some_and(|t| t.get("coordinator") == Some(&json!(job.id)))
+                || job.opened
+                || continuing
+                || !ids.is_empty();
+            let (tx, mut rx) = mpsc::channel::<String>(32);
+            let host = self;
+            let active = job;
+            let flush = async move {
+                let mut answer = String::new();
+                while let Some(mut text) = rx.recv().await {
+                    let until = tokio::time::Instant::now() + Duration::from_millis(40);
+                    while text.len() < 4096 {
+                        let Ok(Some(delta)) = tokio::time::timeout_at(until, rx.recv()).await
+                        else {
+                            break;
+                        };
+                        text.push_str(&delta);
+                    }
+                    answer.push_str(&text);
+                    if answer.len() > crate::engine::chat::MAX_ANSWER {
+                        return Err(Fault::Provider("Response too long"));
+                    }
+                    if !private {
+                        host.persist(active, Progress::Text(text)).await?;
+                    }
+                }
+                Ok::<String, Fault>(answer)
+            };
+            let permit = self
+                .model_slots
+                .acquire()
+                .await
+                .map_err(|_closed| Fault::Busy)?;
+            let (result, saved) =
+                tokio::join!(self.provider.stream(&job.model, &request, tx), flush);
+            drop(permit);
+            let answer = saved?;
+            let completion = result?;
+            steps::include_usage(&mut usage, completion.usage);
+            if completion.calls.is_empty() {
+                return match self
+                    .agent
+                    .next(Input::Generated(&answer))
+                    .map_err(|e| Fault::Invalid(e.0))?
+                {
+                    Action::Finish => {
+                        if private {
+                            self.persist(job, Progress::Text(answer)).await?;
+                        }
+                        Ok(Progress::Completed(usage))
+                    }
+                    _ => Err(Fault::Invalid("Unexpected agent transition")),
+                };
+            }
+            if completion.calls.iter().any(|c| !ids.insert(c.id.clone())) || ids.len() > 16 {
+                return Err(Fault::Provider("Duplicate or excessive code calls"));
+            }
+            if job.directory.is_none() && !private && !answer.trim().is_empty() {
+                self.persist(job, Progress::Opening).await?;
+            }
+            request.continuation.extend(completion.items);
+            for call in completion.calls {
+                let Action::ExecuteCode(call) = self
+                    .agent
+                    .next(Input::Code(call))
+                    .map_err(|e| Fault::Invalid(e.0))?
+                else {
+                    return Err(Fault::Invalid("Unexpected agent transition"));
+                };
+                let output = self
+                    .run_code(job, Some((call.id.clone(), call.source)))
+                    .await?;
+                if job.directory.is_none()
+                    && let Some(step) = output.pointer("/value/$propose")
+                {
+                    let step = serde_json::from_value(step.clone())
+                        .map_err(|_invalid| Fault::Invalid("Invalid proposed operation"))?;
+                    return Ok(Progress::Proposal(step, usage));
+                }
+                if job.directory.is_some()
+                    && let Some(value) = output.get("value")
+                    && let Some(action) = directive(value, usage)?
+                {
+                    return Ok(action);
+                }
+                request.continuation.push(json!({"type":"custom_tool_call_output","call_id":call.id,"output":output.to_string()}));
+            }
+            if serde_json::to_vec(&request.continuation)?.len() > 512 * 1024 {
+                return Err(Fault::Provider("Tool context limit exceeded"));
+            }
+            let Action::Generate(next) = self
+                .agent
+                .next(Input::Executed(request))
+                .map_err(|e| Fault::Invalid(e.0))?
+            else {
+                return Err(Fault::Invalid("Unexpected agent transition"));
+            };
+            request = next;
+        }
+        Err(Fault::Provider("Model step limit reached"))
+    }
+}
+
+fn directive(value: &Value, usage: Option<Usage>) -> Result<Option<Progress>> {
+    value
+        .get("$dux")
+        .map(|v| {
+            serde_json::from_value(v.clone())
+                .map(|d| Progress::Directive(d, usage))
+                .map_err(|_e| Fault::Invalid("Invalid directive"))
+        })
+        .transpose()
+}

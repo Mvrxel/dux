@@ -2,6 +2,7 @@ mod code;
 mod daemon;
 mod desktop;
 mod login;
+mod personal;
 
 use clap::{ArgAction, Command, arg, value_parser};
 use std::{env, path::PathBuf, process::ExitCode};
@@ -31,15 +32,20 @@ fn run() -> Result<()> {
     }
     let args = desktop::options(Command::new("dux"))
         .version(env!("CARGO_PKG_VERSION"))
-        .about("Open the dux desktop in a directory.")
+        .about("Open Main, or choose a project directory.")
         .arg(
-            arg!([directory] "Defaults to the current directory")
+            arg!([directory] "Open a project here instead of Main")
                 .value_parser(value_parser!(PathBuf)),
         )
         .arg(arg!(--space <NAME> "Open or create a named space in this directory"))
+        .arg(
+            arg!(--personal <NAME> "Open or create a personal space")
+                .conflicts_with_all(["directory", "space"]),
+        )
         .args_conflicts_with_subcommands(true)
         .disable_help_subcommand(true)
         .subcommands(code::commands())
+        .subcommands(personal::commands())
         .subcommand(
             Command::new("login")
                 .visible_alias("connect")
@@ -68,21 +74,32 @@ fn run() -> Result<()> {
     }
     let client = daemon::connect(&home)?;
     match args.subcommand() {
+        Some((name @ ("ask" | "inbox" | "approvals" | "decision" | "projects"), options)) => {
+            personal::run(&client, name, options)?
+        }
         Some(("login", options)) => login::run(&client, options.get_flag("no-browser"))?,
         Some(("status", _)) => println!("{}", client.account()?),
         Some(("models", _)) => println!("{}", dux_client::chatgpt::model_list(&client.models()?)),
         Some(("logout", _)) => println!("{}", client.logout()?),
         Some((name, options)) => code::run(&client, name, options)?,
         None => {
-            let directory = env::current_dir()?;
-            let name = args
-                .get_one::<String>("space")
-                .map_or("default", String::as_str);
+            let project = args.contains_id("directory") || args.contains_id("space");
+            let name = if project {
+                args.get_one::<String>("space")
+                    .map_or("default", String::as_str)
+            } else {
+                args.get_one::<String>("personal")
+                    .map_or("Main", String::as_str)
+            };
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             if !args.get_flag("tui") {
-                return desktop::launch(&args, name);
+                return desktop::launch(&args, name, project);
             }
-            let space = client.open_space(&directory, name)?;
+            let directory = project.then(env::current_dir).transpose()?;
+            let space = match &directory {
+                Some(path) => client.open_space(path, name)?,
+                None => client.personal_space(name)?,
+            };
             dux_tui::watch(client, home, directory, space.id, WORKFLOW.into())?;
         }
     }

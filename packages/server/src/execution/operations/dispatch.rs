@@ -156,7 +156,7 @@ impl Runner<'_> {
     }
 
     async fn workspace_operation(&self, op: WorkspaceOp, args: &[Value]) -> Output {
-        let workspace = self.workspace.clone();
+        let workspace = self.workspace.clone().ok_or("No project selected")?;
         let first = || argument::<String>(args, 0);
         match op {
             WorkspaceOp::FsRead => {

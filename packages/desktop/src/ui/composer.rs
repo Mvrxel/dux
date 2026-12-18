@@ -12,7 +12,7 @@ impl Palette {
             "Write a reply"
         } else if s.page.focus.is_some() {
             "Viewing earlier tasks"
-        } else if s.model.is_some() {
+        } else if s.model.is_some() && !s.personal {
             model_hint = format!("Message {}", s.model_label());
             &model_hint
         } else {
@@ -189,8 +189,10 @@ impl Palette {
             .focus_return("model")
             .focus_group()
             .max_h((height - 210.0).clamp(120.0, 344.0))
-            .scroll(ScrollSpec::default())
-            .child(self.model_item("local", "Local", None, current));
+            .scroll(ScrollSpec::default());
+        if !s.personal {
+            list = list.child(self.model_item("local", "Local", None, current));
+        }
         let hint = match &s.catalog {
             Catalog::Ready(items) if !items.is_empty() => {
                 for model in items {

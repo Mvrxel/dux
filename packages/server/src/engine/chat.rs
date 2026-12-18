@@ -4,6 +4,7 @@ mod admission;
 mod control;
 mod history;
 mod progress;
+mod turns;
 
 use super::tasks;
 use dux_protocol::{Control, Message, RunId, Steer, Usage};
@@ -49,7 +50,9 @@ pub(crate) struct Generation {
     pub id: RunId,
     pub attempt: Uuid,
     pub model: String,
-    pub directory: std::path::PathBuf,
+    pub usage: Option<Usage>,
+    pub opened: bool,
+    pub directory: Option<std::path::PathBuf>,
     pub skills: Vec<String>,
     pub history: Vec<Vec<Message>>,
     pub current: Vec<Message>,
@@ -58,6 +61,8 @@ pub(crate) struct Generation {
 pub(crate) enum Progress {
     Context(String),
     Text(String),
+    Opening,
+    Proposal(dux_protocol::approval::StepRequest, Option<Usage>),
     Completed(Option<Usage>),
     Directive(tasks::Directive, Option<Usage>),
     Failed(&'static str),

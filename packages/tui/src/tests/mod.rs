@@ -19,7 +19,7 @@ fn mount(
     workflow: String,
     space: i64,
 ) -> mpsc::Receiver<crate::commands::Command> {
-    mount_with_profile(app, commands, workflow, space, Profile::default())
+    mount_with_profile(app, commands, workflow, space, Profile::default(), None)
 }
 
 fn chat(queue: usize) -> (TestApp, mpsc::Receiver<Command>) {

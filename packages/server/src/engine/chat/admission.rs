@@ -50,13 +50,16 @@ impl Engine {
             return Ok((run, None));
         }
         if self.db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM chat_commands WHERE request_id=?1)",
+            "SELECT EXISTS(SELECT 1 FROM chat_commands WHERE request_id=?1 UNION ALL SELECT 1 FROM receipts WHERE id=?1)",
             [&key],
             |r| r.get::<_, bool>(0),
         )? {
             return Err(Fault::Conflict("Request ID already used for a command"));
         }
-        if self.at_capacity() {
+        let background = origin
+            .as_ref()
+            .is_some_and(|o| o.schedule.is_some() || o.parent.is_some() || o.link.is_some());
+        if self.at_capacity() || (background && self.automation_full()?) {
             return Err(Fault::Busy);
         }
         let workflow = if script.is_some() {
@@ -92,7 +95,9 @@ impl Engine {
         let tx = self.db.transaction()?;
         run.status = Status::Generating;
         save(&tx, &run)?;
-        if let Some(task) = tasks::membership(&tx, id)? {
+        if let Some(task) = tasks::membership(&tx, id)?
+            && spaces::project(&tx, space)?.is_some()
+        {
             let chat = run.chat.as_mut().ok_or(Fault::Missing)?;
             let previous = chat.attempt_id;
             chat.attempt_id = Uuid::new_v4();
@@ -227,7 +232,7 @@ fn deferral(db: &Connection, space: i64, input: &Prompt, defer: bool) -> Result<
     Ok(deferred)
 }
 
-fn new_run(id: RunId, input: Prompt, workflow: &str, queued: bool) -> Run {
+pub(super) fn new_run(id: RunId, input: Prompt, workflow: &str, queued: bool) -> Run {
     let scripted = workflow == dux_protocol::workflow::SCRIPT;
     let user = Message {
         id: Uuid::new_v4(),
@@ -273,7 +278,7 @@ fn new_run(id: RunId, input: Prompt, workflow: &str, queued: bool) -> Run {
 }
 
 /// Stores a new run and links it to its origin: a task or script, or the space timeline.
-fn insert(
+pub(super) fn insert(
     db: &Connection,
     space: i64,
     run: &Run,
@@ -305,7 +310,7 @@ fn insert(
         .and_then(|c| c.messages.first())
         .ok_or(Fault::Missing)?;
     topics::part(db, space, first, first.id)?;
-    if deferred.is_none() {
+    if run.status == Status::Generating {
         live::start(db, space, run)?;
     }
     Ok(())

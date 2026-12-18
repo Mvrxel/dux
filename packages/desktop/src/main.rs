@@ -27,6 +27,12 @@ enum Reply {
 }
 
 struct State {
+    personal: bool,
+    setup_required: bool,
+    spaces_open: bool,
+    project_path: TextEdit,
+    space_filter: TextEdit,
+    drafts: std::collections::BTreeMap<i64, TextEdit>,
     page: SpaceSnapshot,
     scheme: ColorScheme,
     theme_error: Option<String>,
@@ -57,6 +63,12 @@ impl State {
     fn new(home: PathBuf, page: SpaceSnapshot) -> Self {
         Self {
             home,
+            personal: false,
+            setup_required: false,
+            spaces_open: false,
+            project_path: TextEdit::default(),
+            space_filter: TextEdit::default(),
+            drafts: Default::default(),
             scheme: ColorScheme::System,
             theme_error: None,
             show_activity: false,
@@ -85,7 +97,12 @@ impl State {
 
     fn setup(&mut self, wake: Waker) {
         if let Some(stream) = self.stream.take() {
-            self.session = Some(Session::start(self.home.clone(), stream, wake));
+            self.session = Some(Session::start(
+                self.home.clone(),
+                stream,
+                wake,
+                self.personal,
+            ));
         }
     }
 
@@ -126,7 +143,7 @@ impl State {
         if let Some(query) = query
             && let Some(session) = &self.session
         {
-            match session.inspect.try_send(query) {
+            match session.inspect.try_send((self.page.space.id, query)) {
                 Ok(()) => self.requested = Some(query),
                 Err(std::sync::mpsc::TrySendError::Full(_)) => (),
                 Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
@@ -164,6 +181,22 @@ impl State {
                     update.apply(&mut self.page);
                 }
             }
+            Event::ProjectChanged(result) => {
+                self.pending = false;
+                match result {
+                    Ok(()) => {
+                        self.requested = None;
+                        self.project_path.clear();
+                    }
+                    Err(error) => self.error = Some(error.to_string()),
+                }
+            }
+            Event::SignIn(Err(error)) => self.error = Some(error.to_string()),
+            Event::SignIn(Ok(())) => {
+                self.setup_required = false;
+                self.error = None;
+                self.focus_input = true;
+            }
             Event::Offline => self.offline = true,
             Event::Inspected(query, result) => {
                 if self.requested == Some(query) {
@@ -182,6 +215,18 @@ impl State {
                 match result {
                     Err(error) => self.error = Some(error.to_string()),
                     Ok(Some(page)) => {
+                        if self.page.space.id != page.space.id {
+                            self.drafts
+                                .insert(self.page.space.id, std::mem::take(&mut self.input));
+                            self.input = self.drafts.remove(&page.space.id).unwrap_or_default();
+                            self.retry = None;
+                            self.attention = None;
+                            self.requested = None;
+                            self.inspection = None;
+                            self.space_filter.clear();
+                            self.project_path.clear();
+                            self.spaces_open = false;
+                        }
                         self.page = page;
                         self.offline = false;
                         self.reply = None;
@@ -190,6 +235,15 @@ impl State {
                         tx.scroll_to_bottom("messages");
                     }
                     Ok(None) if sending => {
+                        if self.personal
+                            && self.retry.as_ref().is_some_and(|(message, _)| {
+                                let text = self.input.text.trim();
+                                text.strip_prefix('/').unwrap_or(text) != message.text
+                            })
+                        {
+                            self.retry = None;
+                            return;
+                        }
                         self.retry = None;
                         self.input.clear();
                         let quoted = matches!(self.reply.take(), Some(Reply::Quote(..)));
@@ -210,7 +264,7 @@ impl State {
         if self.pending {
             return;
         }
-        if matches!(command, Command::Browse(..))
+        if matches!(command, Command::Browse(..) | Command::Space(_))
             && self.reply.is_some()
             && !self.input.text.is_empty()
         {
@@ -247,7 +301,7 @@ impl State {
         let (target, reply_to) = match self.reply {
             Some(Reply::Steer(id)) => (Some(id), None),
             Some(Reply::Quote(id, _)) => {
-                if self.model.is_none() {
+                if self.model.is_none() && !self.personal {
                     self.error = Some("Choose a model to reply to a message.".into());
                     self.open_models();
                     return;
@@ -297,7 +351,9 @@ impl State {
         if event.key != Key::Escape {
             return false;
         }
-        if self.menu.is_some() {
+        if self.spaces_open {
+            self.spaces_open = false;
+        } else if self.menu.is_some() {
             self.close_menu(tx);
         } else if self.work.is_some() {
             self.close_work();
@@ -312,10 +368,15 @@ impl State {
 
 fn main() -> Result<()> {
     let home = dux_local::home()?;
-    let directory = env::current_dir()?;
+    let personal = env::var("_DUX_PROJECT").as_deref() != Ok("1");
     let client = Client::discover(&home)?;
     let name = env::var("_DUX_DESKTOP_SPACE")?;
-    let space = client.open_space(&directory, &name)?;
+    let space = if personal {
+        client.personal_space(&name)?
+    } else {
+        client.open_space(&env::current_dir()?, &name)?
+    };
+    let profile = personal.then(|| client.profile()).transpose()?;
     let stream = client.workspace(space.id)?;
     let app = AppSpec {
         min_size: Some((360.0, 400.0)),
@@ -325,6 +386,13 @@ fn main() -> Result<()> {
         ..AppSpec::without_init("dux", (1120.0, 760.0), ui::view)
     };
     let mut state = State::new(home, stream.page().clone());
+    state.personal = personal;
+    if let Some(profile) = profile {
+        state.model = Some(profile.model);
+        if profile.account == dux_protocol::AccountState::SetupRequired {
+            state.setup_required = true;
+        }
+    }
     state.stream = Some(stream);
     match appearance::load(&state.home) {
         Ok(scheme) => state.scheme = scheme,

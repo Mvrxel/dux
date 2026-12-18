@@ -14,7 +14,7 @@ use axum::{
     },
     routing::{get, post},
 };
-use dux_protocol::{Decision, OpenSpace, Run, RunId, Space, SpaceSnapshot, Start, Status};
+use dux_protocol::{Decision, Run, RunId, Space, SpaceSnapshot, Start, Status};
 use futures_util::{StreamExt, stream};
 use std::time::Duration;
 use uuid::Uuid;
@@ -66,8 +66,14 @@ async fn decide(
 
 async fn open_space(
     State(host): State<Host>,
-    Json(mut input): Json<OpenSpace>,
+    Json(input): Json<crate::turns::SpaceInput>,
 ) -> Result<Json<Space>> {
+    let mut input = match input {
+        crate::turns::SpaceInput::Personal(value) => {
+            return host.change(move |e| e.personal_space(value)).await;
+        }
+        crate::turns::SpaceInput::Project(value) => value,
+    };
     input = tokio::task::spawn_blocking(move || {
         if !input.directory.is_absolute() || !input.directory.is_dir() {
             return Err(Fault::Invalid("Supply an absolute project directory"));
@@ -188,6 +194,19 @@ pub(crate) fn routes(host: Host, token: Uuid, accounts: Router) -> Router {
         .merge(crate::live::routes())
         .nest("/v1/spaces/{space}", crate::orchestration::routes())
         .route("/v1/health", get(|| async { "dux" }))
+        .route("/v1/spaces/{space}/approvals", get(crate::turns::pending))
+        .route("/v1/approvals/{id}", get(crate::turns::approval))
+        .route("/v1/approvals/{id}/decisions", post(crate::turns::decide))
+        .route(
+            "/v1/spaces/{space}/projects",
+            get(crate::turns::projects).post(crate::turns::link),
+        )
+        .route("/v1/profile", get(crate::turns::profile))
+        .route("/v1/profile/model", axum::routing::put(crate::turns::model))
+        .route(
+            "/v1/spaces/{space}/turns",
+            post(crate::turns::admit).layer(DefaultBodyLimit::max(128 * 1024)),
+        )
         .route("/v1/spaces", post(open_space))
         .route("/v1/spaces/{space}", get(space))
         .route("/v1/spaces/{space}/events", get(space_events))

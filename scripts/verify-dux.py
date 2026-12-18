@@ -50,11 +50,12 @@ class Session:
         with (self.output / "actions.txt").open("a") as log:
             print(message, file=log)
 
-    def launch(self, binary, cols, rows):
-        self.log(f"Launch {binary} --tui in {cols}x{rows}")
+    def launch(self, binary, cols, rows, personal=False):
+        mode = "Main" if personal else "project"
+        self.log(f"Launch {binary} --tui in {mode} at {cols}x{rows}")
         subprocess.run([
             *self.tmux, "new-session", "-d", "-x", str(cols), "-y", str(rows),
-            "env", f"DUX_HOME={self.endpoint.parent}", binary, "--tui",
+            "env", f"DUX_HOME={self.endpoint.parent}", binary, "--tui", *([] if personal else ["."]),
             ";", "set", "status", "off",
             ";", "set", "-as", "terminal-features", ",xterm*:RGB",
         ], check=True, timeout=10)
@@ -66,7 +67,7 @@ class Session:
                 "-e", *self.tmux, "attach-session",
             ])
             wait_for(lambda: self.pane("list-clients"), "xterm to attach")
-        self.capture("empty", "What should we work on?", "dux")
+        self.capture("main" if personal else "empty", "What should we work on?", "dux")
         if self.api("health") != "dux":
             raise SystemExit("Unexpected response from the dux health check")
 
@@ -276,10 +277,10 @@ def desktop(binary):
         project.mkdir()
         env = dict(os.environ, DUX_HOME=home)
 
-        def capture(name, *keys, steps=(), size="1120x760", absent=(), at=1.1):
+        def capture(name, *keys, steps=(), size="1120x760", absent=(), at=1.1, personal=False):
             png = output / f"{name}.png"
             tree = output / f"{name}.json"
-            args = [binary, "--size", size, "--snap", png, "--tree", tree]
+            args = [binary, *([] if personal else ["."]), "--size", size, "--snap", png, "--tree", tree]
             if steps:
                 path = output / f"{name}.input.json"
                 path.write_text(json.dumps(steps, indent=2))
@@ -436,6 +437,13 @@ def desktop(binary):
 
         try:
             session.log(f"Launch {binary} in a private desktop profile")
+            capture("main", "composer", "personal-spaces", "space-filter", "sign-in", personal=True)
+            capture("main-settings", "project-path", "attach-project", "appearance", "model",
+                    steps=[tap("details")], personal=True)
+            capture("main-small", "composer", "switch-space", "sign-in", personal=True,
+                    size="390x700", absent=["personal-spaces"])
+            capture("personal-space", "composer", "space-0", "space-filter", personal=True,
+                    steps=[tap("space-filter"), write("Ideas"), tap("create-space", 0.5)])
             capture("empty", "composer", "commands", "example", "details",
                     absent=["work-panel", "model", "models", "command-list"])
             if session.api("health") != "dux":
@@ -571,6 +579,19 @@ def main():
             wait_for(lambda: not session.running(), "Ctrl+C to close dux")
         finally:
             session.close()
+    if not args.press:
+        with TemporaryDirectory(prefix="dux-") as home:
+            session = Session(Path(home), output, not args.text_only)
+            try:
+                session.launch(binary, cols, rows, personal=True)
+                session.send("/space Ideas")
+                session.capture("main-space", "Ideas", "Help me plan my week")
+                session.send("Keep this draft")
+                session.capture("setup-required", "Keep this draft", "Sign in")
+                session.press("C-c")
+                wait_for(lambda: not session.running(), "Ctrl+C to close Main")
+            finally:
+                session.close()
     print(f"Passed. Evidence in {output}")
 
 

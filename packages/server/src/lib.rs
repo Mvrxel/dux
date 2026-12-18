@@ -7,6 +7,7 @@ mod live;
 mod orchestration;
 mod project;
 mod routes;
+mod turns;
 
 use dux_local::Endpoint;
 use dux_protocol::{Run, RunId};
@@ -33,6 +34,7 @@ impl<S> Clone for Worker<S> {
 
 #[derive(Clone)]
 struct Host {
+    model_slots: std::sync::Arc<tokio::sync::Semaphore>,
     agent: std::sync::Arc<dyn dux_agent::Agent>,
     code: std::sync::Arc<execution::Runtime>,
     provider: std::sync::Arc<dyn generation::ModelProvider>,
@@ -124,6 +126,9 @@ async fn run_server(
     let (accounts, account_worker, provider) =
         chatgpt::routes(home, url).map_err(|e| format!("Cannot start model provider: {e:?}"))?;
     let host = Host {
+        model_slots: std::sync::Arc::new(tokio::sync::Semaphore::new(
+            dux_workflows::queue::STREAMS,
+        )),
         code: std::sync::Arc::new(execution::Runtime::new(home).await?),
         provider: std::sync::Arc::new(provider),
         agent: std::sync::Arc::new(dux_agent::Dux),

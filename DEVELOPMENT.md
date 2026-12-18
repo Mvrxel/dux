@@ -25,10 +25,75 @@ Run `dux` for the desktop, `dux --tui` for the terminal, or `dux --help` for
 commands. Close the window or press **Ctrl+C** in the terminal to disconnect.
 The server keeps working.
 
+## Personal conversations
+
+Run `dux` or `dux --tui` to open **Main**. Sign in with ChatGPT in the
+desktop window, with `/login` in the terminal, or with `dux login`. Type a
+question and press **Enter**. You can ask something else while dux works.
+An answer that arrives later quotes the original request.
+
+Use the left sidebar to find or create a personal Space. On small screens,
+open the current Space name first. In the terminal, use `/space Ideas`.
+Each personal Space keeps its own history. Main and personal Spaces have
+no working directory. Opening them never loads instructions from the folder
+you launched dux in.
+
+```sh
+dux --personal Ideas
+dux ask "Compare the two estimates above" --space Ideas
+dux inbox --space Ideas --follow
+dux ask "Which one includes shipping?" --space Ideas --reply-to MESSAGE_UUID
+```
+
+The first command opens the desktop. The other commands work without a
+window. `ask` returns a receipt as soon as the server saves your message.
+`inbox` prints the recent public view. Use `--follow` for live changes.
+Pass `--request-id UUID` to reuse an identity when retrying from a script.
+
+Choose the profile model in **Details** or with `/model NAME`. A new
+profile uses `DUX_MODEL` if set, otherwise `gpt-5.4`. Choose a model
+available to your account. Reported token counts include helper calls
+when the provider supplies usage.
+
+### Permissions in Main
+
+On a Linux host, connect a folder under **Details → Projects**, or run
+`dux projects --attach ./notes`. The model can see linked project names
+and paths. Reading a file requires a separate decision for that relative
+path. An Analyst or Editor can use one model call with up to four selected
+messages from this Space. Each helper has no tools. The owner receives
+the findings and writes the public reply. Use a project window for edits,
+shell commands and saved automations.
+
+Inspect the request and choose **Allow once** or **Reject**. In the
+terminal use **F7** or **F8**. Typing “yes” sends an ordinary message.
+Pending decisions survive closing the client and restarting the server.
+They expire after 30 minutes. Disconnecting a folder invalidates pending
+reads, including after you reconnect the same folder.
+
+```sh
+dux projects
+dux projects --detach PROJECT_ID
+dux approvals
+dux decision APPROVAL_UUID
+dux decision APPROVAL_UUID allow
+```
+
+Add `--space NAME` to `projects` or `approvals` for another personal Space.
+The decision command also accepts `deny`.
+
+### Using a VM
+
+Keep the server and its private profile on the VM. From a computer with
+an authorized SSH key and a verified host key, run `ssh -t my-vm dux --tui`.
+Reconnect with the same command after a network interruption. Keep the
+loopback server and its token private. This release has no native pairing
+between a desktop on one machine and a server on another.
+
 ## Desktop
 
-The window opens to one conversation for the project. Use `dux --space NAME`
-to open a named space. The button at the top right opens **Details**. On narrow
+Pass a folder, as in `dux .`, to open a project. Use `dux --space NAME`
+to open a named project Space in the current folder. The button at the top right opens **Details**. On narrow
 windows it covers the conversation. Close it with **×** or **Esc** to
 return to your draft.
 
@@ -44,7 +109,7 @@ return to your draft.
 - Expand **Activity** in a task to see its recent events and workflow steps.
   Select a coordinator or worker to focus its run.
 
-Each window starts in **Local** mode. Try the sample handoff or type a goal.
+Project windows start in **Local** mode. Try the sample handoff or type a goal.
 Press **Enter** to send and **Shift+Enter** for a new line. Use the arrow on
 an unfinished handoff to add instructions.
 Review the draft or operation before choosing **Approve** or **Reject**.
@@ -123,7 +188,7 @@ and include the notices and relinking information from the native archive.
 
 ### Terminal spaces and activity
 
-Each directory has a persistent `default` space. Run `dux --tui --space qa` in the
+In project mode, each directory has a persistent `default` space. Run `dux --tui --space qa` in the
 directory or `dux ~/code/my-project --tui --space qa` from anywhere. In the terminal
 use `/spaces` to list names and `/space NAME` to open or create one. Each
 terminal chooses its own space. Switching spaces keeps work running.
@@ -247,16 +312,16 @@ offline workflows.
 
 ## Chat with a model
 
-In the terminal, run `/models` after signing in. Use `/model NAME` with a listed slug to enable
+In a project terminal, run `/models` after signing in. Use `/model NAME` with a listed slug to enable
 ChatGPT in this terminal. `/model off` returns to the local workflow. Each new
-terminal starts offline. A selected model sends new messages and recent
+project terminal starts offline. A selected model sends new messages and recent
 completed chat turns in the same space to the Responses API using your plan.
 Offline handoffs stay local.
 
 The server stores the conversation in SQLite, sends `store: false` and
 `stream: true`, and commits text in batches before publishing snapshots.
 Up to eight responses can run concurrently in a profile. Requests beyond
-that return a busy error. A reply is limited to 32 KiB. A failed or interrupted
+that in project mode return a busy error. Main queues new messages. A reply is limited to 32 KiB. A failed or interrupted
 reply keeps its partial text. Only a completion event marks a reply complete.
 The server uses `reqwest` for cancellable asynchronous HTTPS streams and
 keeps account access on the existing credential worker.
@@ -501,6 +566,36 @@ SELECT id, at, actor, kind, message FROM activity WHERE run_id = 1 ORDER BY id;
 The offline demo workflows are available through the local API. The `solo`
 workflow drafts a Markdown handoff for approval. The `reviewed` workflow
 first checks for a verification step and adds one if needed.
+
+### Personal conversation protocol
+
+The following authenticated routes use the same `/v1` prefix as project
+commands. The live protocol and work cursors stay the same.
+
+| Route | Request and result |
+| --- | --- |
+| `GET /profile` | Server ID, profile generation, Main ID, features, model and account state. |
+| `PUT /profile/model` | Set the model for future personal turns with `{"model":"MODEL"}`. |
+| `POST /spaces` | Send a UUID `request_id` and `name` to create a personal Space. |
+| `POST /spaces/{space}/turns` | Send a UUID `request_id`, UTF-8 `text` up to 16 KiB and optional `reply_to` and `attention`. A committed receipt returns HTTP 202 and the request, message, run and attempt IDs. |
+| `GET /spaces/{space}/projects` | List linked projects. |
+| `POST /spaces/{space}/projects` | Set `attached` for a `project_id` with a fresh `request_id`. |
+| `GET /spaces/{space}/approvals` | List pending personal operations. |
+| `GET /approvals/{id}` | Inspect an immutable action, its target, scope, attempt, revision and expiry. |
+| `POST /approvals/{id}/decisions` | Send `request_id`, `attempt_id`, `expected_revision` and boolean `allow`. The first current decision wins. |
+
+Repeat a turn with the same text, Space, quote and request ID to retrieve
+its original receipt. Changing the draft focus alone leaves the receipt
+valid. Changed intent returns 409. Invalid text returns 400, an oversized
+message 413, missing account access 409, a known usage limit 429 and a
+full queue 503. Errors after admission appear on the saved run.
+
+The client writes unconfirmed messages under `outbox/` in its private
+profile. Each file uses AES-256-GCM and a fresh random nonce. The key is
+in `outbox.key` in the same profile. Protect the whole directory. Anyone
+with both files can recover the message. Reconnection replays pending
+messages for the same server and profile generation using their original
+IDs. The server owns the committed conversation.
 
 ### Space protocol
 

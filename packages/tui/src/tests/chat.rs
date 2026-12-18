@@ -230,3 +230,51 @@ fn a_long_task_appears_once_and_leaves_the_header_controls_in_place() {
         assert_eq!(app.text().matches("Keep tasks alive").count(), 1);
     }
 }
+
+#[test]
+fn personal_messages_cannot_grant_permission_and_stay_until_accepted() {
+    let app = TestApp::new(90, 32);
+    let (commands, sent) = mpsc::sync_channel(4);
+    let _account = super::mount_with_profile(
+        &app,
+        commands,
+        "reviewed".into(),
+        1,
+        super::Profile::default(),
+        Some("test".into()),
+    );
+    let approval = Uuid::new_v4();
+    let mut pending = Run {
+        id: RunId(1),
+        task: "Compare".into(),
+        history: vec![],
+        workflow: "chat".into(),
+        status: Status::AwaitingApproval { approval },
+        draft: "Read notes.txt".into(),
+        chat: None,
+    };
+    pending.chat = Some(dux_protocol::Chat {
+        attempt_id: Uuid::new_v4(),
+        model: "test".into(),
+        skills: vec![],
+        messages: vec![],
+        error: None,
+        usage: None,
+    });
+    show(&app, snapshot(Some(pending)));
+    let screen = app.text();
+    assert!(
+        screen.contains("Read notes.txt") && screen.contains("Allow once"),
+        "{screen}"
+    );
+    app.type_text("yes");
+    app.press("enter");
+    app.press("enter");
+    assert!(app.text().contains("yes"));
+    assert!(matches!(sent.try_recv(),Ok(Command::Prompt(1,prompt)) if prompt.text=="yes"));
+    assert!(sent.try_recv().is_err());
+    app.press("f8");
+    assert!(
+        matches!(sent.try_recv(),Ok(Command::Decide{decision,..}) if decision.approval==approval && !decision.allow)
+    );
+}

@@ -33,6 +33,11 @@ impl Engine {
         if spaces::owner(&self.db, id)? != Some(space) {
             return Err(Fault::Missing);
         }
+        if matches!(command, Command::Steer(_)) && spaces::project(&self.db, space)?.is_none() {
+            return Err(Fault::Conflict(
+                "Use a new turn or a versioned task control",
+            ));
+        }
         let mut run = self.get(Some(id))?.ok_or(Fault::Missing)?;
         let key = command.request_id().to_string();
         let data = serde_json::to_string(&command)?;
@@ -56,6 +61,11 @@ impl Engine {
             params![key, id.0, data],
         )?;
         code::abandon(&tx, attempt)?;
+        tx.execute("UPDATE proposals SET state='revoked' WHERE run=?1 AND progress='waiting' AND state IN ('pending','approved')",[id.0])?;
+        tx.execute(
+            "UPDATE proposals SET progress='uncertain' WHERE run=?1 AND progress='running'",
+            [id.0],
+        )?;
         run.draft.clear();
         if waiting {
             run.status = Status::Generating;
@@ -107,7 +117,7 @@ fn replayed(db: &Connection, id: RunId, key: &str, data: &str) -> Result<bool> {
 fn ensure_unused(db: &Connection, key: &str) -> Result<()> {
     let used: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM runs WHERE request_id=?1
-         UNION ALL SELECT 1 FROM activity WHERE request_id=?1)",
+         UNION ALL SELECT 1 FROM activity WHERE request_id=?1 UNION ALL SELECT 1 FROM receipts WHERE id=?1)",
         [key],
         |r| r.get(0),
     )?;
@@ -123,6 +133,9 @@ fn ensure_unused(db: &Connection, key: &str) -> Result<()> {
 fn guard_task(db: &Connection, space: i64, id: RunId, command: &Command) -> Result<()> {
     if let Some(task) = tasks::membership(db, id)? {
         let view = tasks::view(db, space, task, false)?;
+        if spaces::project(db, space)?.is_none() && view.coordinator == Some(id) {
+            return Ok(());
+        }
         if view.state.terminal()
             || (matches!(command, Command::Resume(_)) && view.coordinator == Some(id))
         {
@@ -199,6 +212,19 @@ fn record_task(
     let Some(task) = tasks::membership(db, id)? else {
         return Ok(());
     };
+    if db
+        .prepare("SELECT 1 FROM turns WHERE run=?1")?
+        .exists([id.0])?
+    {
+        if run.status == Status::Cancelled {
+            tasks::terminal(db, task, "cancelled", "Response cancelled")?;
+        } else {
+            db.execute(
+                "UPDATE tasks SET state='active',summary=NULL,wake=0 WHERE id=?1",
+                [task],
+            )?;
+        }
+    }
     let Some((kind, data)) = update else {
         return events::finished(db, run);
     };

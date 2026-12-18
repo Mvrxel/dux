@@ -2,8 +2,11 @@
 
 # dux
 
-**Steer a team of coding agents as easily as one.**
+**One conversation for questions and work that takes time.**
 
-dux is an experimental coding agent harness. Its desktop app and terminal interface share one local server, so work continues when you close the window.
+Open `dux` to talk in Main. Ask a second question while the first is running.
+The server keeps working when you close the window and brings the answer back
+to the original request. Create a Space to keep a subject separate, or run
+`dux .` to work in a project.
 
-[Quick start →](DEVELOPMENT.md#run)
+[Quick start →](DEVELOPMENT.md#run) · [Personal conversations](DEVELOPMENT.md#personal-conversations)

@@ -18,15 +18,20 @@ use std::{
 pub fn watch(
     client: Client,
     home: PathBuf,
-    directory: PathBuf,
+    directory: Option<PathBuf>,
     space: i64,
     workflow: String,
 ) -> opentui::Result<()> {
+    let model = if directory.is_none() {
+        Some(client.profile().map_err(std::io::Error::other)?.model)
+    } else {
+        None
+    };
     let stream = client.workspace(space).map_err(std::io::Error::other)?;
     let app = App::new(AppOptions::default())?;
     let (commands, queue) = mpsc::sync_channel(8);
     let (select, changes) = mpsc::sync_channel(1);
-    let accounts = mount_with_profile(&app, commands, workflow, space, Profile::load(&home));
+    let accounts = mount_with_profile(&app, commands, workflow, space, Profile::load(&home), model);
     commands::run(app.proxy(), home.clone(), accounts);
     let (proxy, following) = (app.proxy(), home.clone());
     proxy
@@ -49,13 +54,13 @@ pub fn watch(
         });
     });
     let proxy = app.proxy();
-    thread::spawn(move || deliver(&home, &directory, queue, select, &proxy));
+    thread::spawn(move || deliver(&home, directory.as_deref(), queue, select, &proxy));
     app.run()
 }
 
 fn deliver(
     home: &Path,
-    directory: &Path,
+    directory: Option<&Path>,
     queue: mpsc::Receiver<Command>,
     select: mpsc::SyncSender<Selection>,
     proxy: &AppProxy,
@@ -71,6 +76,7 @@ fn deliver(
             Command::Resume(space, id, input) => result
                 .and_then(|client| client.chat(space).resume(id, &input))
                 .map(|_| ()),
+            Command::SelectModel(model) => result.and_then(|client| client.select_model(&model)),
             Command::Prompt(space, prompt) => {
                 retry = Some(Retry {
                     attention: prompt.attention.clone(),
@@ -81,9 +87,22 @@ fn deliver(
                     request: prompt.request_id,
                     text: prompt.text.clone(),
                 });
-                result
-                    .and_then(|client| client.chat(space).send(&prompt))
-                    .map(|_| ())
+                result.and_then(|client| {
+                    if directory.is_none() {
+                        client.turn(
+                            space,
+                            &dux_protocol::Turn {
+                                request_id: prompt.request_id,
+                                reply_to: prompt.reply_to,
+                                attention: prompt.attention,
+                                text: prompt.text,
+                            },
+                        )?;
+                    } else {
+                        client.chat(space).send(&prompt)?;
+                    }
+                    Ok(())
+                })
             }
             Command::Start(space, start) => {
                 retry = Some(Retry {
@@ -113,11 +132,18 @@ fn deliver(
                     .and_then(|client| client.steer(space, id, input))
                     .map(|_| ())
             }
+            Command::Decide { decision, .. } if directory.is_none() => result
+                .and_then(|client| client.answer_personal(decision))
+                .map(|_| ()),
             Command::Decide { id, decision } => result
                 .and_then(|client| client.answer(id, decision))
                 .map(|_| ()),
             Command::Switch(name) => result.and_then(|client| {
-                let space = client.open_space(directory, &name)?.id;
+                let space = match directory {
+                    Some(path) => client.open_space(path, &name)?,
+                    None => client.personal_space(&name)?,
+                }
+                .id;
                 select.try_send(Selection { space, focus: None })?;
                 Ok(())
             }),
@@ -125,6 +151,13 @@ fn deliver(
                 .try_send(Selection { space, focus: id })
                 .map_err(Into::into),
         };
+        if sent.is_ok()
+            && directory.is_none()
+            && let Some(message) = &retry
+            && proxy.send(Update::Accepted(message.clone())).is_err()
+        {
+            return;
+        }
         if let Err(error) = sent
             && proxy
                 .send(Update::Failed {

@@ -57,12 +57,13 @@ impl Handoff {
             let outbox = Rc::clone(outbox);
             move || outbox.decide(allow)
         };
+        let personal = outbox.state.borrow().personal;
         let choices = View::new(app)
             .row()
             .gap(1)
             .margin_edge(Edge::Top, 1)
-            .child(&button(app, styles, true, decide(true)))
-            .child(&button(app, styles, false, decide(false)));
+            .child(&button(app, styles, true, personal, decide(true)))
+            .child(&button(app, styles, false, personal, decide(false)));
         let view = View::new(app).child(&text).child(&card).child(&choices);
         Self {
             part: Part::new(app, view),
@@ -121,6 +122,7 @@ fn button(
     app: &App,
     styles: &Styles,
     approve: bool,
+    personal: bool,
     press: impl Fn() + 'static,
 ) -> Custom<bubble::Shape> {
     let fill = move |t: Theme| {
@@ -132,7 +134,14 @@ fn button(
     };
     let label = Text::new(app, "");
     styles.bind(&label, move |label, t| {
-        label.set_text(if approve {
+        label.set_text(if personal && approve {
+            vec![
+                "Allow once".fg(t.background).bold(),
+                "  F7".fg(t.highlight_bg),
+            ]
+        } else if personal {
+            vec!["Reject".fg(t.foreground), "  F8".fg(t.muted)]
+        } else if approve {
             vec!["Approve".fg(t.background).bold(), "  y".fg(t.highlight_bg)]
         } else {
             vec!["Reject".fg(t.foreground), "  n".fg(t.muted)]

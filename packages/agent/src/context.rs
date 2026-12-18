@@ -16,7 +16,28 @@ pub struct Context<'a> {
     pub budget_bytes: usize,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Tools {
+    Project,
+    Personal,
+    None,
+}
+
+impl Tools {
+    pub fn code(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Self::Project => Some(("Run code in the project.", crate::CODE)),
+            Self::Personal => Some((
+                "Use available operations in the current space.",
+                "Write a JavaScript function body with await and return. Use api() to list available operations. Read only the relevant messages. Return data to the model, then answer the user in normal assistant text.",
+            )),
+            Self::None => None,
+        }
+    }
+}
+
 pub struct ModelRequest {
+    pub tools: Tools,
     pub instructions: String,
     pub messages: Vec<Message>,
     pub continuation: Vec<serde_json::Value>,
@@ -28,8 +49,18 @@ fn cost(messages: &[Message]) -> usize {
         .fold(0usize, |n, m| n.saturating_add(m.text.len()))
 }
 
-pub(super) fn build(ctx: Context<'_>) -> Result<ModelRequest, Error> {
-    let mut instructions = SYSTEM.trim_end().to_owned();
+pub(super) fn build(ctx: Context<'_>, tools: Tools) -> Result<ModelRequest, Error> {
+    let system = if tools == Tools::Personal {
+        if ctx.project.is_some() || !ctx.skills.is_empty() {
+            return Err(Error(
+                "A personal conversation cannot load project instructions.",
+            ));
+        }
+        crate::PERSONAL
+    } else {
+        SYSTEM
+    };
+    let mut instructions = system.trim_end().to_owned();
     if let Some(project) = ctx.project {
         instructions.push_str("\n\n# AGENTS.md\n\n");
         instructions.push_str(project);
@@ -40,29 +71,17 @@ pub(super) fn build(ctx: Context<'_>) -> Result<ModelRequest, Error> {
         instructions.push_str("\n\n");
         instructions.push_str(&skill.instructions);
     }
-    let mut remaining = ctx
+    let remaining = ctx
         .budget_bytes
         .checked_sub(instructions.len())
         .and_then(|n| n.checked_sub(cost(ctx.current)))
         .ok_or(Error(
             "Project instructions and current task exceed the context budget.",
         ))?;
-    let mut selected = Vec::new();
-    for turn in ctx.history.iter().rev() {
-        let Some(left) = remaining.checked_sub(cost(turn)) else {
-            break;
-        };
-        remaining = left;
-        selected.push(turn);
-    }
-    let messages = selected
-        .into_iter()
-        .rev()
-        .flatten()
-        .chain(ctx.current)
-        .cloned()
-        .collect();
+    let mut messages = crate::sources::select(ctx.history, remaining);
+    messages.extend_from_slice(ctx.current);
     Ok(ModelRequest {
+        tools,
         instructions,
         messages,
         continuation: Vec::new(),
@@ -101,7 +120,7 @@ mod tests {
             budget_bytes,
         };
         let base = SYSTEM.trim_end().len();
-        let request = build(context(base + 6)).expect("enough space");
+        let request = build(context(base + 6), Tools::Project).expect("enough space");
         assert_eq!(request.messages, [message("new"), message("now")]);
         assert_eq!(request.instructions, SYSTEM.trim_end());
         assert!(Dux.next(Input::Prompt(context(base + 2))).is_err());

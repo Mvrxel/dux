@@ -62,19 +62,28 @@ pub(super) fn mount_with_profile(
     workflow: String,
     space: i64,
     profile: Profile,
+    model: Option<String>,
 ) -> mpsc::Receiver<commands::Command> {
     let colors = profile.colors(app, profile.current());
     app.set_theme(colors.ui);
     let styles = Rc::new(Styles::default());
     let state = Rc::new(RefCell::new(State {
         space,
+        personal: model.is_some(),
+        model,
         ..State::default()
     }));
     let composer = Composer::new(app, &styles, &state);
     let outbox = Rc::new(composer.outbox(Rc::clone(&state), commands, workflow));
     let header = Header::new(app, &styles, &outbox);
     let status = styles.muted(app, "").shrink(0.0).align_self(Align::Center);
-    let welcome = Welcome::new(app, &styles, colors, &composer.input);
+    let welcome = Welcome::new(
+        app,
+        &styles,
+        colors,
+        &composer.input,
+        state.borrow().personal,
+    );
     let activity = Activity::new(app, &styles);
     let conversation = Conversation::new(app, &styles, colors.ui, &outbox);
 

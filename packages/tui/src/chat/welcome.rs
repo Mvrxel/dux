@@ -20,7 +20,13 @@ pub(super) struct Welcome {
 }
 
 impl Welcome {
-    pub(super) fn new(app: &App, styles: &Styles, colors: Colors, input: &Input) -> Self {
+    pub(super) fn new(
+        app: &App,
+        styles: &Styles,
+        colors: Colors,
+        input: &Input,
+        personal: bool,
+    ) -> Self {
         let banner = Custom::new(
             app,
             Banner {
@@ -37,7 +43,12 @@ impl Welcome {
                 .bold()
                 .align(Alignment::Center),
         );
-        let sample = styles.muted(app, EXAMPLE).selectable(false);
+        let example_text = if personal {
+            "Help me plan my week"
+        } else {
+            EXAMPLE
+        };
+        let sample = styles.muted(app, example_text).selectable(false);
         let example = View::new(app)
             .row()
             .gap(2)
@@ -58,7 +69,7 @@ impl Welcome {
                 let input = input.clone();
                 move |_, _| {
                     if input.value().is_empty() {
-                        input.insert(EXAMPLE).focus();
+                        input.insert(example_text).focus();
                     }
                 }
             });

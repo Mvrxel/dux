@@ -23,6 +23,11 @@ fn handle(app: &App, chat: &Chat, outbox: &Outbox, key: &KeyEvent) -> bool {
     let body = &chat.conversation.view;
     if key.matches("enter") {
         outbox.send(app);
+    } else if (key.matches("f7") || key.matches("f8"))
+        && state.borrow().personal
+        && state.borrow().pending().is_some()
+    {
+        outbox.decide(key.matches("f7"));
     } else if key.matches("ctrl+p") {
         outbox.browse(-1);
     } else if key.matches("ctrl+n") {

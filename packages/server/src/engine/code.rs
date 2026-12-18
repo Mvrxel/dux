@@ -343,6 +343,9 @@ impl Engine {
     ) -> Result<(i64, Option<oneshot::Receiver<bool>>)> {
         let mut run = self.active(scope)?;
         let tx = self.db.transaction()?;
+        if detail.is_some() && self.approvals.len() >= super::MAX_STREAMS {
+            return Err(Fault::Busy);
+        }
         let approval = detail.as_ref().map(|_| Uuid::new_v4());
         let state = if approval.is_some() {
             "pending"

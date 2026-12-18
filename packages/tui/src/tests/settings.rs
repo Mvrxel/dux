@@ -134,6 +134,7 @@ fn preview_is_reversible_and_only_a_confirmed_theme_survives_restart() {
             "solo".into(),
             1,
             super::Profile::load(home.path()),
+            None,
         );
         show(&app, snapshot(None));
         (app, sent)

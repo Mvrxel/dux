@@ -11,6 +11,22 @@ use std::{rc::Rc, sync::Arc};
 
 pub(super) fn listen(app: &App, chat: Rc<Chat>, outbox: Rc<Outbox>) {
     app.on_message(move |cx, update: &Update| match update {
+        Update::Accepted(message) => {
+            let mut state = outbox.state.borrow_mut();
+            state.submitting = false;
+            if state.space == message.space && outbox.input.value().trim() == message.text {
+                outbox.set_input(cx, "");
+                state.quote = None;
+                state.attention = None;
+                state.retry = None;
+                let latest = state.snapshot.as_ref().is_some_and(|p| p.focus.is_some());
+                chat.render(&state, cx.theme());
+                drop(state);
+                if latest {
+                    outbox.browse(0);
+                }
+            }
+        }
         Update::Text(updates) => {
             let mut state = outbox.state.borrow_mut();
             if let Some(page) = state.snapshot.as_mut() {
@@ -36,6 +52,9 @@ pub(super) fn listen(app: &App, chat: Rc<Chat>, outbox: Rc<Outbox>) {
             error,
         } => {
             let mut state = outbox.state.borrow_mut();
+            if retry.is_some() {
+                state.submitting = false;
+            }
             if *navigation {
                 state.navigating = false;
             }

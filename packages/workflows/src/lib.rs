@@ -1,4 +1,5 @@
 pub mod orchestration;
+pub mod queue;
 use dux_protocol::{Run, Status};
 
 pub enum Action {

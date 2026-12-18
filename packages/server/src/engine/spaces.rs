@@ -5,7 +5,7 @@ use dux_protocol::{
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
-const MAX_SPACES: i64 = 64;
+pub(super) const MAX_SPACES: i64 = 64;
 const MAX_STEERS: usize = 8;
 
 pub(super) fn schema(db: &Connection) -> rusqlite::Result<()> {
@@ -13,7 +13,7 @@ pub(super) fn schema(db: &Connection) -> rusqlite::Result<()> {
         "PRAGMA foreign_keys = ON;
          CREATE TABLE IF NOT EXISTS spaces (
              id INTEGER PRIMARY KEY,
-             directory TEXT NOT NULL,
+             directory TEXT,
              name TEXT NOT NULL,
              UNIQUE(directory, name)
          ) STRICT;
@@ -36,6 +36,10 @@ pub(super) fn schema(db: &Connection) -> rusqlite::Result<()> {
 }
 
 pub(super) fn directory(db: &Connection, space: i64) -> Result<String> {
+    project(db, space)?.ok_or(Fault::Conflict("This space has no project"))
+}
+
+pub(super) fn project(db: &Connection, space: i64) -> Result<Option<String>> {
     db.query_row("SELECT directory FROM spaces WHERE id=?1", [space], |row| {
         row.get(0)
     })
@@ -134,9 +138,9 @@ impl Engine {
 
     pub fn space(&self, id: i64, focus: Option<RunId>) -> Result<SpaceSnapshot> {
         let db = &self.db;
-        let path = directory(db, id)?;
+        let path = project(db, id)?;
         let mut spaces =
-            db.prepare("SELECT id,name FROM spaces WHERE directory=?1 ORDER BY name")?;
+            db.prepare("SELECT id,name FROM spaces WHERE directory IS ?1 ORDER BY name")?;
         let mut name = None;
         let names = spaces
             .query_map([path], |row| {

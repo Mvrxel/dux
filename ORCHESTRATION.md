@@ -1,9 +1,38 @@
 # Space orchestration
 
-A Space keeps one public conversation for a directory. A Run is one piece of
+A Space keeps one public conversation. A project Space also has a directory. A Run is one piece of
 execution. Promote a Run to a Task when an objective needs a coordinator,
 multiple workers, or a future result. Topics link decisions to public evidence.
 The server owns every transition and can keep working with all terminals closed.
+
+## Personal turns
+
+Main accepts a turn, records its original message and history boundary,
+and enqueues the run in one transaction. Up to 64 personal requests can wait
+for capacity. The scheduler reserves two of eight generation slots for
+interactive work. It checks for automation after three interactive turns.
+Clients can disconnect between any two steps.
+
+Only the model writes assistant messages in personal Spaces. Its first
+response may contain a short opening followed by a tool call. The server
+seals that text before running the tool. A silent call adds no message.
+Intermediate tool results and helper responses stay private. The final
+model answer quotes the original user message, even after task promotion.
+An interrupted provider call needs explicit resumption.
+
+The agent groups recent exchanges by their original questions. A long
+answer contributes its beginning, end and a source ID. The agent reserves
+space for user messages first. It places retrieved evidence near the
+current question and can request exact UTF-8 chunks with `space.read`.
+The original public messages stay in SQLite. This process makes no extra
+model request.
+
+In Main, `dux.code` exposes conversation reads, `tasks.create`,
+`projects.list` and `tasks.propose`. A proposal parks the run and releases
+the worker. The server checks the action again when the user allows it and
+before execution. Each proposal identifies one file read or one bounded
+helper call. A completed result is retained for the answering model.
+An interrupted operation with an uncertain outcome is never auto-replayed.
 
 ## Try it locally
 

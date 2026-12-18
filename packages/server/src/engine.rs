@@ -1,13 +1,16 @@
+mod approvals;
 pub(crate) mod chat;
 pub(crate) mod code;
 pub(crate) mod connectors;
 mod events;
 mod hooks;
 pub(crate) mod live;
+mod personal;
 mod readiness;
 mod receipts;
 mod schedule;
 mod spaces;
+pub(crate) mod steps;
 pub(crate) mod tasks;
 mod topics;
 pub(crate) mod work;
@@ -43,10 +46,11 @@ impl From<serde_json::Error> for Fault {
 type Result<T> = std::result::Result<T, Fault>;
 
 /// Caps concurrent model and script streams; admissions past the cap fail as busy.
-const MAX_STREAMS: usize = 8;
+use dux_workflows::queue::{Rotation, STREAMS as MAX_STREAMS};
 
 pub struct Engine {
     db: Connection,
+    rotation: Rotation,
     approvals: std::collections::HashMap<RunId, tokio::sync::oneshot::Sender<bool>>,
     pub(crate) streams: std::collections::HashMap<RunId, tokio::task::AbortHandle>,
 }
@@ -104,11 +108,13 @@ impl Engine {
         code::schema(&db)?;
         db.execute_batch(include_str!("engine/orchestration.sql"))?;
         topics::schema(&db)?;
+        personal::schema(&db)?;
         db.execute_batch(include_str!("engine/live.sql"))?;
         let mut engine = Self {
             db,
             approvals: Default::default(),
             streams: Default::default(),
+            rotation: Default::default(),
         };
         engine.interrupt_chat()?;
         Ok(engine)
@@ -116,7 +122,18 @@ impl Engine {
 
     /// Reports whether every stream slot is taken.
     fn at_capacity(&self) -> bool {
-        self.streams.len() >= MAX_STREAMS
+        self.streams.len().saturating_sub(self.approvals.len()) >= MAX_STREAMS
+            || self.streams.len() >= MAX_STREAMS * 2
+    }
+
+    fn automation_full(&self) -> Result<bool> {
+        let active:i64=self.db.query_row("SELECT count(*) FROM runs JOIN code_runs c ON c.run_id=id
+            WHERE state='generating' AND (c.parent IS NOT NULL OR c.schedule_id IS NOT NULL OR workflow='agent' OR
+              EXISTS(SELECT 1 FROM deliveries d WHERE d.run=c.run_id) OR EXISTS(SELECT 1 FROM members m WHERE m.run=c.run_id))",
+            [],|r|r.get(0))?;
+        Ok(!dux_workflows::queue::can_start_automation(
+            usize::try_from(active).map_err(|e| Fault::Storage(e.into()))?,
+        ))
     }
 
     pub fn get(&self, id: Option<RunId>) -> Result<Option<Run>> {
@@ -175,6 +192,12 @@ impl Engine {
                 ));
             }
             return Ok(run);
+        }
+        if tx
+            .prepare("SELECT 1 FROM receipts WHERE id=?1")?
+            .exists([&key])?
+        {
+            return Err(Fault::Conflict("Request ID reused with different input"));
         }
         let id = tx.query_row("SELECT COALESCE(MAX(id), 0) + 1 FROM runs", [], |r| {
             r.get(0)

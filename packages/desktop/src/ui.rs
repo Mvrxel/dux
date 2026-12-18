@@ -2,6 +2,7 @@ mod composer;
 mod details;
 mod icons;
 mod palette;
+mod spaces;
 mod transcript;
 mod work;
 
@@ -69,14 +70,27 @@ impl Palette {
         } else {
             width
         };
+        let sidebar = s.personal && width >= if s.work.is_some() { 1100.0 } else { 780.0 };
+        let available = if sidebar {
+            root = root.child(self.spaces(s, 224.0, false));
+            available - 224.0
+        } else if s.personal && s.spaces_open {
+            return root.child(self.spaces(s, width, true));
+        } else {
+            available
+        };
         let mut chat = col()
             .key("chat")
             .w(available)
             .h_full()
             .items_center()
-            .child(self.header(s, cx.is_reduced_motion()));
+            .child(self.header(s, cx.is_reduced_motion(), sidebar));
         if s.page.entries.is_empty() {
-            chat = chat.child(self.welcome());
+            chat = chat.child(if s.personal {
+                self.personal_welcome(s)
+            } else {
+                self.welcome()
+            });
         } else {
             chat = chat.child(self.messages(s, available));
         }
@@ -148,7 +162,7 @@ impl Palette {
             .wrap_anywhere()
     }
 
-    fn header(&self, s: &State, reduced: bool) -> El {
+    fn header(&self, s: &State, reduced: bool, sidebar: bool) -> El {
         use dux_protocol::{Status, TaskState};
         use rune::{Beat, Easing, Sequence};
         const PULSE: &[Beat] = &[
@@ -186,6 +200,26 @@ impl Palette {
             }
         }
         let mut bar = row().w_full().h(80.0).center().child(mark.child(logo));
+        if s.personal && !sidebar {
+            bar = bar.child(
+                self.button("switch-space", "Switch space")
+                    .px(10.0)
+                    .gap(7.0)
+                    .max_w(130.0)
+                    .child(icon(&LAYERS, 16.0).color(self.muted))
+                    .child(
+                        self.label(&s.page.space.name)
+                            .min_w(0.0)
+                            .shrink()
+                            .truncate(),
+                    )
+                    .pin(Some(12.0), Some(24.0), None, None)
+                    .on_press(|s: &mut State, tx: &mut Tx| {
+                        s.spaces_open = true;
+                        tx.focus("space-filter", false);
+                    }),
+            );
+        }
         if s.work.is_none() {
             let open = self
                 .button("details", "Open details")

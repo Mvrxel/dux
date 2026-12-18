@@ -1,0 +1,135 @@
+use super::{Engine, Fault, Result, parse_uuid, receipts, spaces};
+use dux_protocol::{AccountState, PersonalSpace, Profile, Space};
+use rusqlite::{Connection, params};
+use uuid::Uuid;
+
+pub(super) fn schema(db: &Connection) -> Result<()> {
+    let legacy: bool = db.query_row(
+        "SELECT [notnull] FROM pragma_table_info('spaces') WHERE name='directory'",
+        [],
+        |r| r.get(0),
+    )?;
+    if legacy {
+        db.execute_batch("PRAGMA foreign_keys=OFF")?;
+        let tx = db.unchecked_transaction()?;
+        tx.execute_batch(
+            "CREATE TABLE personal_spaces (
+                id INTEGER PRIMARY KEY, directory TEXT, name TEXT NOT NULL,
+                UNIQUE(directory,name)
+             ) STRICT;
+             INSERT INTO personal_spaces SELECT id,directory,name FROM spaces;
+             DROP TABLE spaces;
+             ALTER TABLE personal_spaces RENAME TO spaces;",
+        )?;
+        if tx.prepare("PRAGMA foreign_key_check")?.exists([])? {
+            return Err(Fault::Storage(
+                "Space migration would break a reference".into(),
+            ));
+        }
+        tx.commit()?;
+        db.execute_batch("PRAGMA foreign_keys=ON")?;
+    }
+    let tx = db.unchecked_transaction()?;
+    tx.execute_batch(include_str!("turns.sql"))?;
+    if !tx.prepare("SELECT 1 FROM profile")?.exists([])? {
+        tx.execute("INSERT INTO spaces(name) VALUES('Main')", [])?;
+        let main = tx.last_insert_rowid();
+        let model = std::env::var("DUX_MODEL").unwrap_or_else(|_| "gpt-5.4".into());
+        validate_model(&model)?;
+        tx.execute(
+            "INSERT INTO profile VALUES(1,?1,?2,?3,?4)",
+            params![
+                Uuid::new_v4().to_string(),
+                Uuid::new_v4().to_string(),
+                main,
+                model
+            ],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+pub(super) fn unused(db: &Connection, key: Uuid) -> Result<()> {
+    if db.prepare("SELECT 1 FROM runs WHERE request_id=?1 UNION ALL SELECT 1 FROM chat_commands WHERE request_id=?1
+        UNION ALL SELECT 1 FROM activity WHERE request_id=?1")?.exists([key.to_string()])? {
+        return Err(Fault::Conflict("This request ID is already in use"));
+    }
+    Ok(())
+}
+
+fn validate_model(model: &str) -> Result<()> {
+    if model.is_empty()
+        || model.len() > 128
+        || !model
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+    {
+        return Err(Fault::Invalid("Invalid model name"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;
+
+impl Engine {
+    pub(crate) fn profile(&self, account: AccountState) -> Result<Profile> {
+        let (server, generation, main_space_id, model): (String, String, _, _) =
+            self.db.query_row(
+                "SELECT server_id,generation,main,model FROM profile",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )?;
+        Ok(Profile {
+            server_id: parse_uuid(&server)?,
+            generation: parse_uuid(&generation)?,
+            main_space_id,
+            model,
+            account,
+            features: vec![
+                "turns".into(),
+                "personal_spaces".into(),
+                "durable_approvals".into(),
+            ],
+        })
+    }
+
+    pub(crate) fn select_model(&mut self, model: String) -> Result<()> {
+        validate_model(&model)?;
+        self.db.execute("UPDATE profile SET model=?1", [model])?;
+        Ok(())
+    }
+
+    pub(crate) fn personal_space(&mut self, input: PersonalSpace) -> Result<Space> {
+        let name = input.name;
+        if name.is_empty()
+            || name.trim() != name
+            || name.len() > 64
+            || name.chars().any(char::is_control)
+        {
+            return Err(Fault::Invalid("Choose a name of up to 64 bytes"));
+        }
+        let intent = serde_json::to_string(&("personal_space", &name))?;
+        let tx = self.db.transaction()?;
+        if let Some(result) = receipts::prior(&tx, input.request_id, &intent)? {
+            return Ok(result);
+        }
+        unused(&tx, input.request_id)?;
+        if tx.execute(
+            "INSERT OR IGNORE INTO spaces(name) SELECT ?1 WHERE
+          (SELECT count(*) FROM spaces WHERE directory IS NULL) < ?2",
+            params![name, spaces::MAX_SPACES],
+        )? == 0
+        {
+            return Err(Fault::Conflict("Name in use or space limit reached"));
+        }
+        let space = Space {
+            id: tx.last_insert_rowid(),
+            name,
+        };
+        receipts::receipt(&tx, input.request_id, &intent, &space)?;
+        tx.commit()?;
+        Ok(space)
+    }
+}

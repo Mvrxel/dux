@@ -29,7 +29,9 @@ pub(crate) fn page(db: &mut Connection, space: i64, input: Read) -> Result<Page>
         next,
     } = spaces::window(&tx, space, input.focus, &input.entries)?;
     let mut messages = topics::recent(&tx, space, input.sequence.unwrap_or(0))?;
-    messages.retain(|part| order.contains(&part.message.run_id));
+    if input.focus.is_some() || spaces::project(&tx, space)?.is_some() {
+        messages.retain(|part| order.contains(&part.message.run_id));
+    }
     let tasks = (input.tasks != Some(tasks_revision))
         .then(|| tasks::list(&tx, space, false))
         .transpose()?;

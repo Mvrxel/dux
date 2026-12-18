@@ -24,6 +24,9 @@ impl Runner<'_> {
         depth: u8,
         readonly: bool,
     ) -> Output {
+        if !self.allowed(&name) {
+            return Err("Operation unavailable in this space".into());
+        }
         let builtin = BUILTINS.iter().find(|op| op.name == name);
         let detail = self.approval_detail(&name, &args, builtin, readonly)?;
         let scope = self.scope;

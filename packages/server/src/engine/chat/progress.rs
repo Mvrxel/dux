@@ -5,7 +5,7 @@ use crate::engine::{
     Engine, Fault, Result, code, events, live, save, schedule, spaces, tasks, topics,
 };
 use dux_protocol::{ActivityKind, Role, Run, RunId, Status};
-use rusqlite::Connection;
+use rusqlite::{Connection, params};
 use uuid::Uuid;
 
 impl Engine {
@@ -33,9 +33,34 @@ impl Engine {
                 )?;
                 None
             }
+            Progress::Proposal(step, usage) => {
+                chat.usage = usage;
+                crate::engine::approvals::propose(&tx, &mut run, step)?;
+                None
+            }
+            Progress::Opening => {
+                let message = chat.messages.last_mut().ok_or(Fault::Missing)?;
+                if !message.text.trim().is_empty()
+                    && tx.execute(
+                        "UPDATE turns SET opening=?2 WHERE run=?1 AND opening IS NULL",
+                        params![id.0, message.id.to_string()],
+                    )? == 1
+                {
+                    let space = spaces::owner(&tx, id)?.ok_or(Fault::Missing)?;
+                    topics::part(&tx, space, message, message.id)?;
+                    tx.execute(
+                        "DELETE FROM evidence WHERE rowid=(SELECT rowid FROM parts WHERE id=?1)",
+                        [message.id.to_string()],
+                    )?;
+                    message.id = Uuid::new_v4();
+                    message.text.clear();
+                    live::start(&tx, space, &run)?;
+                }
+                None
+            }
             Progress::Text(text) => {
                 if tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM tasks WHERE owner=?1)",
+                    "SELECT EXISTS(SELECT 1 FROM tasks t JOIN spaces s ON s.id=t.space WHERE t.owner=?1 AND s.directory IS NOT NULL)",
                     [id.0],
                     |r| r.get::<_, bool>(0),
                 )? {
@@ -63,12 +88,22 @@ impl Engine {
                 ))
             }
             Progress::Completed(usage) => {
-                if tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM tasks WHERE owner=?1 AND state='active')",
-                    [id.0],
-                    |r| r.get::<_, bool>(0),
-                )? {
-                    chat.messages.retain(|m| m.role == Role::User);
+                if let Some(task) = tasks::membership(&tx, id)?
+                    && tx
+                        .prepare("SELECT 1 FROM tasks WHERE owner=?1 AND state='active'")?
+                        .exists([id.0])?
+                {
+                    let space = spaces::owner(&tx, id)?.ok_or(Fault::Missing)?;
+                    if spaces::project(&tx, space)?.is_none() {
+                        let answer = chat.messages.last().ok_or(Fault::Missing)?;
+                        if answer.text.trim().is_empty() {
+                            return Err(Fault::Invalid("Expected a model answer"));
+                        }
+                        topics::part(&tx, space, answer, answer.id)?;
+                        tasks::terminal(&tx, task, "completed", &run.task)?;
+                    } else {
+                        chat.messages.retain(|m| m.role == Role::User);
+                    }
                 }
                 chat.usage = usage;
                 let label = match usage {
@@ -99,7 +134,10 @@ impl Engine {
             run.history.push(label);
         }
         save(&tx, &run)?;
-        if run.status != Status::Generating {
+        if !matches!(
+            run.status,
+            Status::Generating | Status::AwaitingApproval { .. }
+        ) {
             finish(&tx, &run)?;
         }
         tx.commit()?;
@@ -112,12 +150,16 @@ impl Engine {
 
     /// Marks every response a stopped server left running as interrupted.
     pub(in crate::engine) fn interrupt_chat(&mut self) -> Result<()> {
+        self.db.execute(
+            "UPDATE proposals SET progress='uncertain' WHERE progress='running'",
+            [],
+        )?;
         let pending = self
             .db
             .prepare(
                 "SELECT snapshot FROM runs WHERE state='generating' OR
                  (state='awaiting_approval' AND json_extract(snapshot,'$.chat') IS
-                 NOT NULL)",
+                 NOT NULL AND NOT EXISTS(SELECT 1 FROM proposals p WHERE p.run=runs.id AND p.state='pending'))",
             )?
             .query_map([], |r| r.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
