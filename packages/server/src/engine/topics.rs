@@ -37,7 +37,7 @@ pub(super) fn sequence(db: &Connection, space: i64) -> Result<i64> {
 }
 
 pub(super) fn part(db: &Connection, space: i64, message: &Message, group: Uuid) -> Result<()> {
-    db.execute(
+    let inserted = db.execute(
         "INSERT OR IGNORE INTO parts(id,space,run,group_id,message) VALUES(?1,?2,?3,?4,?5)",
         params![
             message.id.to_string(),
@@ -47,6 +47,9 @@ pub(super) fn part(db: &Connection, space: i64, message: &Message, group: Uuid) 
             serde_json::to_string(message)?
         ],
     )?;
+    if inserted != 0 {
+        super::live::part(db, space, message, group, db.last_insert_rowid())?;
+    }
     if let Some(target) = message.reply_to {
         db.execute("INSERT OR IGNORE INTO links(topic,part,task) SELECT topic,?1,task FROM links WHERE part=?2",
             params![message.id.to_string(),target.to_string()])?;

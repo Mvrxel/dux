@@ -239,6 +239,7 @@ impl Engine {
         }
         let tx = self.db.transaction()?;
         super::save(&tx, &run)?;
+        super::live::remove(&tx, run.id)?;
         if tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM code_runs WHERE parent=?1)",
             [scope.run.0],

@@ -120,7 +120,7 @@ async fn space_events(
     RawQuery(query): RawQuery,
 ) -> Result<Response> {
     let target = focus(query)?;
-    events(host, move |engine| engine.space(id, target)).await
+    events(host, Some(id), move |engine| engine.space(id, target)).await
 }
 
 async fn show(State(host): State<Host>, Path(id): Path<RunId>) -> Result<Json<Run>> {
@@ -137,25 +137,33 @@ async fn export(State(host): State<Host>, Path(id): Path<RunId>) -> Result<Strin
 
 pub(super) async fn events<T>(
     host: Host,
+    space: Option<i64>,
     read: impl Fn(&mut Engine) -> Result<T> + Copy + Send + 'static,
 ) -> Result<Response>
 where
     T: serde::Serialize + PartialEq + Send + 'static,
 {
     let changed = host.changed.subscribe();
+    let text = host.text.subscribe();
     let shutdown = host.shutdown.subscribe();
     let initial = host.engine.call(read).await?;
     let first = Event::default()
         .json_data(&initial)
         .map_err(|error| Fault::Storage(error.into()))?;
     let updates = stream::try_unfold(
-        (host, changed, shutdown, initial),
-        move |(host, mut changed, mut shutdown, current)| async move {
+        (host, changed, text, shutdown, initial),
+        move |(host, mut changed, mut text, mut shutdown, current)| async move {
             loop {
                 tokio::select! {
                     _ = shutdown.wait_for(|stopping| *stopping) => return Ok(None),
                     _ = changed.changed() => {}
+                    update = text.recv() => {
+                        if let Ok(id) = update && space.is_some_and(|s| s != id) {
+                            continue;
+                        }
+                    }
                 }
+                text = text.resubscribe();
                 let snapshot = host.engine.call(read).await.map_err(|error| {
                     std::io::Error::other(format!("Cannot refresh snapshot: {error:?}"))
                 })?;
@@ -163,7 +171,7 @@ where
                     let event = Event::default()
                         .json_data(&snapshot)
                         .map_err(std::io::Error::other)?;
-                    return Ok(Some((event, (host, changed, shutdown, snapshot))));
+                    return Ok(Some((event, (host, changed, text, shutdown, snapshot))));
                 }
             }
         },
@@ -177,6 +185,7 @@ where
 pub(crate) fn routes(host: Host, token: Uuid, accounts: Router) -> Router {
     let expected = format!("Bearer {token}");
     Router::new()
+        .merge(crate::live::routes())
         .nest("/v1/spaces/{space}", crate::orchestration::routes())
         .route("/v1/health", get(|| async { "dux" }))
         .route("/v1/spaces", post(open_space))
@@ -231,11 +240,11 @@ pub(crate) fn routes(host: Host, token: Uuid, accounts: Router) -> Router {
         .route("/v1/runs/{id}/handoff", get(export))
         .route(
             "/v1/runs/{id}/events",
-            get(|State(host), Path(id)| events(host, move |engine| engine.get(Some(id)))),
+            get(|State(host), Path(id)| events(host, None, move |engine| engine.get(Some(id)))),
         )
         .route(
             "/v1/events",
-            get(|State(host)| events(host, |engine| engine.get(None))),
+            get(|State(host)| events(host, None, |engine| engine.get(None))),
         )
         .route(
             "/v1/stop",

@@ -684,3 +684,39 @@ fn history_can_be_paged_and_an_older_task_can_be_followed_while_new_work_arrives
         first
     );
 }
+
+#[test]
+fn live_requires_authentication_and_negotiates_the_protocol_before_subscribing() {
+    let root = tempfile::tempdir().expect("private directory");
+    let home = root.path().join("profile");
+    let (_server, endpoint) = serve(&home);
+    let local = client(&home);
+    let view: dux_protocol::live::View =
+        serde_json::from_str(&cli(&home, &["live", "--space", "news"])).expect("CLI public view");
+    assert_eq!(view, local.live(view.focus).expect("subscribe").into_view());
+    assert!(view.history.is_empty());
+    assert!(local.timeline(view.focus, 0).is_err());
+    let request = |path: &str, token: Uuid, protocol: &str| {
+        agent()
+            .get(format!("http://127.0.0.1:{}/v1/{path}", endpoint.port))
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Connection", "Upgrade")
+            .header("Upgrade", "websocket")
+            .header("Sec-WebSocket-Version", "13")
+            .header("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+            .header("Sec-WebSocket-Protocol", protocol)
+            .call()
+            .expect("server must answer the handshake")
+            .status()
+    };
+    let protocol = dux_protocol::live::PROTOCOL;
+    for path in ["live?focus=1", "home?focus=1", "spaces/1/timeline?before=2"] {
+        assert_eq!(request(path, Uuid::new_v4(), protocol), 401);
+    }
+    assert_eq!(request("live?focus=1", endpoint.token, "unknown"), 400);
+    assert_eq!(
+        request("live?focus=1&after=0", endpoint.token, protocol),
+        400
+    );
+    assert_eq!(request("live?focus=999", endpoint.token, protocol), 404);
+}

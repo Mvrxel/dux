@@ -8,6 +8,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+flate2.workspace = true
+tungstenite.workspace = true
 dux-local.workspace = true
 dux-protocol.workspace = true
 serde.workspace = true

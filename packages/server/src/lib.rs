@@ -3,6 +3,7 @@ mod connectors;
 mod engine;
 mod execution;
 mod generation;
+mod live;
 mod orchestration;
 mod project;
 mod routes;
@@ -36,6 +37,8 @@ struct Host {
     code: std::sync::Arc<execution::Runtime>,
     provider: std::sync::Arc<dyn generation::ModelProvider>,
     engine: Worker<Engine>,
+    reader: Worker<Connection>,
+    text: tokio::sync::broadcast::Sender<i64>,
     changed: watch::Sender<()>,
     shutdown: watch::Sender<bool>,
 }
@@ -106,6 +109,7 @@ async fn run_server(
         .map_err(|error| format!("Cannot claim server lock: {error}"))?;
     let engine = Engine::open(Connection::open(home.join("dux.db"))?)
         .map_err(|e| format!("Cannot open the local database: {e:?}"))?;
+    let (reader, read_thread) = live::reader(&home.join("dux.db"))?;
     let connectors = connectors::Settings::load(home, &engine)?;
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let endpoint = Endpoint {
@@ -124,6 +128,8 @@ async fn run_server(
         provider: std::sync::Arc::new(provider),
         agent: std::sync::Arc::new(dux_agent::Dux),
         engine: Worker(queue),
+        reader,
+        text: tokio::sync::broadcast::channel(128).0,
         changed,
         shutdown,
     };
@@ -154,6 +160,9 @@ async fn run_server(
     thread
         .join()
         .map_err(|panic| format!("Workflow worker stopped unexpectedly: {panic:?}"))?;
+    tokio::task::spawn_blocking(move || read_thread.join())
+        .await?
+        .map_err(|panic| format!("Live reader stopped unexpectedly: {panic:?}"))?;
     std::fs::remove_file(home.join("server.json"))?;
     Ok(())
 }
