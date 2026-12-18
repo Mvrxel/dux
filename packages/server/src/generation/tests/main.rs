@@ -3,6 +3,25 @@ use super::*;
 mod approvals;
 use dux_protocol::{AccountState, Attention, Role, Turn};
 
+#[tokio::test]
+async fn astra_requests_use_medium_reasoning() {
+    fixture(|home, requests| {
+        let client = Client::discover(home).expect("connect");
+        let main = client.profile().expect("profile").main_space_id;
+        client.select_model("gpt-6.3-astra").expect("select Astra");
+        let receipt = client.turn(main, &Turn::new("Hello")).expect("send");
+        let call = requests.recv_timeout(WAIT).expect("model request");
+        assert_eq!(call.body.get("model"), Some(&json!("gpt-6.3-astra")));
+        assert_eq!(
+            call.body.pointer("/reasoning/effort"),
+            Some(&json!("medium"))
+        );
+        call.output.blocking_send(DONE).expect("reply");
+        wait(&client, receipt.run_id, |r| r.status == Status::Completed);
+    })
+    .await;
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn model_opening_survives_task_promotion_and_a_side_question_during_disconnect() {

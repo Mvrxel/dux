@@ -34,7 +34,8 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
     if !tx.prepare("SELECT 1 FROM profile")?.exists([])? {
         tx.execute("INSERT INTO spaces(name) VALUES('Main')", [])?;
         let main = tx.last_insert_rowid();
-        let model = std::env::var("DUX_MODEL").unwrap_or_else(|_| "gpt-5.4".into());
+        let model =
+            std::env::var("DUX_MODEL").unwrap_or_else(|_| crate::chatgpt::GPT_6_3_ASTRA.into());
         validate_model(&model)?;
         tx.execute(
             "INSERT INTO profile VALUES(1,?1,?2,?3,?4)",
