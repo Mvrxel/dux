@@ -1,3 +1,4 @@
+pub mod chat;
 pub mod chatgpt;
 
 use dux_local::{Endpoint, try_server_lock};
@@ -137,9 +138,7 @@ impl Client {
     }
 
     pub fn steer(&self, space: i64, id: RunId, steer: Steer) -> Result<Run> {
-        Ok(self
-            .post(&format!("spaces/{space}/runs/{id}/steer"), steer)?
-            .read_json()?)
+        self.chat(space).steer(id, &steer)
     }
 
     pub fn follow_space(
@@ -175,7 +174,7 @@ impl Client {
         let mut line = String::new();
         loop {
             line.clear();
-            if reader.by_ref().take(512 * 1024).read_line(&mut line)? == 0 {
+            if reader.by_ref().take(2 * 1024 * 1024).read_line(&mut line)? == 0 {
                 return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
             }
             if stop() {

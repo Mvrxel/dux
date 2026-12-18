@@ -94,7 +94,7 @@ impl Engine {
                 "Use up to 64 bytes of letters, digits, dots, - or _ for the space name",
             ));
         }
-        let tx = self.0.transaction()?;
+        let tx = self.db.transaction()?;
         tx.execute(
             "INSERT OR IGNORE INTO spaces(directory,name) VALUES(?1,'default')",
             [directory],
@@ -117,7 +117,7 @@ impl Engine {
     }
 
     pub fn space(&self, id: i64, focus: Option<RunId>) -> Result<SpaceSnapshot> {
-        let db = &self.0;
+        let db = &self.db;
         let path = directory(db, id)?;
         let mut spaces =
             db.prepare("SELECT id,name FROM spaces WHERE directory=?1 ORDER BY name")?;
@@ -185,12 +185,15 @@ impl Engine {
     }
 
     pub fn steer(&mut self, space: i64, id: RunId, input: Steer) -> Result<Run> {
-        if owner(&self.0, id)? != Some(space) {
+        if owner(&self.db, id)? != Some(space) {
             return Err(Fault::Missing);
         }
         let mut run = self.get(Some(id))?.ok_or(Fault::Missing)?;
+        if run.chat.is_some() {
+            return Err(Fault::Conflict("Cannot steer this response"));
+        }
         let key = input.request_id.to_string();
-        let tx = self.0.transaction()?;
+        let tx = self.db.transaction()?;
         let prior = tx
             .query_row(
                 "SELECT run_id,message FROM activity WHERE request_id=?1",

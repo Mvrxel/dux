@@ -152,6 +152,33 @@ Status shows the last verified grant and refreshes it near expiry. The model
 list comes from OpenAI. These commands do not send prompts or change the
 offline workflows.
 
+## Chat with a model
+
+Run `/models` after signing in. Use `/model NAME` with a listed slug to enable
+ChatGPT in this terminal. `/model off` returns to the local workflow. Each new
+terminal starts offline. A selected model sends new messages and recent
+completed chat turns in the same space to the Responses API using your plan.
+Offline handoffs stay local.
+
+The server stores the conversation in SQLite, sends `store: false` and
+`stream: true`, and commits text in batches before publishing snapshots.
+Up to eight responses can run concurrently in a profile. Requests beyond
+that return a busy error. A reply is limited to 32 KiB. A failed or interrupted
+reply keeps its partial text. Only a completion event marks a reply complete.
+The server uses `reqwest` for cancellable asynchronous HTTPS streams and
+keeps account access on the existing credential worker.
+
+```rust
+let space = client.open_space(&directory, "development")?;
+let chat = client.chat(space.id);
+let input = Prompt::new(model, "How do I run tests?");
+let task = chat.send(&input)?;
+```
+
+Retry the same input with its original request ID if the connection drops.
+Use `client.follow_space` for the latest text or `client.show(task.id)` to
+look up a specific task.
+
 ## Dev tools
 
 Press **F12** to toggle dev tools. Dev tools need at least 42 columns and 18
@@ -194,7 +221,8 @@ each package uses with `dependency-name.workspace = true`. Keep one root lockfil
 
 Opening dux starts one local server per profile. Quitting disconnects the
 terminal and leaves the server running. After a server restart, unfinished
-runs resume automatically.
+offline workflows resume automatically. The server marks active model requests
+interrupted to avoid repeating a paid call.
 
 On Unix, the default profile is `$XDG_STATE_HOME/dux` or `~/.local/state/dux`.
 On Windows it is `%LOCALAPPDATA%\dux`. Set `DUX_HOME` to an absolute private
@@ -225,6 +253,7 @@ Local clients send authenticated HTTP requests under `/v1`.
 | `POST /spaces` | Send an absolute `directory` and `name`. Returns a stable `id` and `name` and ensures the folder has a default space. |
 | `GET /spaces/{space}` | Read the space, names in this directory and the latest eight tasks with their activity. |
 | `GET /spaces/{space}/events` | Subscribe to the same snapshot over server-sent events. |
+| `POST /spaces/{space}/messages` | Send a UUID `request_id`, model slug `model` and `text`. Returns the saved run with its chat messages and attempt ID. |
 | `POST /spaces/{space}/runs` | Send `task`, `workflow` and a UUID `request_id`. Returns the run. |
 | `POST /spaces/{space}/runs/{id}/steer` | Send `text` and a UUID `request_id` to update an unfinished task. Returns the updated run. |
 

@@ -1,8 +1,10 @@
+mod chat;
+pub use chat::{Chat, Message, Prompt, Role};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use uuid::Uuid;
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(transparent)]
 pub struct RunId(pub i64);
 
@@ -30,6 +32,10 @@ pub struct Decision {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Status {
+    Generating,
+    Completed,
+    Failed,
+    Interrupted,
     Queued,
     Drafted,
     Revising,
@@ -42,6 +48,10 @@ pub enum Status {
 impl Status {
     pub fn label(self) -> &'static str {
         match self {
+            Self::Generating => "Responding",
+            Self::Completed => "Completed",
+            Self::Failed => "Failed",
+            Self::Interrupted => "Interrupted",
             Self::Queued => "Queued",
             Self::Drafted => "Drafted",
             Self::Revising => "Revising",
@@ -62,6 +72,8 @@ pub struct Run {
     pub status: Status,
     pub history: Vec<String>,
     pub draft: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat: Option<Chat>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -153,6 +165,10 @@ pub struct Steer {
 #[serde(rename_all = "snake_case")]
 pub enum ActivityKind {
     Started,
+    Generating,
+    Completed,
+    Failed,
+    Interrupted,
     Steered,
     Drafted,
     RevisionRequested,

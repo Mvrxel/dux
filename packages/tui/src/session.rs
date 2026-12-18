@@ -96,6 +96,17 @@ fn deliver(
         let mut retry = None;
         let result = Client::discover(home);
         let sent = match command {
+            Command::Prompt(space, prompt) => {
+                retry = Some(Retry {
+                    space,
+                    target: None,
+                    request: prompt.request_id,
+                    text: prompt.text.clone(),
+                });
+                result
+                    .and_then(|client| client.chat(space).send(&prompt))
+                    .map(|_| ())
+            }
             Command::Start(space, start) => {
                 retry = Some(Retry {
                     space,

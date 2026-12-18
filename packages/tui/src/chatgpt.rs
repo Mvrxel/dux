@@ -17,7 +17,8 @@ const SETTINGS: &str = "/settings";
 const THEME: &str = "/theme";
 const EXIT: &str = "/exit";
 const HELP: &str = "/ commands    Esc back";
-const LOCAL: [(&str, &str); 4] = [
+const LOCAL: [(&str, &str); 5] = [
+    ("/model NAME", "Enable chat · off to stop"),
     (SETTINGS, "Appearance"),
     (THEME, "Choose theme"),
     ("/spaces", "List spaces"),
@@ -222,6 +223,20 @@ pub(super) fn mount(
             cx.quit();
             return;
         }
+        if let Some(model) = value.strip_prefix("/model ") {
+            let model = model.trim();
+            if model.is_empty() || model.contains(char::is_whitespace) {
+                info.set_text("Use /model NAME or /model off");
+                return;
+            }
+            outbox.select_model(model);
+            hide();
+            chat_input.focus();
+            return;
+        }
+        if value == "/logout" {
+            outbox.select_model("off");
+        }
         if value == "/spaces" || value == "/space" {
             if let Some(page) = &outbox.state.borrow().snapshot {
                 let names = page
@@ -339,6 +354,7 @@ pub(super) fn mount(
         if chat.value().is_empty()
             && (matches!(text, EXIT | SETTINGS | THEME | "/space" | "/spaces")
                 || text.starts_with("/space ")
+                || text.starts_with("/model ")
                 || action(text).is_some())
         {
             pasted(cx, text);

@@ -8,7 +8,9 @@ mod settings;
 mod theme;
 
 use bubble::{Dots, shape};
-use dux_protocol::{ActivityKind, Decision, Entry, RunId, SpaceSnapshot, Start, Status, Steer};
+use dux_protocol::{
+    ActivityKind, Decision, Entry, Prompt, RunId, SpaceSnapshot, Start, Status, Steer,
+};
 use opentui::{
     prelude::{
         Align, Alignment, AnimationTick, App, Container, Custom, Easing, Edge, Input, Justify,
@@ -49,6 +51,7 @@ struct Retry {
 
 enum Command {
     Start(i64, Start),
+    Prompt(i64, Prompt),
     Decide { id: RunId, decision: Decision },
     Steer { space: i64, id: RunId, input: Steer },
     Switch(String),
@@ -57,6 +60,7 @@ enum Command {
 
 #[derive(Default)]
 struct State {
+    model: Option<String>,
     space: i64,
     snapshot: Option<Arc<SpaceSnapshot>>,
     navigating: bool,
@@ -115,6 +119,7 @@ struct Chat {
     example: View,
     body: ScrollBox,
     task: Text,
+    answer: Text,
     updates_toggle: Text,
     activity: activity::Activity,
     earlier: activity::Transcript,
@@ -236,7 +241,22 @@ impl Chat {
             }
             None => (),
         }
-        self.typing.show(!pending && decided.is_none());
+        let answer = run.chat.as_ref().map_or_else(String::new, |chat| {
+            let mut answer = chat.answer().to_owned();
+            if let Some(reason) = &chat.error {
+                if !answer.is_empty() {
+                    answer.push_str("\n\n");
+                }
+                answer.push_str(reason);
+            }
+            answer
+        });
+        self.answer.visible(!answer.is_empty()).set_text(answer);
+        self.typing.show(if run.chat.is_some() {
+            run.status == Status::Generating
+        } else {
+            !pending && decided.is_none()
+        });
     }
 }
 
@@ -266,6 +286,7 @@ struct Outbox {
     input: Input,
     arrow: Text,
     notice: Text,
+    mode: Text,
     state: Rc<RefCell<State>>,
     commands: mpsc::SyncSender<Command>,
     workflow: String,
@@ -280,6 +301,14 @@ fn style_arrow(theme: Theme, arrow: &Text, value: &str) {
 }
 
 impl Outbox {
+    fn select_model(&self, name: &str) {
+        let model = (name != "off").then(|| name.to_owned());
+        self.mode
+            .visible(model.is_some())
+            .set_text(format!("ChatGPT · {name}   /model off to disconnect chat"));
+        self.state.borrow_mut().model = model;
+    }
+
     fn set_input(&self, app: &App, value: &str) {
         self.input.set_value(value);
         style_arrow(app.theme(), &self.arrow, value);
@@ -353,8 +382,8 @@ impl Outbox {
             .as_ref()
             .filter(|r| r.space == space && r.target == state.reply && r.text == text)
             .map_or_else(Uuid::new_v4, |r| r.request);
-        let command = match (state.reply, state.pending(), answer(text)) {
-            (Some(id), _, _) => Command::Steer {
+        let command = match (state.reply, state.pending(), answer(text), &state.model) {
+            (Some(id), _, _, _) => Command::Steer {
                 space,
                 id,
                 input: Steer {
@@ -362,10 +391,18 @@ impl Outbox {
                     text: text.into(),
                 },
             },
-            (None, Some((id, approval)), Some(allow)) => Command::Decide {
+            (None, Some((id, approval)), Some(allow), _) => Command::Decide {
                 id,
                 decision: Decision { approval, allow },
             },
+            (_, _, _, Some(model)) => Command::Prompt(
+                space,
+                Prompt {
+                    request_id,
+                    model: model.clone(),
+                    text: text.to_owned(),
+                },
+            ),
             _ => Command::Start(
                 space,
                 Start {
@@ -375,7 +412,7 @@ impl Outbox {
                 },
             ),
         };
-        let latest = matches!(command, Command::Start(..))
+        let latest = matches!(command, Command::Start(..) | Command::Prompt(..))
             && state.snapshot.as_ref().is_some_and(|p| p.focus.is_some());
         drop(state);
         if self.post(command) {
@@ -539,6 +576,7 @@ fn mount_with_profile(
             .align(Alignment::Center),
     );
     let task = styles.text(app, "");
+    let answer = styles.text(app, "").visible(false);
     let task_row = bubble(&task);
 
     let updates_toggle = styles.muted(app, "").mouse_pointer(MousePointer::POINTER);
@@ -565,7 +603,9 @@ fn mount_with_profile(
         let arrow = arrow.clone();
         move |cx, value| style_arrow(cx.theme(), &arrow, value)
     });
+    let mode = styles.muted(app, "").margin_x(2).visible(false);
     let outbox = Rc::new(Outbox {
+        mode: mode.clone(),
         arrow: arrow.clone(),
         input: input.clone(),
         notice: notice.clone(),
@@ -651,6 +691,7 @@ fn mount_with_profile(
                 .child(&earlier.view)
                 .child(&task_row)
                 .child(&updates_toggle.align_self(Align::Start))
+                .child(&answer)
                 .child(&handoff)
                 .child(&decision_row)
                 .child(&result)
@@ -710,6 +751,7 @@ fn mount_with_profile(
         .min_height(0)
         .child(&welcome)
         .child(&body)
+        .child(&mode)
         .child(&notice)
         .child(&target)
         .child(&composer)
@@ -802,6 +844,7 @@ fn mount_with_profile(
         example,
         body: body.clone(),
         task,
+        answer,
         updates_toggle: updates_toggle.clone(),
         activity,
         earlier,
@@ -937,6 +980,7 @@ fn mount_with_profile(
             let mut state = state.borrow_mut();
             if !state.navigating
                 && let Some(entry) = state.current()
+                && entry.run.chat.is_none()
                 && !matches!(entry.run.status, Status::Approved | Status::Rejected)
             {
                 state.reply = Some(entry.run.id);
@@ -1032,8 +1076,28 @@ mod tests {
             history: vec!["Task accepted".into(), "Draft ready for approval".into()],
             workflow: "solo".into(),
             status,
+            chat: None,
             draft: "# Keep progress\n\n- [ ] Save".into(),
         }))
+    }
+
+    #[test]
+    fn model_selection_is_explicit_and_can_be_turned_off() {
+        let (app, sent) = chat(8);
+        show(&app, snapshot(None));
+        app.paste("/model example");
+        app.press("enter");
+        assert!(app.text().contains("ChatGPT · example"), "{}", app.text());
+        app.type_text("Hello");
+        app.press("enter");
+        assert!(
+            matches!(sent.try_recv(),Ok(Command::Prompt(1,p)) if p.text=="Hello" && p.model=="example")
+        );
+        app.paste("/model off");
+        app.press("enter");
+        app.type_text("Local");
+        app.press("enter");
+        assert_eq!(started(&sent).expect("offline task").task, "Local");
     }
 
     #[test]
@@ -1179,6 +1243,7 @@ mod tests {
                         status: Status::Approved,
                         history: vec![],
                         draft: String::new(),
+                        chat: None,
                     },
                     activity: vec![],
                 },
@@ -1282,6 +1347,7 @@ mod tests {
                     workflow: "solo".into(),
                     status: Status::Drafted,
                     draft: String::new(),
+                    chat: None,
                 })),
             );
             assert_eq!(find(&app, "Settings"), before);
