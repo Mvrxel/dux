@@ -78,6 +78,18 @@ fn action(value: &str) -> Option<(Command, &'static str)> {
     }
 }
 
+/// Whether pasted text is a command, so the palette opens with it instead of the composer.
+fn recognized(text: &str) -> bool {
+    matches!(
+        text,
+        EXIT | SETTINGS | THEME | "/space" | "/spaces" | "/cancel" | "/resume" | "/skills"
+    ) || ["/space ", "/model ", "/skill ", "/focus "]
+        .iter()
+        .any(|prefix| text.starts_with(prefix))
+        || super::code::accepts(text)
+        || action(text).is_some()
+}
+
 enum Reply {
     Waiting { url: String, hint: String },
     Notice(String),
@@ -448,18 +460,7 @@ pub(super) fn mount(
     let chat = composer.clone();
     composer.on_paste(move |cx, text| {
         let text = text.trim();
-        if chat.value().is_empty()
-            && (matches!(
-                text,
-                EXIT | SETTINGS | THEME | "/space" | "/spaces" | "/cancel" | "/resume"
-            ) || text.starts_with("/space ")
-                || text.starts_with("/model ")
-                || text.starts_with("/skill ")
-                || text == "/skills"
-                || text.starts_with("/focus ")
-                || super::code::accepts(text)
-                || action(text).is_some())
-        {
+        if chat.value().is_empty() && recognized(text) {
             pasted(cx, text);
             cx.stop_propagation();
         }
