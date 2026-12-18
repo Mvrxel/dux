@@ -1,5 +1,5 @@
 mod chat;
-pub use chat::{Chat, Message, Prompt, Role, SkillInfo};
+pub use chat::{Chat, Control, Message, Prompt, Role, SkillInfo, Usage};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use uuid::Uuid;
@@ -36,6 +36,7 @@ pub enum Status {
     Completed,
     Failed,
     Interrupted,
+    Cancelled,
     Queued,
     Drafted,
     Revising,
@@ -46,11 +47,28 @@ pub enum Status {
 }
 
 impl Status {
+    pub fn can_steer(self) -> bool {
+        matches!(
+            self,
+            Self::Generating
+                | Self::Queued
+                | Self::Drafted
+                | Self::Revising
+                | Self::Revised
+                | Self::AwaitingApproval { .. }
+        )
+    }
+
+    pub fn can_resume(self) -> bool {
+        matches!(self, Self::Cancelled | Self::Interrupted | Self::Failed)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Generating => "Responding",
             Self::Completed => "Completed",
             Self::Failed => "Failed",
+            Self::Cancelled => "Cancelled",
             Self::Interrupted => "Interrupted",
             Self::Queued => "Queued",
             Self::Drafted => "Drafted",
@@ -166,10 +184,13 @@ pub struct Steer {
 pub enum ActivityKind {
     Started,
     ContextLoaded,
+    Superseded,
+    Resumed,
     Generating,
     Completed,
     Failed,
     Interrupted,
+    Cancelled,
     Steered,
     Drafted,
     RevisionRequested,

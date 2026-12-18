@@ -17,7 +17,9 @@ const SETTINGS: &str = "/settings";
 const THEME: &str = "/theme";
 const EXIT: &str = "/exit";
 const HELP: &str = "/ commands    Esc back";
-const LOCAL: [(&str, &str); 6] = [
+const LOCAL: [(&str, &str); 8] = [
+    ("/cancel", "Stop the focused reply"),
+    ("/resume", "Start a new attempt"),
     ("/skills", "List · /skill NAME to use"),
     ("/model NAME", "Enable chat · off to stop"),
     (SETTINGS, "Appearance"),
@@ -227,6 +229,9 @@ pub(super) fn mount(
     let hide = hide_menu.clone();
     let chat_input = composer.clone();
     let list = commands_list.clone();
+    let selected = Rc::new(std::cell::Cell::new(None));
+    let target = Rc::clone(&selected);
+    let chat_state = Rc::clone(&outbox.state);
     input.on_submit(move |cx, value| {
         let value = value.trim();
         if matches!(value, SETTINGS | THEME) {
@@ -236,6 +241,25 @@ pub(super) fn mount(
         }
         if value == EXIT {
             cx.quit();
+            return;
+        }
+        if matches!(value, "/cancel" | "/resume") {
+            let Some((space, id, attempt)) = target.get() else {
+                info.set_text("Select a model response first.");
+                return;
+            };
+            let input = dux_protocol::Control::new(attempt);
+            let command = if value == "/cancel" {
+                super::Command::Cancel(space, id, input)
+            } else {
+                super::Command::Resume(space, id, input)
+            };
+            if outbox.post(command) {
+                hide();
+                chat_input.focus();
+            } else {
+                info.set_text("Busy. Try again.");
+            }
             return;
         }
         if let Some(skill) = value.strip_prefix("/skill ") {
@@ -370,6 +394,14 @@ pub(super) fn mount(
         let hint = hint.clone();
         let input = input.clone();
         move |app: &App, value: &str| {
+            let state = chat_state.borrow();
+            selected.set(state.current().and_then(|entry| {
+                entry
+                    .run
+                    .chat
+                    .as_ref()
+                    .map(|chat| (state.space, entry.run.id, chat.attempt_id))
+            }));
             panel.max_width(42).visible(true);
             body.visible(false);
             message.visible(false);
@@ -387,8 +419,10 @@ pub(super) fn mount(
     composer.on_paste(move |cx, text| {
         let text = text.trim();
         if chat.value().is_empty()
-            && (matches!(text, EXIT | SETTINGS | THEME | "/space" | "/spaces")
-                || text.starts_with("/space ")
+            && (matches!(
+                text,
+                EXIT | SETTINGS | THEME | "/space" | "/spaces" | "/cancel" | "/resume"
+            ) || text.starts_with("/space ")
                 || text.starts_with("/model ")
                 || text.starts_with("/skill ")
                 || text == "/skills"

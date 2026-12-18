@@ -70,6 +70,7 @@ impl Engine {
                 FROM runs, json_each(snapshot, '$.history') AS entry;",
         )?;
         spaces::schema(&db)?;
+        chat::schema(&db)?;
         let mut engine = Self {
             db,
             streams: Default::default(),

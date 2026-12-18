@@ -1,13 +1,13 @@
 use crate::{
     Engine, Fault, Host, Result,
-    engine::chat::{Generation, Progress},
+    engine::chat::{Command, Generation, Progress},
 };
 use axum::{
     Json,
     extract::{Path, State},
 };
 use dux_agent::{Action, Context, Input, ModelRequest};
-use dux_protocol::{Prompt, Run};
+use dux_protocol::{Control, Prompt, Run, RunId, Steer, Usage};
 use futures_util::future::BoxFuture;
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -18,7 +18,7 @@ pub(crate) trait ModelProvider: Send + Sync {
         model: &'a str,
         request: &'a ModelRequest,
         output: mpsc::Sender<String>,
-    ) -> BoxFuture<'a, Result<()>>;
+    ) -> BoxFuture<'a, Result<Option<Usage>>>;
 }
 
 pub(super) async fn send(
@@ -27,6 +27,33 @@ pub(super) async fn send(
     Json(input): Json<Prompt>,
 ) -> Result<Json<Run>> {
     host.submit(move |engine| engine.prompt(space, input)).await
+}
+
+pub(super) async fn steer(
+    State(host): State<Host>,
+    Path((space, id)): Path<(i64, RunId)>,
+    Json(input): Json<Steer>,
+) -> Result<Json<Run>> {
+    host.submit(move |engine| engine.control(space, id, Command::Steer(input)))
+        .await
+}
+
+pub(super) async fn cancel(
+    State(host): State<Host>,
+    Path((space, id)): Path<(i64, RunId)>,
+    Json(input): Json<Control>,
+) -> Result<Json<Run>> {
+    host.submit(move |engine| engine.control(space, id, Command::Cancel(input)))
+        .await
+}
+
+pub(super) async fn resume(
+    State(host): State<Host>,
+    Path((space, id)): Path<(i64, RunId)>,
+    Json(input): Json<Control>,
+) -> Result<Json<Run>> {
+    host.submit(move |engine| engine.control(space, id, Command::Resume(input)))
+        .await
 }
 
 impl Host {
@@ -90,8 +117,10 @@ impl Host {
         let work = async {
             let request = self.prepare(&job).await?;
             let (tx, mut rx) = mpsc::channel::<String>(32);
-            let mut answer = String::new();
-            let flush = async {
+            let host = &self;
+            let active = &job;
+            let flush = async move {
+                let mut answer = String::new();
                 while let Some(mut text) = rx.recv().await {
                     let until = tokio::time::Instant::now() + Duration::from_millis(40);
                     while text.len() < 4096 {
@@ -102,19 +131,20 @@ impl Host {
                         text.push_str(&delta);
                     }
                     answer.push_str(&text);
-                    self.persist(&job, Progress::Text(text)).await?;
+                    host.persist(active, Progress::Text(text)).await?;
                 }
-                Ok::<(), Fault>(())
+                Ok::<String, Fault>(answer)
             };
             let (result, saved) =
                 tokio::join!(self.provider.stream(&job.model, &request, tx), flush);
-            saved.and(result)?;
+            let answer = saved?;
+            let usage = result?;
             match self
                 .agent
                 .next(Input::Generated(&answer))
                 .map_err(|e| Fault::Invalid(e.0))?
             {
-                Action::Finish => Ok(()),
+                Action::Finish => Ok(usage),
                 Action::Generate(_) => Err(Fault::Invalid("Unexpected second model call.")),
             }
         };
@@ -124,7 +154,7 @@ impl Host {
             result = work => result,
         };
         let update = match result {
-            Ok(()) => Progress::Completed,
+            Ok(usage) => Progress::Completed(usage),
             Err(Fault::Provider(reason) | Fault::Conflict(reason) | Fault::Invalid(reason)) => {
                 Progress::Failed(reason)
             }

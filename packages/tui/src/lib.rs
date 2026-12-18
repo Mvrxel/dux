@@ -9,7 +9,7 @@ mod theme;
 
 use bubble::{Dots, shape};
 use dux_protocol::{
-    ActivityKind, Decision, Entry, Prompt, RunId, SpaceSnapshot, Start, Status, Steer,
+    ActivityKind, Control, Decision, Entry, Prompt, RunId, SpaceSnapshot, Start, Status, Steer,
 };
 use opentui::{
     prelude::{
@@ -53,6 +53,8 @@ struct Retry {
 enum Command {
     Start(i64, Start),
     Prompt(i64, Prompt),
+    Cancel(i64, RunId, Control),
+    Resume(i64, RunId, Control),
     Decide { id: RunId, decision: Decision },
     Steer { space: i64, id: RunId, input: Steer },
     Switch(String),
@@ -264,7 +266,14 @@ impl Chat {
 
 fn placeholder(width: f32, state: &State) -> &'static str {
     if state.reply.is_some() {
-        return "Add a step to this task";
+        return if state
+            .current()
+            .is_some_and(|entry| entry.run.chat.is_some())
+        {
+            "Update this task"
+        } else {
+            "Add a step to this task"
+        };
     }
     match (state.pending().is_some(), width < 38.0) {
         (true, true) => "y approve n reject",
@@ -1010,8 +1019,7 @@ fn mount_with_profile(
             let mut state = state.borrow_mut();
             if !state.navigating
                 && let Some(entry) = state.current()
-                && entry.run.chat.is_none()
-                && !matches!(entry.run.status, Status::Approved | Status::Rejected)
+                && entry.run.status.can_steer()
             {
                 state.reply = Some(entry.run.id);
                 outbox.input.focus();
@@ -1127,6 +1135,47 @@ mod tests {
                 matches!(sent.try_recv(),Ok(Command::Prompt(1,p)) if p.skills.iter().any(|name|name=="verify-dux")==selected)
             );
         }
+    }
+
+    #[test]
+    fn controls_use_the_attempt_visible_when_the_menu_opened() {
+        let (app, sent) = chat(8);
+        let attempt = Uuid::new_v4();
+        let show_attempt = |id, attempt_id, status| {
+            let mut task = Run {
+                id: RunId(id),
+                workflow: "chat".into(),
+                task: "Check login".into(),
+                status,
+                history: vec![],
+                draft: String::new(),
+                chat: None,
+            };
+            task.chat = Some(dux_protocol::Chat {
+                model: "test".into(),
+                skills: vec![],
+                attempt_id,
+                messages: vec![],
+                error: None,
+                usage: None,
+            });
+            show(&app, snapshot(Some(task)));
+            app.text()
+        };
+        show_attempt(1, attempt, Status::Generating);
+        app.press("/");
+        app.type_text("cancel");
+        show_attempt(2, Uuid::new_v4(), Status::Generating);
+        app.press("enter");
+        assert!(
+            matches!(sent.try_recv(),Ok(Command::Cancel(1,RunId(1),input)) if input.attempt_id==attempt)
+        );
+        show_attempt(1, attempt, Status::Interrupted);
+        app.paste("/resume");
+        app.press("enter");
+        assert!(
+            matches!(sent.try_recv(),Ok(Command::Resume(1,RunId(1),input)) if input.attempt_id==attempt)
+        );
     }
 
     #[test]

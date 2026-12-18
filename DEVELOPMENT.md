@@ -179,6 +179,35 @@ Retry the same input with its original request ID if the connection drops.
 Use `client.follow_space` for the latest text or `client.show(task.id)` to
 look up a specific task.
 
+### Steer, cancel and resume
+
+Sending a new question starts an independent task. To change one that is
+already responding, focus it and press **Ctrl+R**. The server saves the
+instruction, archives the partial reply, replaces the stream and ignores any
+late updates for the old attempt. The task keeps its number. Activity records
+attempt changes and token counts when the provider supplies them.
+
+`/cancel` stops the focused response. Its partial text stays in the space.
+`/resume` starts a fresh model request after cancellation, interruption or
+failure, using the same model, user instructions and selected skills. Each
+attempt reads current project instructions. Starting a new attempt may use
+more of your plan. A task allows up to 32 attempts, including the first one.
+
+```rust
+let revised = chat.steer(task.id, &Steer::new("Only the server tests"))?;
+if let Some(reply) = revised.chat {
+    let stop = Control::new(reply.attempt_id);
+    let stopped = chat.cancel(task.id, &stop)?;
+    let restart = Control::new(reply.attempt_id);
+    chat.resume(stopped.id, &restart)?;
+}
+```
+
+Retry the same control with the same request ID. The server rejects a
+new control for a superseded attempt. Closing a terminal leaves the server
+running. Restarting the server preserves partial replies and requires a
+deliberate resume.
+
 ### Project instructions and skills
 
 The server supplies the short [system prompt](packages/agent/src/prompt/system.md)
@@ -275,6 +304,8 @@ Local clients send authenticated HTTP requests under `/v1`.
 | `POST /spaces/{space}/messages` | Send up to eight optional `skills` by name, a UUID `request_id`, model slug `model` and `text`. Returns the saved run with its chat messages and attempt ID. |
 | `POST /spaces/{space}/runs` | Send `task`, `workflow` and a UUID `request_id`. Returns the run. |
 | `POST /spaces/{space}/runs/{id}/steer` | Send `text` and a UUID `request_id` to update an unfinished task. Returns the updated run. |
+| `POST /spaces/{space}/runs/{id}/cancel` | Send a UUID `request_id` and the current `attempt_id` to stop generation. |
+| `POST /spaces/{space}/runs/{id}/resume` | Send a new UUID `request_id` and the stopped `attempt_id` to begin a fresh attempt. |
 
 Both space reads accept `?focus=RUN_ID` to end the page at that task. The
 `previous` and `next` fields identify adjacent tasks outside the page. Omit

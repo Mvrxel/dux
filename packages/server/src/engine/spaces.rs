@@ -184,14 +184,8 @@ impl Engine {
         })
     }
 
-    pub fn steer(&mut self, space: i64, id: RunId, input: Steer) -> Result<Run> {
-        if owner(&self.db, id)? != Some(space) {
-            return Err(Fault::Missing);
-        }
-        let mut run = self.get(Some(id))?.ok_or(Fault::Missing)?;
-        if run.chat.is_some() {
-            return Err(Fault::Conflict("Cannot steer this response"));
-        }
+    pub(super) fn steer_offline(&mut self, mut run: Run, input: Steer) -> Result<Run> {
+        let id = run.id;
         let key = input.request_id.to_string();
         let tx = self.db.transaction()?;
         let prior = tx

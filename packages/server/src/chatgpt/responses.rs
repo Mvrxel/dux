@@ -1,5 +1,6 @@
 use super::{NOT_CONNECTED, Service};
 use crate::{Fault, Result, chat::ModelProvider, engine::chat::MAX_ANSWER};
+use dux_protocol::Usage;
 use futures_util::future::BoxFuture;
 use serde::Deserialize;
 use serde_json::json;
@@ -67,7 +68,7 @@ impl ModelProvider for Responses {
         model: &'a str,
         request: &'a dux_agent::ModelRequest,
         output: mpsc::Sender<String>,
-    ) -> BoxFuture<'a, Result<()>> {
+    ) -> BoxFuture<'a, Result<Option<Usage>>> {
         Box::pin(async move {
             let input: Vec<_> = request
                 .messages
@@ -82,7 +83,13 @@ impl ModelProvider for Responses {
                 .client
                 .post(&self.url)
                 .bearer_auth(self.access().await?)
-                .json(&json!({"model":model, "instructions":request.instructions, "input":input,"stream":true,"store":false}))
+                .json(&json!({
+                    "model": model,
+                    "instructions": request.instructions,
+                    "input": input,
+                    "stream": true,
+                    "store": false
+                }))
                 .send()
                 .await
                 .map_err(network)?;
@@ -105,9 +112,18 @@ struct Event {
     #[serde(rename = "type")]
     kind: String,
     delta: Option<String>,
+    response: Option<Summary>,
 }
 
-async fn consume(mut response: reqwest::Response, output: mpsc::Sender<String>) -> Result<()> {
+#[derive(Deserialize)]
+struct Summary {
+    usage: Option<Usage>,
+}
+
+async fn consume(
+    mut response: reqwest::Response,
+    output: mpsc::Sender<String>,
+) -> Result<Option<Usage>> {
     let mut line = Vec::new();
     let mut size = 0usize;
     while let Some(chunk) = response.chunk().await.map_err(network)? {
@@ -138,7 +154,9 @@ async fn consume(mut response: reqwest::Response, output: mpsc::Sender<String>) 
                             return Err(DISCONNECTED);
                         }
                     }
-                    "response.completed" if size > 0 => return Ok(()),
+                    "response.completed" if size > 0 => {
+                        return Ok(event.response.and_then(|r| r.usage));
+                    }
                     "response.completed" => {
                         return Err(Fault::Provider("The model returned no text."));
                     }

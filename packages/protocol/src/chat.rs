@@ -56,6 +56,7 @@ pub struct Chat {
     pub attempt_id: Uuid,
     pub messages: Vec<Message>,
     pub error: Option<String>,
+    pub usage: Option<Usage>,
 }
 
 impl Chat {
@@ -71,4 +72,26 @@ impl Chat {
 pub struct SkillInfo {
     pub name: String,
     pub description: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Control {
+    pub request_id: Uuid,
+    pub attempt_id: Uuid,
+}
+
+impl Control {
+    pub fn new(attempt_id: Uuid) -> Self {
+        Self {
+            request_id: Uuid::new_v4(),
+            attempt_id,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Usage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
 }

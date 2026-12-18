@@ -1,5 +1,5 @@
 use super::{Client, Result};
-use dux_protocol::{Prompt, Run, RunId, SkillInfo, Steer};
+use dux_protocol::{Control, Prompt, Run, RunId, SkillInfo, Steer};
 
 pub struct Chat<'a> {
     client: &'a Client,
@@ -28,6 +28,20 @@ impl Chat<'_> {
         Ok(self
             .client
             .get(&format!("spaces/{}/skills", self.space))?
+            .read_json()?)
+    }
+
+    pub fn cancel(&self, id: RunId, input: &Control) -> Result<Run> {
+        Ok(self
+            .client
+            .post(&format!("spaces/{}/runs/{id}/cancel", self.space), input)?
+            .read_json()?)
+    }
+
+    pub fn resume(&self, id: RunId, input: &Control) -> Result<Run> {
+        Ok(self
+            .client
+            .post(&format!("spaces/{}/runs/{id}/resume", self.space), input)?
             .read_json()?)
     }
 
