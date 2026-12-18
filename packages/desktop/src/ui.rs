@@ -1,9 +1,10 @@
 mod composer;
+mod details;
 mod icons;
 mod transcript;
 mod work;
 
-use super::{Command, State, Work};
+use super::{Command, Inspection, Reply, State, Work};
 use icons::*;
 use rune::{
     Color, Cx, El, Icon, ScrollSpec, TextEdit, TextStyle, Tx, col, el, icon, row, spacer, text,
@@ -100,15 +101,21 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             ),
         );
     }
-    if let Some(id) = s.steer {
+    if let Some(reply) = &s.reply {
+        let target = match reply {
+            Reply::Steer(id) => format!("Adding instructions to run #{id}"),
+            Reply::Quote(_, excerpt) => format!("Replying to “{excerpt}”"),
+        };
         bottom = bottom.child(
             row()
                 .items_center()
                 .gap(8.0)
-                .child(note(&format!("Replying to task #{id}")))
+                .w_full()
+                .child(icon(&REPLY, 15.0).color(color(ACCENT)))
+                .child(note(&target).shrink().min_w(0.0).truncate())
                 .child(
                     tool("stop-reply", "Cancel reply", &CLOSE)
-                        .on_press(|s: &mut State| s.steer = None),
+                        .on_press(|s: &mut State| s.reply = None),
                 ),
         );
     }
@@ -165,12 +172,12 @@ fn header(s: &State) -> El {
     let mut right = row().w(84.0).justify_end();
     if s.work.is_none() {
         right = right.child(
-            button("work", "Open Work")
+            button("details", "Open details")
                 .gap(7.0)
                 .px(11.0)
-                .child(label("Work"))
+                .child(label("Details"))
                 .child(icon(&WORK, 18.0).color(color(MUTED)))
-                .on_press(|s: &mut State| s.work = Some(Work::Tasks)),
+                .on_press(|s: &mut State| s.work = Some(Work::Details)),
         );
     }
     row()
@@ -211,6 +218,7 @@ fn welcome() -> El {
                 .on_press(move |s: &mut State, tx: &mut Tx| {
                     if !s.pending && s.input.text.is_empty() {
                         s.input = TextEdit::new(example);
+                        s.begin_draft();
                         tx.focus("composer", false);
                     }
                 }),

@@ -26,6 +26,7 @@ fn connected() -> (State, mpsc::Receiver<Command>) {
     state.session = Some(Session {
         commands,
         models: mpsc::sync_channel(1).0,
+        inspect: mpsc::sync_channel(1).0,
         events: mpsc::sync_channel(1).1,
     });
     (state, queue)
@@ -147,7 +148,7 @@ fn a_press_in_progress_cannot_approve_a_replacement_draft() {
 fn returning_to_latest_cannot_turn_a_reply_into_an_independent_task() {
     let (mut state, queue) = connected();
     state.page.focus = Some(RunId(7));
-    state.steer = Some(RunId(7));
+    state.reply = Some(Reply::Steer(RunId(7)));
     state.input = TextEdit::new("Keep the reply attached");
     state.post(Command::Browse(1, None));
     assert!(queue.try_recv().is_err());
@@ -162,6 +163,8 @@ fn picking_a_server_model_uses_its_slug_and_keeps_the_draft() {
     let (mut ui, queue) = review(Uuid::new_v4());
     ui.update(|s, _| s.input = TextEdit::new("Check the output"));
     ui.frame(0.02);
+    ui.click("details");
+    ui.frame(0.4);
     ui.click("model");
     ui.update(|s, tx| {
         s.receive(
@@ -224,4 +227,138 @@ fn opening_work_from_the_command_menu_keeps_a_targeted_draft() {
     });
     assert!(matches!(queue.try_recv(), Ok(Command::Send(message, _))
         if message.target == Some(RunId(7)) && message.text == "Add a test"));
+}
+
+fn published(id: Uuid, sequence: i64) -> SpaceSnapshot {
+    let mut snapshot = page(1);
+    snapshot.sequence = sequence;
+    let message = dux_protocol::Message {
+        id,
+        run_id: RunId(9),
+        role: dux_protocol::Role::Assistant,
+        reply_to: None,
+        text: "Safari passed too.".into(),
+    };
+    snapshot.messages.push(dux_protocol::ChatPart {
+        group_id: id,
+        task_ids: vec![],
+        topic_ids: vec![],
+        message: message.clone(),
+    });
+    snapshot.entries.push(Entry {
+        run: Run {
+            id: message.run_id,
+            workflow: dux_protocol::workflow::CHAT.into(),
+            status: Status::Completed,
+            task: "Check login".into(),
+            history: vec![],
+            draft: String::new(),
+            chat: Some(dux_protocol::Chat {
+                model: "test-model".into(),
+                skills: vec![],
+                attempt_id: Uuid::new_v4(),
+                messages: vec![message],
+                error: None,
+                usage: None,
+            }),
+        },
+        activity: vec![],
+    });
+    snapshot
+}
+
+#[test]
+fn quoted_reply_keeps_its_anchor_and_draft_context_across_updates_and_retry() {
+    let (mut state, queue) = connected();
+    let seen = Uuid::new_v4();
+    state.page = published(seen, 11);
+    state.model = Some("test-model".into());
+    let mut ui = Runtime::new(
+        state,
+        ui::view,
+        (780.0, 620.0),
+        Env {
+            system_dark: true,
+            scale: 1.0,
+        },
+    );
+    ui.frame(0.0);
+    ui.click(&format!("quote-{seen}"));
+    ui.update(|s, tx| {
+        s.input = TextEdit::new("Which version?");
+        s.edited(tx);
+        s.receive(Event::Live(published(Uuid::new_v4(), 12)), tx);
+        s.send(tx);
+    });
+    let (message, key) = next_send(&queue);
+    assert_eq!(message.target, None);
+    assert_eq!(message.reply_to, Some(seen));
+    assert_eq!(
+        message.attention,
+        Some(Attention {
+            message_id: Some(seen),
+            seen_through: 11
+        })
+    );
+    ui.update(|s, tx| {
+        s.receive(Event::Done(Err("connection lost".into())), tx);
+        s.receive(Event::Live(published(Uuid::new_v4(), 15)), tx);
+        s.send(tx);
+    });
+    assert_eq!(next_send(&queue), (message, key));
+    ui.update(|s, tx| {
+        s.receive(Event::Done(Ok(None)), tx);
+        s.input = TextEdit::new("One more thing");
+        s.send(tx);
+    });
+    let (fresh, _) = next_send(&queue);
+    assert_eq!(fresh.reply_to, None);
+    assert_eq!(
+        fresh
+            .attention
+            .expect("new draft must capture context")
+            .seen_through,
+        15
+    );
+}
+
+fn next_send(queue: &mpsc::Receiver<Command>) -> (Message, Uuid) {
+    queue
+        .try_recv()
+        .ok()
+        .and_then(|command| match command {
+            Command::Send(message, request) => Some((message, request)),
+            _ => None,
+        })
+        .expect("a single message should have been queued")
+}
+
+#[test]
+fn quoting_in_local_mode_requires_a_model_and_keeps_the_draft() {
+    let (mut state, queue) = connected();
+    let mut tx = Tx::default();
+    let target = Uuid::new_v4();
+    state.page = published(target, 7);
+    state.reply = Some(Reply::Quote(target, "Safari passed too.".into()));
+    state.input = TextEdit::new("Which browser?");
+    state.send(&mut tx);
+    assert!(matches!(state.menu, Some(Menu::Models)));
+    assert!(queue.try_recv().is_err());
+    state.choose_model(Some("test-model".into()), &mut tx);
+    state.send(&mut tx);
+    let (message, _) = next_send(&queue);
+    assert_eq!(message.text, "Which browser?");
+    assert_eq!(message.reply_to, Some(target));
+}
+
+#[test]
+fn stale_inspector_data_cannot_replace_the_open_panel() {
+    let (mut state, _) = connected();
+    state.requested = Some(Query::Details);
+    let old = Query::Task { id: 1, revision: 3 };
+    state.receive(
+        Event::Inspected(old, Err("stale".into())),
+        &mut Tx::default(),
+    );
+    assert!(state.inspection.is_none());
 }

@@ -28,23 +28,33 @@ The server keeps working.
 ## Desktop
 
 The window opens to one conversation for the project. Use `dux --space NAME`
-to open a named space. Click **Work** to slide out the task list on the right.
-Search filters the tasks in the current view. Select one to inspect its activity.
-In narrow windows the panel covers the conversation. Click **×** or press
-**Esc** to return to your draft.
+to open a named space. **Details** opens a panel on the right. On narrow
+windows it covers the conversation. Close it with **×** or **Esc** to
+return to your draft.
+
+- **Details** lets you choose a model and shows the space's routines and
+  recent topics when available. Token counts cover the displayed runs with
+  reported usage. They do not measure your remaining subscription allowance.
+- **Work** lists server tasks by goal and standalone runs in the current
+  view. Search filters this list. Choose a row to open **Activity**.
+- **Activity** shows a run's history or a task's summary, recent events and
+  workflow steps. Select a coordinator or worker to focus its run.
 
 Each window starts in **Local** mode. Try the sample handoff or type a goal.
-Press **Enter** to send and **Shift+Enter** for a new line. The reply arrow
-adds instructions to an unfinished task. The clock opens its activity.
+Press **Enter** to send and **Shift+Enter** for a new line. Use the arrow on
+an unfinished handoff to add instructions. The clock opens its activity.
 Review the draft or operation before choosing **Approve** or **Reject**.
 Click a collapsed `handoff.md` to read it again.
 
-For model chat, run `dux login` in a shell. Click **Select model** in the
-composer to choose a model available to your account. Choose **Local** to
-return to offline tasks. Replies keep the original task's model.
+For model chat, run `dux login` in a shell. Choose a model in **Details**
+or type `/model`. Choose **Local** to return to offline tasks.
+Hover over a recent public message or tab to its reply arrow to quote
+that specific message. A quoted reply uses the selected model and leaves
+existing work running. To change a worker's instructions, focus the worker
+and use its instruction arrow.
 Use **Stop** and **Resume** on a model response to control that attempt.
 
-Click **Commands** or type `/` at the start of a message. Keep typing to filter,
+Click **+** or type `/` at the start of a message. Keep typing to filter,
 use **↑** and **↓** to select a command, then press **Enter** or **Tab**.
 Press **Esc** to dismiss the list. Start a message with `//` to send a literal
 leading slash.
@@ -53,7 +63,7 @@ leading slash.
 | --- | --- |
 | `/model` | Choose a model. Use `/model NAME` for a known slug or `/model off` for local tasks. |
 | `/work` | Open the task list. |
-| `/focus ID` | Open a task by number. |
+| `/focus ID` | Open a run by number. |
 | `/latest` | Return to the latest tasks. |
 
 ### Verify the desktop

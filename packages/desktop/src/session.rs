@@ -1,6 +1,9 @@
 use crate::Result;
 use dux_client::Client;
-use dux_protocol::{Account, Control, Decision, Model, Prompt, RunId, SpaceSnapshot, Start, Steer};
+use dux_protocol::{
+    Account, Attention, Control, Decision, Model, Prompt, RunId, Scheduled, SpaceSnapshot, Start,
+    Steer, Task, Topic,
+};
 use rune::Waker;
 use std::{
     path::{Path, PathBuf},
@@ -15,6 +18,8 @@ pub struct Message {
     pub space: i64,
     pub target: Option<RunId>,
     pub model: Option<String>,
+    pub reply_to: Option<Uuid>,
+    pub attention: Option<Attention>,
     pub text: String,
 }
 
@@ -34,6 +39,8 @@ impl Command {
                     space,
                     target,
                     model,
+                    reply_to,
+                    attention,
                     text,
                 } = message;
                 if let Some(id) = target {
@@ -41,8 +48,8 @@ impl Command {
                 } else if let Some(model) = model {
                     client.chat(space).send(&Prompt {
                         request_id,
-                        reply_to: None,
-                        attention: None,
+                        reply_to,
+                        attention,
                         delivery: None,
                         model,
                         text,
@@ -78,12 +85,41 @@ pub enum Event {
     Live(SpaceSnapshot),
     Offline,
     Models(Result<Vec<Model>>),
+    Inspected(Query, Result<Inspection>),
     Done(Result<Option<SpaceSnapshot>>),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Query {
+    Details,
+    Task { id: i64, revision: i64 },
+}
+
+pub enum Inspection {
+    Details {
+        topics: Vec<Topic>,
+        routines: Vec<Scheduled>,
+    },
+    Task(Task),
+}
+
+impl Query {
+    fn load(self, client: &Client, space: i64) -> Result<Inspection> {
+        let tasks = client.tasks(space);
+        Ok(match self {
+            Self::Details => Inspection::Details {
+                topics: tasks.topics()?,
+                routines: client.code(space).schedules()?,
+            },
+            Self::Task { id, .. } => Inspection::Task(tasks.get(id)?),
+        })
+    }
 }
 
 pub struct Session {
     pub commands: SyncSender<Command>,
     pub models: SyncSender<()>,
+    pub inspect: SyncSender<Query>,
     pub events: Receiver<Event>,
 }
 
@@ -97,6 +133,7 @@ impl Session {
     pub fn start(home: PathBuf, initial: Selection, wake: Waker) -> Self {
         let (commands, queue) = mpsc::sync_channel::<Command>(1);
         let (models, requests) = mpsc::sync_channel(1);
+        let (inspect, reads) = mpsc::sync_channel::<Query>(1);
         let (send, events) = mpsc::sync_channel(4);
         let (select, changes) = mpsc::sync_channel(1);
         let emit = move |event| -> Result<()> {
@@ -107,6 +144,16 @@ impl Session {
         let listen = emit.clone();
         let profile = home.clone();
         thread::spawn(move || follow(&profile, initial, changes, listen));
+        let panel = emit.clone();
+        let profile = home.clone();
+        thread::spawn(move || {
+            for query in reads {
+                let result = Client::discover(&profile).and_then(|c| query.load(&c, initial.0));
+                if panel(Event::Inspected(query, result)).is_err() {
+                    break;
+                }
+            }
+        });
         // A provider lookup can take 35 seconds. Keep the command queue available.
         let catalog = emit.clone();
         let profile = home.clone();
@@ -134,6 +181,7 @@ impl Session {
         Self {
             commands,
             models,
+            inspect,
             events,
         }
     }

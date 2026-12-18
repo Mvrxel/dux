@@ -36,7 +36,7 @@ impl Action {
         match self {
             Self::Model => "Choose a model",
             Self::Work => "View tasks",
-            Self::Focus => "Open a task by number",
+            Self::Focus => "Open a run by number",
             Self::Latest => "Back to latest",
         }
     }
@@ -45,7 +45,7 @@ impl Action {
 impl State {
     pub fn model_label(&self) -> &str {
         let Some(slug) = self.model.as_deref() else {
-            return "Select model";
+            return "Local";
         };
         if let Catalog::Ready(models) = &self.catalog
             && let Some(found) = models.iter().find(|m| m.slug == slug)
@@ -59,11 +59,17 @@ impl State {
         if matches!(self.menu, Some(Menu::Commands(_))) && self.input.text == "/" {
             self.input.clear();
         }
+        let focus = if self.menu == Some(Menu::Models) {
+            "model"
+        } else {
+            "composer"
+        };
         self.menu = None;
-        tx.focus("composer", false);
+        tx.focus(focus, false);
     }
 
     pub fn open_models(&mut self) {
+        self.work = Some(Work::Details);
         self.menu = Some(Menu::Models);
         if matches!(self.catalog, Catalog::Loading) {
             return;
@@ -81,14 +87,17 @@ impl State {
 
     pub fn choose_model(&mut self, slug: Option<String>, tx: &mut Tx) {
         self.model = slug;
+        self.error = None;
         self.close_menu(tx);
+        self.close_work();
+        tx.focus("composer", false);
     }
 
     fn available(&self) -> impl Iterator<Item = Action> {
         [Action::Model, Action::Work, Action::Focus, Action::Latest]
             .into_iter()
             .filter(|action| match action {
-                Action::Model => self.steer.is_none(),
+                Action::Model => !self.steering(),
                 Action::Latest => self.page.focus.is_some(),
                 Action::Focus | Action::Work => true,
             })
@@ -125,6 +134,7 @@ impl State {
     }
 
     pub fn edited(&mut self, _: &mut Tx) {
+        self.begin_draft();
         self.menu = self.prefix().map(|_| Menu::Commands(0));
     }
 
@@ -181,11 +191,11 @@ impl State {
         let value = value.trim();
         self.error = None;
         match (name, value) {
-            ("/model" | "/models", "") if self.steer.is_none() => {
+            ("/model" | "/models", "") if !self.steering() => {
                 self.input.clear();
                 self.choose_command(Action::Model, tx)
             }
-            ("/model", slug) if self.steer.is_none() && !slug.contains(char::is_whitespace) => {
+            ("/model", slug) if !self.steering() && !slug.contains(char::is_whitespace) => {
                 let model = (slug != "off").then(|| slug.to_owned());
                 self.input.clear();
                 self.choose_model(model, tx);
@@ -200,7 +210,7 @@ impl State {
             }
             ("/focus", number) => {
                 let Some(id) = number.parse::<i64>().ok().filter(|n| *n > 0) else {
-                    self.error = Some("Enter a task number, for example /focus 2.".into());
+                    self.error = Some("Enter a run number, for example /focus 2.".into());
                     return true;
                 };
                 self.input.clear();

@@ -276,14 +276,14 @@ def desktop(binary):
         project.mkdir()
         env = dict(os.environ, DUX_HOME=home)
 
-        def capture(name, *keys, steps=(), size="1120x760", absent=()):
+        def capture(name, *keys, steps=(), size="1120x760", absent=(), at=1.1):
             png = output / f"{name}.png"
             tree = output / f"{name}.json"
             args = [binary, "--size", size, "--snap", png, "--tree", tree]
             if steps:
                 path = output / f"{name}.input.json"
                 path.write_text(json.dumps(steps, indent=2))
-                args.extend(["--script", path, "--at", "1.1"])
+                args.extend(["--script", path, "--at", str(at)])
             session.log(f"Capture {name} at {size} with {', '.join(keys)}")
             subprocess.run(args, cwd=project, env=env, check=True, timeout=30)
             snapshot = json.loads(tree.read_text())
@@ -311,46 +311,84 @@ def desktop(binary):
                     steps=[tap("commands"), write("fo", 0.35)], size="390x620")
             capture("keyboard", "work-panel", "open-2", absent=["command-list"],
                     steps=[write("/"), key("Down", 0.35), key("Enter", 0.45)])
-            result = capture("keyboard-return", "work", absent=["work-panel"], steps=[
+            result = capture("keyboard-return", "details", absent=["work-panel"], steps=[
                 write("/work"), key("Enter", 0.34), key("Escape", 0.67), write("Back", 0.8)])
             if not any(e.get("key") == "composer" and e.get("text") == "Back"
                        for e in result["elements"]):
                 raise SystemExit("Escape did not return typing to the composer")
             capture("focused", "latest", "toggle-1", steps=[
                 tap("commands"), tap("command-focus", 0.35), write("1", 0.5), key("Enter", 0.6)])
-            capture("models", "models", "local", "model-info", steps=[tap("model")])
+            capture("details", "details-view", "model", "work", "activity-tab", steps=[tap("details")])
+            capture("models", "models", "local", "model-info", steps=[tap("details"), tap("model", 0.4)])
+            capture("narrow-models", "models", "local", "model-info", size="360x400",
+                    steps=[write("/model"), key("Enter", 0.4)])
             draft = "Check on both platforms"
-            result = capture("selected", "composer", absent=["models"], steps=[
-                write(draft), tap("model", 0.4), tap("local", 0.75)])
+            result = capture("selected", "composer", absent=["models", "work-panel"], steps=[
+                write(draft, 0.05), tap("details", 0.18), tap("model", 0.49), tap("local", 0.75)])
             field = next(e for e in result["elements"] if e.get("key") == "composer")
             if field["text"] != draft or not field["focused"] or field["inert"]:
                 raise SystemExit("Choosing a model lost the draft or focus")
 
         def check_work():
+            work = [tap("details", 0.05), tap("work", 0.35)]
             panel = capture("work", "work-panel", "open-1", "open-2", "search-tasks",
-                            steps=[tap("work")])
+                            steps=work)
             rects = {e["key"]: e["rect"] for e in panel["elements"] if e.get("key")}
             if abs(rects["chat"][2] - rects["work-panel"][0]) > 1:
                 raise SystemExit("Work should open to the right of the conversation")
-            search = [tap("work"), tap("search-tasks", 0.45), write("release", 0.55)]
+            search = [*work, tap("search-tasks", 0.45), write("release", 0.55)]
             capture("search", "open-2", absent=["open-1"], steps=search)
-            capture("detail", "work-panel", "events-2", "all-tasks",
+            capture("detail", "work-panel", "events-2", "work",
                     steps=[*search, tap("open-2", 0.7)])
             capture("narrow-work", "work-panel", "events-2", size="390x620",
-                    steps=[tap("work"), tap("open-2", 0.48)])
+                    steps=[*work, tap("open-2", 0.48)])
             for name, size, close in [
-                ("closed", "1120x760", tap("close-work", 0.75)),
-                ("narrow-closed", "390x620", {"t": 0.75, "type": "key", "name": "Escape"}),
+                ("closed", "1120x760", tap("close-work", 0.98)),
+                ("narrow-closed", "390x620", key("Escape", 0.98)),
             ]:
                 draft = "Keep this draft"
-                result = capture(name, "composer", "work", size=size, absent=["work-panel"],
-                                 steps=[tap("reply-2"), write(draft), tap("work", 0.32),
-                                        tap("search-tasks", 0.6), write("release", 0.65), close])
+                result = capture(name, "composer", "details", size=size, absent=["work-panel"], at=1.4,
+                                 steps=[tap("reply-2"), write(draft), tap("details", 0.32),
+                                        tap("work", 0.62), tap("search-tasks", 0.74),
+                                        write("release", 0.85), close])
                 fields = {e.get("key"): e for e in result["elements"]}
-                if (not any(e.get("text") == "Replying to task #2" for e in result["elements"])
+                if (not any(e.get("text") == "Adding instructions to run #2" for e in result["elements"])
                         or fields["composer"]["text"] != draft
                         or not fields["composer"]["focused"]):
                     raise SystemExit(f"Closing Work lost reply text, target or focus in {name}")
+
+        def check_task():
+            path = f"spaces/{space['id']}"
+            goal = "Check login"
+            summary = "Internal check passed"
+            replies = ["Login works again.", "Safari passed too."]
+            run = json.loads(session.api(f"{path}/code", {
+                "op": "eval", "request_id": str(uuid.uuid4()), "input": {},
+                "source": 'await tasks.create({goal:"Check login"}); '
+                          'return tasks.complete({summary:"Internal check passed", '
+                          'reply:["Login works again.", "Safari passed too."]})',
+            }))
+            wait_run(run["id"], "completed")
+            page = json.loads(session.api(path))
+            task = next(t for t in page["tasks"] if t["goal"] == goal)
+            parts = [m for m in page["messages"] if m["reply_to"] == task["origin"]]
+            if [m["text"] for m in parts] != replies:
+                raise SystemExit("Missing public reply parts on the server")
+            quote = f"quote-{parts[-1]['id']}"
+            chat = capture("task-chat", quote)
+            lines = [e.get("text", "") for e in chat["elements"]]
+            if any(lines.count(t) != 1 for t in replies) or any(summary in t for t in lines):
+                raise SystemExit("The chat mixed public replies with private activity")
+            capture("quoted", "stop-reply", steps=[tap(quote), write("Which version?")])
+            capture("topics", f"topic-{task['topics'][0]}", steps=[tap("details")])
+            open_task = f"task-open-{task['id']}"
+            work = [tap("details"), tap("work", 0.39)]
+            capture("tasks", open_task, steps=work, absent=[f"open-{run['id']}"])
+            detail = capture("task-activity", f"task-activity-{task['id']}",
+                             steps=[*work, tap(open_task, 0.6)])
+            if (not any(e.get("text") == summary for e in detail["elements"])
+                    or not any(e.get("key", "").startswith("task-event-") for e in detail["elements"])):
+                raise SystemExit("Missing task summary or events in Activity")
 
         def wait_run(number, state):
             def ready():
@@ -363,8 +401,8 @@ def desktop(binary):
 
         try:
             session.log(f"Launch {binary} in a private desktop profile")
-            capture("empty", "composer", "model", "commands", "example", "work",
-                    absent=["work-panel", "models", "command-list"])
+            capture("empty", "composer", "commands", "example", "details",
+                    absent=["work-panel", "model", "models", "command-list"])
             if session.api("health") != "dux":
                 raise SystemExit("Unexpected response from the dux health check")
             space = json.loads(session.api("spaces", {"directory": str(project), "name": "default"}))
@@ -417,6 +455,7 @@ def desktop(binary):
                     raise SystemExit("Missing operation details before approval")
                 capture("completed", f"updates-{number}", steps=[tap(allow)])
                 wait_run(number, "completed")
+                check_task()
         finally:
             session.stop_server()
     print(f"Passed. Evidence in {output}")

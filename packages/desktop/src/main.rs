@@ -3,10 +3,10 @@ mod session;
 mod ui;
 
 use dux_client::Client;
-use dux_protocol::{RunId, SpaceSnapshot};
+use dux_protocol::{Attention, RunId, SpaceSnapshot};
 use picker::{Catalog, Menu};
 use rune::{AppSpec, Key, KeyEvent, TextEdit, Tx, Waker};
-use session::{Command, Event, Message, Session, selection};
+use session::{Command, Event, Inspection, Message, Query, Session, selection};
 use std::{env, path::PathBuf};
 use uuid::Uuid;
 
@@ -14,8 +14,15 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>
 
 #[derive(Clone, Copy, PartialEq)]
 enum Work {
+    Details,
     Tasks,
-    Activity(RunId),
+    Activity(Option<RunId>),
+    Task(i64),
+}
+
+enum Reply {
+    Steer(RunId),
+    Quote(Uuid, String),
 }
 
 struct State {
@@ -28,8 +35,11 @@ struct State {
     catalog: Catalog,
     search: TextEdit,
     work: Option<Work>,
+    requested: Option<Query>,
+    inspection: Option<Result<Inspection>>,
     expanded_handoff: Option<RunId>,
-    steer: Option<RunId>,
+    reply: Option<Reply>,
+    attention: Option<Attention>,
     model: Option<String>,
     pending: bool,
     sending: bool,
@@ -51,8 +61,11 @@ impl State {
             catalog: Catalog::Idle,
             search: TextEdit::default(),
             work: None,
+            requested: None,
+            inspection: None,
             expanded_handoff: None,
-            steer: None,
+            reply: None,
+            attention: None,
             model: None,
             pending: false,
             sending: false,
@@ -77,11 +90,73 @@ impl State {
             self.receive(event, tx);
             changed = true;
         }
+        self.inspect_panel();
         if std::mem::take(&mut self.focus_input) {
             tx.focus("composer", false);
             changed = true;
         }
         changed
+    }
+
+    fn inspect_panel(&mut self) {
+        let query = match self.work {
+            Some(Work::Details) => Some(Query::Details),
+            Some(Work::Task(id)) => {
+                self.page
+                    .tasks
+                    .iter()
+                    .find(|t| t.id == id)
+                    .map(|task| Query::Task {
+                        id,
+                        revision: task.revision,
+                    })
+            }
+            _ => None,
+        };
+        if self.requested == query {
+            return;
+        }
+        self.inspection = None;
+        self.requested = None;
+        if let Some(query) = query
+            && let Some(session) = &self.session
+        {
+            match session.inspect.try_send(query) {
+                Ok(()) => self.requested = Some(query),
+                Err(std::sync::mpsc::TrySendError::Full(_)) => (),
+                Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
+                    self.requested = Some(query);
+                    self.inspection = Some(Err("Reopen dux to load details.".into()));
+                }
+            }
+        }
+    }
+
+    fn steering(&self) -> bool {
+        matches!(self.reply, Some(Reply::Steer(_)))
+    }
+
+    fn begin_draft(&mut self) {
+        let text = self.input.text.trim_start();
+        if text.is_empty() || (text.starts_with('/') && !text.starts_with("//")) {
+            self.attention = None;
+        } else if self.attention.is_none() {
+            self.attention = Some(Attention {
+                message_id: self
+                    .page
+                    .messages
+                    .iter()
+                    .rev()
+                    .find(|part| {
+                        self.page
+                            .entries
+                            .iter()
+                            .any(|e| e.run.id == part.message.run_id)
+                    })
+                    .map(|part| part.message.id),
+                seen_through: self.page.sequence,
+            });
+        }
     }
 
     fn receive(&mut self, event: Event, tx: &mut Tx) {
@@ -93,6 +168,11 @@ impl State {
                 }
             }
             Event::Offline => self.offline = true,
+            Event::Inspected(query, result) => {
+                if self.requested == Some(query) {
+                    self.inspection = Some(result);
+                }
+            }
             Event::Models(result) => {
                 self.catalog = match result {
                     Ok(models) => Catalog::Ready(models),
@@ -107,7 +187,7 @@ impl State {
                     Ok(Some(page)) => {
                         self.page = page;
                         self.offline = false;
-                        self.steer = None;
+                        self.reply = None;
                         self.close_work();
                         self.menu = None;
                         tx.scroll_to_bottom("messages");
@@ -115,8 +195,12 @@ impl State {
                     Ok(None) if sending => {
                         self.retry = None;
                         self.input.clear();
-                        self.steer = None;
+                        let quoted = matches!(self.reply.take(), Some(Reply::Quote(..)));
+                        self.attention = None;
                         self.focus_input = true;
+                        if quoted && self.page.focus.is_some() {
+                            self.post(Command::Browse(self.page.space.id, None));
+                        }
                         tx.scroll_to_bottom("messages");
                     }
                     Ok(None) => (),
@@ -130,7 +214,7 @@ impl State {
             return;
         }
         if matches!(command, Command::Browse(..))
-            && self.steer.is_some()
+            && self.reply.is_some()
             && !self.input.text.is_empty()
         {
             self.error = Some("Send or clear your reply before browsing other tasks.".into());
@@ -154,22 +238,38 @@ impl State {
         if self.pending || self.submit_command(tx) {
             return;
         }
+        self.begin_draft();
         let text = self.input.text.trim();
         if text.is_empty() {
             return;
         }
-        if self.steer.is_none() && self.page.focus.is_some() {
+        if self.reply.is_none() && self.page.focus.is_some() {
             self.error = Some("Return to the latest tasks to send a new message.".into());
             return;
         }
+        let (target, reply_to) = match self.reply {
+            Some(Reply::Steer(id)) => (Some(id), None),
+            Some(Reply::Quote(id, _)) => {
+                if self.model.is_none() {
+                    self.error = Some("Choose a model to reply to a message.".into());
+                    self.open_models();
+                    return;
+                }
+                (None, Some(id))
+            }
+            None => (None, None),
+        };
+        let model = if target.is_none() {
+            self.model.clone()
+        } else {
+            None
+        };
         let message = Message {
             space: self.page.space.id,
-            target: self.steer,
-            model: if self.steer.is_none() {
-                self.model.clone()
-            } else {
-                None
-            },
+            target,
+            reply_to,
+            attention: model.as_ref().and(self.attention.clone()),
+            model,
             text: text.strip_prefix('/').unwrap_or(text).to_owned(),
         };
         let request_id = self
@@ -183,6 +283,9 @@ impl State {
 
     fn close_work(&mut self) {
         self.work = None;
+        if self.menu == Some(Menu::Models) {
+            self.menu = None;
+        }
         self.search.clear();
         self.focus_input = true;
     }
@@ -196,7 +299,7 @@ impl State {
         } else if self.work.is_some() {
             self.close_work();
         } else {
-            self.steer = None;
+            self.reply = None;
             self.error = None;
         }
         tx.focus("composer", false);

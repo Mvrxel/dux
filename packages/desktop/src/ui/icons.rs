@@ -51,9 +51,9 @@ pub static LAYERS: Icon = line(
     "layers",
     r#"<path d="m12 3 10 5-10 5L2 8l10-5ZM2 12l10 5 10-5M2 16l10 5 10-5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>"#,
 );
-pub static SLASH: Icon = line(
-    "slash",
-    r#"<rect x="3" y="3" width="18" height="18" rx="5" stroke="currentColor" stroke-width="1.7"/><path d="m14 7-4 10" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>"#,
+pub static PLUS: Icon = line(
+    "plus",
+    r#"<path d="M12 4v16M4 12h16" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>"#,
 );
 pub static CLOCK: Icon = line(
     "history",
