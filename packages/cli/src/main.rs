@@ -1,3 +1,4 @@
+mod code;
 mod daemon;
 mod login;
 
@@ -21,6 +22,12 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<()> {
+    if env::args_os()
+        .nth(1)
+        .is_some_and(|s| s == "--internal-code-worker")
+    {
+        return dux_codemode::worker();
+    }
     let args = Command::new("dux")
         .version(env!("CARGO_PKG_VERSION"))
         .about("Open dux in a directory.")
@@ -31,6 +38,7 @@ fn run() -> Result<()> {
         .arg(arg!(--space <NAME> "Open or create a named space in this directory"))
         .args_conflicts_with_subcommands(true)
         .disable_help_subcommand(true)
+        .subcommands(code::commands())
         .subcommand(
             Command::new("login")
                 .visible_alias("connect")
@@ -63,7 +71,7 @@ fn run() -> Result<()> {
         Some(("status", _)) => println!("{}", client.account()?),
         Some(("models", _)) => println!("{}", dux_client::chatgpt::model_list(&client.models()?)),
         Some(("logout", _)) => println!("{}", client.logout()?),
-        Some((name, _)) => return Err(format!("unknown command {name}").into()),
+        Some((name, options)) => code::run(&client, name, options)?,
         None => {
             let directory = env::current_dir()?;
             let name = args

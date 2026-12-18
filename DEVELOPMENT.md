@@ -225,6 +225,113 @@ skills and Activity stay out of the model input. The server records source
 names in Activity and keeps the original instructions on disk. Selecting a
 skill supplies text only. It cannot run commands or grant permissions.
 
+## Code Mode
+
+On Linux, dux exposes one model tool named `dux.code`. Its input is a JavaScript
+function body with top-level `await` and `return`. Use the same runtime from the
+terminal without a model or sign-in.
+
+```sh
+dux code 'return api()'
+dux code 'return api("fs.patch")'
+dux code 'const file = await fs.read(input.path ?? "README.md"); return file.text.length'
+```
+
+The last command prints the length of the text and a run number. In the
+terminal UI, use **Ctrl+T** to inspect Activity. Open `/calls` to see the source,
+operation states, call IDs and returned JSON for the focused run. Use
+`/save length` to save the most recent successful top-level call, or
+`/save length CALL_ID` for a specific call. This copies the exact source
+already stored on the server. It takes no additional model request.
+
+### Private and shared scripts
+
+```sh
+dux calls RUN_ID
+dux save CALL_ID length
+dux run length@1 --input '{"path":"Cargo.toml"}'
+dux publish length@1
+dux run project:length --space qa
+dux scripts
+```
+
+Use the run number and call UUID from your session. Each private version lives
+in the current Space. Retrying the same save returns the original version.
+Publishing creates `.dux/scripts/length.js` in the project and leaves existing
+edits intact. Commit the file to share it. A `project:` reference reads the
+current file at execution time. Inspect project scripts before running them.
+
+The terminal accepts `/scripts`, `/publish length@1` and
+`/run project:length {"path":"Cargo.toml"}`. In a Code Mode call, use
+`await scripts.run("length@1", {path:"Cargo.toml"})`. Direct runs, including
+scheduled runs, use no model tokens unless the script explicitly starts
+model work. A chat request can still use tokens to generate code and respond.
+
+### Schedules and agents
+
+```sh
+dux schedule length@1 '0 9 * * 1-5' --timezone Europe/Warsaw --notify on_change
+dux schedules
+dux runs
+dux unschedule SCHEDULE_ID
+```
+
+Schedules pin a private version. Cron uses five fields and defaults to UTC.
+The server must be running. Missed ticks coalesce into one run when the server
+returns. A schedule cannot overlap itself. The default `on_failure` posts a
+failed run to chat. `on_change` shows the first result and subsequent changes.
+Use `always` or `never` for unconditional behavior. Approval requests remain
+visible. To inspect a quiet run, use `/runs` and `/focus ID`.
+
+```js
+const worker = await agent.spawn({ task: "Check login on Safari" })
+await worker.steer("Include private browsing")
+return await worker.result()
+```
+
+A dux child inherits the current model. Supply `model` for a standalone script,
+or use `harness: "codex"` for an installed, authenticated CLI in ephemeral
+read-only mode. Both can consume credits. The server records the child number
+in the parent's Activity. Focus it and press **Ctrl+R** to steer it directly.
+A later call in the same parent can use `agent.result(id)` or
+`agent.steer(id, text)`. A child continues independently when the client
+disconnects. A steered external process restarts with the updated instructions.
+
+### Execution and permissions
+
+dux prewarms one QuickJS process and retires it after a single invocation.
+The worker uses a Linux syscall allowlist, a 32 MiB JavaScript heap, a CPU
+limit and a three-second timeout between host calls. The host checks each
+operation. A single call supports up to 64 operations including nested scripts.
+Source is limited to 32 KiB and results to 16 KiB. Chat attempts are bounded
+to 12 model steps and 16 top-level calls.
+
+- `fs.read`, `fs.glob` and `fs.search` work under the project root. Reads use
+  Linux `openat2` and reject links and the dux profile. Search and glob skip
+  hidden entries, build output and dependency directories. Results are
+  bounded to 100 matches. Use `skills.list()` and `skills.load(name)` to
+  inspect the configured skill roots.
+- `fs.patch(path, replacementText, {expectedHash: file.hash})` replaces an
+  existing text file after approval and a fresh check of the hash from
+  `fs.read`. `shell.exec(command)` starts an approved command in the project
+  with the server user's OS permissions and a minimal environment. A shell
+  command can access files outside the project and use the network. Inspect
+  the exact command and the repository code it invokes before approving.
+- Operations requested by JavaScript that patch files, run shell commands,
+  manage schedules or start or steer agents require a fresh decision.
+  Approvals are single-use. Cancelling or steering a model attempt retires
+  its pending decision. A restart interrupts active attempts and preserves
+  uncertain effects for inspection. Check the workspace before rerunning.
+  Direct scripts can be cancelled and run again explicitly with new input.
+- The server stores source, inputs and returned data locally. Keep secrets
+  out of them. A completed tool call sends its bounded result or error and
+  call ID back to the model. Intermediate file contents stay local unless
+  returned. A model can choose to return sensitive data from a project.
+  Only use chat in directories you trust.
+
+See the [plugin SDK](packages/codemode/sdk/README.md) for a typed read-only
+extension, an example and installation instructions.
+
 ## Dev tools
 
 Press **F12** to toggle dev tools. Dev tools need at least 42 columns and 18
@@ -253,6 +360,7 @@ checked and tested on its own, for example with `cargo test -p dux-server`.
 | [packages/agent](packages/agent) | `dux-agent` | Pure agent decisions and bounded context construction |
 | [packages/cli](packages/cli) | `dux` | Commands, server startup and live integration tests |
 | [packages/client](packages/client) | `dux-client` | HTTP requests and live subscriptions |
+| [packages/codemode](packages/codemode) | `dux-codemode` | Sandboxed JavaScript worker, message format and plugin SDK |
 | [packages/local](packages/local) | `dux-local` | Profile paths, locks and server discovery files |
 | [packages/protocol](packages/protocol) | `dux-protocol` | Shared command and snapshot types |
 | [packages/server](packages/server) | `dux-server` | HTTP routes, execution, approvals and SQLite |
@@ -302,6 +410,15 @@ Local clients send authenticated HTTP requests under `/v1`.
 | `GET /spaces/{space}/events` | Subscribe to the same snapshot over server-sent events. |
 | `GET /spaces/{space}/skills` | List skill names and descriptions. |
 | `POST /spaces/{space}/messages` | Send up to eight optional `skills` by name, a UUID `request_id`, model slug `model` and `text`. Returns the saved run with its chat messages and attempt ID. |
+| `POST /spaces/{space}/code` | Send a UUID `request_id`, optional JSON `input`, and either `op: "eval"` with `source` or `op: "run"` with `script`. Returns the saved run. |
+| `GET /spaces/{space}/code` | List the 64 most recent script and child IDs, including silent runs. |
+| `GET /spaces/{space}/runs/{id}/calls` | Inspect the 16 most recent calls, their originating messages, parent calls, source, elapsed time, operations and results. |
+| `GET /spaces/{space}/scripts` | List private versions and project references. |
+| `POST /spaces/{space}/scripts` | Save a successful call with `from` (call UUID) and `name`. |
+| `POST /spaces/{space}/scripts/publish` | Create the project file for a private `script` reference. |
+| `GET /spaces/{space}/schedules` | List active schedules and next timestamps in Unix seconds. |
+| `POST /spaces/{space}/schedules` | Send `request_id`, `script`, `cron`, and optional `input`, `timezone` and `notify`. |
+| `POST /spaces/{space}/schedules/{id}/remove` | Disable future occurrences. |
 | `POST /spaces/{space}/runs` | Send `task`, `workflow` and a UUID `request_id`. Returns the run. |
 | `POST /spaces/{space}/runs/{id}/steer` | Send `text` and a UUID `request_id` to update an unfinished task. Returns the updated run. |
 | `POST /spaces/{space}/runs/{id}/cancel` | Send a UUID `request_id` and the current `attempt_id` to stop generation. |
@@ -310,7 +427,7 @@ Local clients send authenticated HTTP requests under `/v1`.
 Both space reads accept `?focus=RUN_ID` to end the page at that task. The
 `previous` and `next` fields identify adjacent tasks outside the page. Omit
 `focus` to return to the newest tasks. The server stores activity and state
-together before publishing. Activity IDs order the events, and `at` is UTC.
+together before publishing. Activity IDs order the events, and `at` is UTC. A page includes the latest 96 events per task.
 Clients can skip snapshots and reconnect to the current page. Reuse a request
 ID for retries of the same operation. Tasks and follow-ups are single lines
 of up to 512 UTF-8 bytes each.

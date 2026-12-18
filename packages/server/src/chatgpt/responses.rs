@@ -1,9 +1,13 @@
 use super::{NOT_CONNECTED, Service};
-use crate::{Fault, Result, chat::ModelProvider, engine::chat::MAX_ANSWER};
+use crate::{
+    Fault, Result,
+    chat::{Completion, ModelProvider},
+    engine::chat::MAX_ANSWER,
+};
 use dux_protocol::Usage;
 use futures_util::future::BoxFuture;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
@@ -68,9 +72,9 @@ impl ModelProvider for Responses {
         model: &'a str,
         request: &'a dux_agent::ModelRequest,
         output: mpsc::Sender<String>,
-    ) -> BoxFuture<'a, Result<Option<Usage>>> {
+    ) -> BoxFuture<'a, Result<Completion>> {
         Box::pin(async move {
-            let input: Vec<_> = request
+            let mut input: Vec<_> = request
                 .messages
                 .iter()
                 .map(|message| {
@@ -79,6 +83,15 @@ impl ModelProvider for Responses {
                     })
                 })
                 .collect();
+            input.extend_from_slice(&request.continuation);
+            let tools = if cfg!(target_os = "linux") {
+                vec![
+                    json!({"type":"namespace","name":"dux","description":"Run code in the project.",
+                    "tools":[{"type":"custom","name":"code","description":dux_agent::CODE}]}),
+                ]
+            } else {
+                Vec::new()
+            };
             let response = self
                 .client
                 .post(&self.url)
@@ -87,6 +100,8 @@ impl ModelProvider for Responses {
                     "model": model,
                     "instructions": request.instructions,
                     "input": input,
+                    "tools": tools,
+                    "include":["reasoning.encrypted_content"],
                     "stream": true,
                     "store": false
                 }))
@@ -118,12 +133,15 @@ struct Event {
 #[derive(Deserialize)]
 struct Summary {
     usage: Option<Usage>,
+    #[serde(default)]
+    output: Vec<Value>,
+    status: Option<String>,
 }
 
 async fn consume(
     mut response: reqwest::Response,
     output: mpsc::Sender<String>,
-) -> Result<Option<Usage>> {
+) -> Result<Completion> {
     let mut line = Vec::new();
     let mut size = 0usize;
     while let Some(chunk) = response.chunk().await.map_err(network)? {
@@ -154,12 +172,7 @@ async fn consume(
                             return Err(DISCONNECTED);
                         }
                     }
-                    "response.completed" if size > 0 => {
-                        return Ok(event.response.and_then(|r| r.usage));
-                    }
-                    "response.completed" => {
-                        return Err(Fault::Provider("The model returned no text."));
-                    }
+                    "response.completed" => return complete(event.response, size),
                     "response.failed" | "response.incomplete" | "error" => {
                         return Err(Fault::Provider("The model could not finish this reply."));
                     }
@@ -170,4 +183,48 @@ async fn consume(
         }
     }
     Err(DISCONNECTED)
+}
+
+fn complete(summary: Option<Summary>, size: usize) -> Result<Completion> {
+    let summary = summary.unwrap_or(Summary {
+        usage: None,
+        output: vec![],
+        status: None,
+    });
+    if summary.status.as_deref().is_some_and(|s| s != "completed") {
+        return Err(INVALID);
+    }
+    let mut calls = Vec::new();
+    for item in &summary.output {
+        match item.get("type").and_then(Value::as_str) {
+            Some("message" | "reasoning") => continue,
+            Some("custom_tool_call")
+                if item.get("name").and_then(Value::as_str) == Some("code")
+                    && item.get("namespace").is_none_or(|v| v == "dux")
+                    && item.get("status").is_none_or(|v| v == "completed") => {}
+            _ => return Err(INVALID),
+        }
+        let id = item
+            .get("call_id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty() && s.len() <= 256)
+            .ok_or(INVALID)?;
+        let source = item
+            .get("input")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty() && s.len() <= dux_codemode::SOURCE_LIMIT)
+            .ok_or(INVALID)?;
+        calls.push(dux_agent::CodeCall {
+            id: id.into(),
+            source: source.into(),
+        });
+    }
+    if size == 0 && calls.is_empty() {
+        return Err(Fault::Provider("The model returned no text."));
+    }
+    Ok(Completion {
+        usage: summary.usage,
+        items: summary.output,
+        calls,
+    })
 }

@@ -1,5 +1,6 @@
 pub mod chat;
 pub mod chatgpt;
+pub mod code;
 
 use dux_local::{Endpoint, try_server_lock};
 use dux_protocol::{Decision, OpenSpace, Run, RunId, Space, SpaceSnapshot, Start, Status, Steer};

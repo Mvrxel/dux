@@ -1,5 +1,6 @@
 mod chat;
 mod chatgpt;
+mod code;
 mod engine;
 mod project;
 
@@ -41,6 +42,7 @@ impl<S> Clone for Worker<S> {
 #[derive(Clone)]
 struct Host {
     agent: std::sync::Arc<dyn dux_agent::Agent>,
+    code: std::sync::Arc<code::Runtime>,
     provider: std::sync::Arc<dyn chat::ModelProvider>,
     engine: Worker<Engine>,
     changed: watch::Sender<()>,
@@ -261,6 +263,31 @@ fn routes(host: Host, token: Uuid, accounts: Router) -> Router {
         .route("/v1/spaces/{space}/events", get(space_events))
         .route("/v1/spaces/{space}/skills", get(project::skills))
         .route("/v1/spaces/{space}/messages", post(chat::send))
+        .route(
+            "/v1/spaces/{space}/code",
+            post(code::api::execute)
+                .get(code::api::runs)
+                .layer(DefaultBodyLimit::max(96 * 1024)),
+        )
+        .route("/v1/spaces/{space}/runs/{id}/calls", get(code::api::calls))
+        .route(
+            "/v1/spaces/{space}/scripts",
+            get(code::api::scripts).post(code::api::save),
+        )
+        .route(
+            "/v1/spaces/{space}/scripts/publish",
+            post(code::api::publish),
+        )
+        .route(
+            "/v1/spaces/{space}/schedules",
+            get(code::api::schedules)
+                .post(code::api::schedule)
+                .layer(DefaultBodyLimit::max(32 * 1024)),
+        )
+        .route(
+            "/v1/spaces/{space}/schedules/{id}/remove",
+            post(code::api::unschedule),
+        )
         .route("/v1/spaces/{space}/runs", post(start_in))
         .route("/v1/spaces/{space}/runs/{id}/steer", post(chat::steer))
         .route("/v1/spaces/{space}/runs/{id}/cancel", post(chat::cancel))
@@ -330,17 +357,16 @@ async fn run_server(
     let thread = std::thread::spawn(move || run_engine(engine, receiver, worker));
     let (accounts, account_worker, provider) =
         chatgpt::routes(home, url).map_err(|e| format!("Cannot start model provider: {e:?}"))?;
-    let router = routes(
-        Host {
-            provider: std::sync::Arc::new(provider),
-            agent: std::sync::Arc::new(dux_agent::Dux),
-            engine: Worker(queue),
-            changed,
-            shutdown,
-        },
-        endpoint.token,
-        accounts,
-    );
+    let host = Host {
+        code: std::sync::Arc::new(code::Runtime::new(home).await?),
+        provider: std::sync::Arc::new(provider),
+        agent: std::sync::Arc::new(dux_agent::Dux),
+        engine: Worker(queue),
+        changed,
+        shutdown,
+    };
+    let scheduler = tokio::spawn(host.clone().schedule_loop());
+    let router = routes(host, endpoint.token, accounts);
     endpoint.publish(home)?;
     axum::serve(listener, router)
         .with_graceful_shutdown(async move {
@@ -349,6 +375,7 @@ async fn run_server(
             }
         })
         .await?;
+    scheduler.await?;
     account_worker.await?;
     thread
         .join()

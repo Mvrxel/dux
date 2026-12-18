@@ -91,15 +91,28 @@ impl Activity {
         let run = &entry.run;
         self.title
             .set_text(format!("Activity   #{}  ·  {}", run.id, run.workflow));
-        self.hint.set_text(if run.status.can_resume() {
-            "/resume  New attempt    Esc  Close"
-        } else if run.status == dux_protocol::Status::Generating {
-            "Ctrl+R  Steer    /cancel  Stop"
-        } else if run.status.can_steer() {
-            "Ctrl+R  Steer    Ctrl+P / N  Browse"
-        } else {
-            "Ctrl+P / N  Browse   Esc  Close"
-        });
+        self.hint.set_text(
+            if run.workflow == "script" && run.status == dux_protocol::Status::Generating {
+                "/cancel  Stop   /calls  Inspect"
+            } else if run.status == dux_protocol::Status::Completed
+                && entry
+                    .activity
+                    .iter()
+                    .any(|e| e.kind == ActivityKind::CodeFinished)
+            {
+                "/calls  Inspect    /save NAME"
+            } else if run.workflow == "script" {
+                "/calls  Inspect    Esc  Close"
+            } else if run.status.can_resume() {
+                "/resume  New attempt    Esc  Close"
+            } else if run.status == dux_protocol::Status::Generating {
+                "Ctrl+R  Steer    /cancel  Stop"
+            } else if run.status.can_steer() {
+                "Ctrl+R  Steer    Ctrl+P / N  Browse"
+            } else {
+                "Ctrl+P / N  Browse   Esc  Close"
+            },
+        );
         let mut lines = Vec::new();
         for event in &entry.activity {
             let time = event.at.get(11..19).unwrap_or(&event.at);

@@ -17,7 +17,7 @@ const SETTINGS: &str = "/settings";
 const THEME: &str = "/theme";
 const EXIT: &str = "/exit";
 const HELP: &str = "/ commands    Esc back";
-const LOCAL: [(&str, &str); 8] = [
+const LOCAL: [(&str, &str); 11] = [
     ("/cancel", "Stop the focused reply"),
     ("/resume", "Start a new attempt"),
     ("/skills", "List · /skill NAME to use"),
@@ -26,6 +26,9 @@ const LOCAL: [(&str, &str); 8] = [
     (THEME, "Choose theme"),
     ("/spaces", "List spaces"),
     ("/space NAME", "Open or create"),
+    ("/scripts", "List · /run REF"),
+    ("/calls", "Inspect · /save NAME"),
+    ("/runs", "Background · /focus ID"),
 ];
 const COMPACT: [(&str, &str); 2] = [(SETTINGS, THEME), ("/space NAME", "/spaces")];
 const MENU: [(&str, &str); 5] = [
@@ -59,6 +62,7 @@ pub(super) enum Command {
     Status,
     Models,
     Skills(i64),
+    Code(i64, Option<dux_protocol::RunId>, String),
     Logout,
     Redirect(String),
     Cancel,
@@ -107,6 +111,7 @@ fn perform(
     match command {
         Command::Status => return Ok(client.account()?.to_string()),
         Command::Models => return Ok(chatgpt::model_list(&client.models()?)),
+        Command::Code(space, run, text) => return super::code::perform(&client, space, run, &text),
         Command::Skills(space) => {
             let skills = client.chat(space).skills()?;
             if skills.is_empty() {
@@ -177,7 +182,7 @@ pub(super) fn mount(
         .child(&commands_list)
         .child(&message);
     let hint = styles.muted(app, HELP).shrink(0.0);
-    let input = styles.input(app).max_length(80).shrink(0.0);
+    let input = styles.input(app).max_length(512).shrink(0.0);
     let heading = Text::new(app, "Commands").bold();
     styles.bind(&heading, |heading, t| {
         heading.fg(t.accent);
@@ -321,7 +326,32 @@ pub(super) fn mount(
             }
             return;
         }
-        let selected = if value == "/skills" {
+        if let Some(number) = value.strip_prefix("/focus ") {
+            let Ok(id) = number.parse::<i64>() else {
+                info.set_text("Use /focus ID");
+                return;
+            };
+            let space = outbox.state.borrow().space;
+            if outbox.view(super::Command::Focus {
+                space,
+                id: Some(dux_protocol::RunId(id)),
+            }) {
+                hide();
+                chat_input.focus();
+            }
+            return;
+        }
+        let selected = if super::code::accepts(value) {
+            let chat = outbox.state.borrow();
+            Some((
+                Command::Code(
+                    chat.space,
+                    target.get().map(|(_, id, _)| id),
+                    value.to_owned(),
+                ),
+                "Checking Code Mode…",
+            ))
+        } else if value == "/skills" {
             Some((
                 Command::Skills(outbox.state.borrow().space),
                 "Loading skills…",
@@ -426,6 +456,8 @@ pub(super) fn mount(
                 || text.starts_with("/model ")
                 || text.starts_with("/skill ")
                 || text == "/skills"
+                || text.starts_with("/focus ")
+                || super::code::accepts(text)
                 || action(text).is_some())
         {
             pasted(cx, text);

@@ -1,4 +1,6 @@
 pub(crate) mod chat;
+pub(crate) mod code;
+mod schedule;
 mod spaces;
 
 use dux_protocol::{ActivityKind, Decision, Run, RunId, Start, Status};
@@ -32,6 +34,7 @@ type Result<T> = std::result::Result<T, Fault>;
 
 pub struct Engine {
     db: Connection,
+    approvals: std::collections::HashMap<RunId, tokio::sync::oneshot::Sender<bool>>,
     pub(crate) streams: std::collections::HashMap<RunId, tokio::task::AbortHandle>,
 }
 
@@ -71,8 +74,10 @@ impl Engine {
         )?;
         spaces::schema(&db)?;
         chat::schema(&db)?;
+        code::schema(&db)?;
         let mut engine = Self {
             db,
+            approvals: Default::default(),
             streams: Default::default(),
         };
         engine.interrupt_chat()?;
@@ -204,6 +209,9 @@ impl Engine {
         };
         if decision.approval != approval {
             return Err(Fault::Conflict("Stale approval"));
+        }
+        if run.chat.is_some() {
+            return self.decide_code(run, decision);
         }
         let (status, event) = if decision.allow {
             (Status::Approved, "Handoff approved for export")

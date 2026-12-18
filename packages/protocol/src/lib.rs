@@ -1,3 +1,5 @@
+mod code;
+pub use code::{Call, Execute, Notify, Operation, Program, Publish, Save, Schedule, Scheduled};
 mod chat;
 pub use chat::{Chat, Control, Message, Prompt, Role, SkillInfo, Usage};
 use serde::{Deserialize, Serialize};
@@ -182,6 +184,11 @@ pub struct Steer {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ActivityKind {
+    CodeStarted,
+    Operation,
+    CodeFinished,
+    ScriptSaved,
+    Delegated,
     Started,
     ContextLoaded,
     Superseded,

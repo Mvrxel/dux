@@ -8,5 +8,6 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+serde_json.workspace = true
 serde.workspace = true
 uuid = { workspace = true, features = ["v4"] }
