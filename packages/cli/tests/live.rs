@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod common;
+
 use dux_client::Client;
 use dux_local::Endpoint;
 use dux_protocol::{Run, RunId, Start, Status};
@@ -96,12 +98,7 @@ fn serve(home: &Path) -> (Process, Endpoint) {
 }
 
 fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .proxy(None)
-        .http_status_as_error(false)
-        .timeout_global(Some(Duration::from_secs(12)))
-        .build()
-        .into()
+    common::agent(Duration::from_secs(12))
 }
 
 fn events(endpoint: &Endpoint, route: &str) -> impl Iterator<Item = Value> {
