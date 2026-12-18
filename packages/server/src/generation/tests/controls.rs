@@ -136,3 +136,55 @@ async fn restart_keeps_partial_text_and_requires_an_explicit_resume() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn full_capacity_allows_replay_and_releases_a_slot_on_cancellation() {
+    fixture(|home, requests| {
+        let client = Client::discover(home).expect("client");
+        let space = client.open_space(home, "busy").expect("space").id;
+        let chat = client.chat(space);
+        let mut active = Vec::new();
+        for index in 0..8 {
+            let input = Prompt::new("test", format!("Question {index}"));
+            let run = chat.send(&input).expect("available stream slot");
+            let request = requests.recv_timeout(WAIT).expect("model called");
+            active.push((input, run, request));
+        }
+        let (input, run, request) = active.pop().expect("last active stream");
+        assert_eq!(chat.send(&input).expect("replay at capacity").id, run.id);
+        let next = Prompt::new("test", "Another question");
+        let busy = chat.send(&next).expect_err("no free streams");
+        assert!(busy.to_string().starts_with("503"), "{busy}");
+        assert!(requests.try_recv().is_err());
+        let stopped = chat
+            .cancel(run.id, &Control::new(attempt(&run)))
+            .expect("release one slot");
+        assert_closed(&request);
+        let replacement = chat.send(&next).expect("retry after cancellation");
+        let call = requests.recv_timeout(WAIT).expect("replacement stream");
+        let resume = Control::new(attempt(&stopped));
+        let busy = chat
+            .resume(run.id, &resume)
+            .expect_err("resume also needs a slot");
+        assert!(busy.to_string().starts_with("503"), "{busy}");
+        call.output.blocking_send(DONE).expect("finish replacement");
+        wait(&client, replacement.id, |run| {
+            run.status == Status::Completed
+        });
+        chat.resume(run.id, &resume)
+            .expect("retry resume when a slot is free");
+        requests
+            .recv_timeout(WAIT)
+            .expect("resumed stream")
+            .output
+            .blocking_send(DONE)
+            .expect("finish retry");
+        for (_, _, request) in active {
+            request
+                .output
+                .blocking_send(DONE)
+                .expect("finish remaining stream");
+        }
+    })
+    .await;
+}
