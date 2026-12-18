@@ -22,7 +22,7 @@ fn page(id: i64) -> SpaceSnapshot {
 
 fn connected() -> (State, mpsc::Receiver<Command>) {
     let (commands, queue) = mpsc::sync_channel(2);
-    let mut state = State::new(PathBuf::new(), PathBuf::from("atlas"), page(1));
+    let mut state = State::new(PathBuf::new(), page(1));
     state.session = Some(Session {
         commands,
         models: mpsc::sync_channel(1).0,
@@ -361,4 +361,71 @@ fn stale_inspector_data_cannot_replace_the_open_panel() {
         &mut Tx::default(),
     );
     assert!(state.inspection.is_none());
+}
+
+#[test]
+fn desktop_follows_live_system_changes_unless_overridden() {
+    fn background(ui: &mut Runtime<State>) -> rune::Color {
+        for _ in 0..30 {
+            ui.frame(1.0 / 60.0);
+        }
+        ui.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("desktop"))
+            .expect("the desktop must paint the window background")
+            .fill
+    }
+
+    let (state, _) = connected();
+    let mut ui = Runtime::new(
+        state,
+        ui::view,
+        (780.0, 560.0),
+        Env {
+            system_dark: false,
+            scale: 1.0,
+        },
+    );
+    let light = background(&mut ui);
+    assert_eq!(light, rune::Color::srgb(0xf5f4f1));
+    ui.set_system_dark(true);
+    let dark = background(&mut ui);
+    assert_eq!(dark, rune::Color::srgb(0x161617));
+    ui.update(|s, _| s.scheme = ColorScheme::Light);
+    assert_eq!(background(&mut ui), light);
+    ui.set_system_dark(false);
+    ui.update(|s, _| s.scheme = ColorScheme::Dark);
+    assert_eq!(background(&mut ui), dark);
+    ui.update(|s, _| s.scheme = ColorScheme::System);
+    assert_eq!(background(&mut ui), light);
+}
+
+#[test]
+fn theme_preferences_are_local_and_invalid_preferences_are_reported() {
+    let dir = env::temp_dir().join(format!("dux-test-{}", Uuid::new_v4()));
+    std::fs::create_dir(&dir).expect("private theme profile");
+    assert_eq!(
+        appearance::load(&dir).expect("new desktop profile"),
+        ColorScheme::System
+    );
+    let mut state = State::new(dir.clone(), page(1));
+    for scheme in [ColorScheme::Light, ColorScheme::Dark, ColorScheme::System] {
+        state.choose_theme(scheme, &mut Tx::default());
+        assert!(state.theme_error.is_none());
+        assert_eq!(
+            appearance::load(&dir).expect("reopen the theme preference"),
+            scheme
+        );
+    }
+    std::fs::write(dir.join("desktop-theme"), "unexpected").expect("invalid preference fixture");
+    assert_eq!(
+        appearance::load(&dir)
+            .expect_err("invalid themes must be reported")
+            .kind(),
+        std::io::ErrorKind::InvalidData
+    );
+    std::fs::remove_dir_all(&dir).expect("remove the test profile");
+    state.choose_theme(ColorScheme::Dark, &mut Tx::default());
+    assert!(state.theme_error.is_some());
+    assert_eq!(state.scheme, ColorScheme::Dark);
 }

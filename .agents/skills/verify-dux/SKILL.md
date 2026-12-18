@@ -10,12 +10,18 @@ description: Run dux from this checkout, verify offline workflows and capture de
 From the checkout on macOS or Linux, run `./scripts/verify-dux.py --desktop`.
 It builds both binaries, uses a disposable profile and exercises the default
 Rune interface headlessly. No display server or tmux session is needed.
+Run `./check.sh` separately. A concurrent Cargo build in the same target
+directory can replace the running server's executable before it starts a worker.
 Inspect `conversation.png`, `commands.png`, `details.png`, `models.png`, `work.png`,
 `narrow-work.png`, the matching JSON trees and `actions.txt` in the printed
 directory. The driver checks command filtering, keyboard selection, the
 signed-out model picker, search and closing Work with an unsent reply.
-On Linux also compare `task-chat.png`, `quoted.png` and `task-activity.png`.
-Both public replies belong in the chat. The internal summary belongs in Activity.
+Compare `light.png`, `dark.png` and `system.png` with their `-restored.png`
+captures. Switching themes keeps the draft intact. Restarting restores the
+theme, and System follows the desktop.
+On Linux also compare `task-chat.png`, `quoted.png`, `task-summary.png` and
+`task-activity.png`. Both public replies belong in the chat. Only the task
+panel should show the internal summary. Events appear when Activity expands.
 Input scripts are saved alongside their captures. For custom captures and
 the separate Cargo checks, see
 [Verify the desktop](../../../DEVELOPMENT.md#verify-the-desktop).

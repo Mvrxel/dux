@@ -75,3 +75,11 @@ pub static HASH: Icon = line(
     "hash",
     r#"<path d="M10 3 6 21M18 3l-4 18M4 9h17M3 15h17" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>"#,
 );
+pub static SELECT: Icon = line(
+    "select",
+    r#"<path d="M8 9l4-4 4 4M8 15l4 4 4-4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#,
+);
+pub static TOPIC: Icon = line(
+    "topic",
+    r#"<path d="M3 11a9 8.5 0 1 1 5 7.6L3 20l1.2-4.9A8 8 0 0 1 3 11Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>"#,
+);

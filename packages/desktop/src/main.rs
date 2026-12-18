@@ -1,3 +1,4 @@
+mod appearance;
 mod picker;
 mod session;
 mod ui;
@@ -5,7 +6,7 @@ mod ui;
 use dux_client::Client;
 use dux_protocol::{Attention, RunId, SpaceSnapshot};
 use picker::{Catalog, Menu};
-use rune::{AppSpec, Key, KeyEvent, TextEdit, Tx, Waker};
+use rune::{AppSpec, ColorScheme, Key, KeyEvent, TextEdit, Tx, Waker};
 use session::{Command, Event, Inspection, Message, Query, Session, selection};
 use std::{env, path::PathBuf};
 use uuid::Uuid;
@@ -16,7 +17,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>
 enum Work {
     Details,
     Tasks,
-    Activity(Option<RunId>),
+    Activity(RunId),
     Task(i64),
 }
 
@@ -27,7 +28,9 @@ enum Reply {
 
 struct State {
     page: SpaceSnapshot,
-    directory: PathBuf,
+    scheme: ColorScheme,
+    theme_error: Option<String>,
+    show_activity: bool,
     home: PathBuf,
     session: Option<Session>,
     input: TextEdit,
@@ -50,10 +53,12 @@ struct State {
 }
 
 impl State {
-    fn new(home: PathBuf, directory: PathBuf, page: SpaceSnapshot) -> Self {
+    fn new(home: PathBuf, page: SpaceSnapshot) -> Self {
         Self {
             home,
-            directory,
+            scheme: ColorScheme::System,
+            theme_error: None,
+            show_activity: false,
             page,
             session: None,
             input: TextEdit::default(),
@@ -281,6 +286,12 @@ impl State {
         self.post(Command::Send(message, request_id));
     }
 
+    fn open_work(&mut self, work: Work) {
+        self.menu = None;
+        self.show_activity = false;
+        self.work = Some(work);
+    }
+
     fn close_work(&mut self) {
         self.work = None;
         if self.menu == Some(Menu::Models) {
@@ -321,8 +332,13 @@ fn main() -> Result<()> {
         on_key: Some(State::key),
         ..AppSpec::without_init("dux", (1120.0, 760.0), ui::view)
     };
-    app.with_state(State::new(home, directory, page))
-        .try_run()?;
+    let mut state = State::new(home, page);
+    match appearance::load(&state.home) {
+        Ok(scheme) => state.scheme = scheme,
+        Err(err) => state.theme_error = Some(format!("Could not load theme. {err}")),
+    }
+    let scheme = state.scheme;
+    app.with_state(state).color_scheme(scheme).try_run()?;
     Ok(())
 }
 

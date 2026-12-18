@@ -318,7 +318,7 @@ def desktop(binary):
                 raise SystemExit("Escape did not return typing to the composer")
             capture("focused", "latest", "toggle-1", steps=[
                 tap("commands"), tap("command-focus", 0.35), write("1", 0.5), key("Enter", 0.6)])
-            capture("details", "details-view", "model", "work", "activity-tab", steps=[tap("details")])
+            capture("details", "details-view", "model", "work", "appearance", steps=[tap("details")])
             capture("models", "models", "local", "model-info", steps=[tap("details"), tap("model", 0.4)])
             capture("narrow-models", "models", "local", "model-info", size="360x400",
                     steps=[write("/model"), key("Enter", 0.4)])
@@ -328,6 +328,34 @@ def desktop(binary):
             field = next(e for e in result["elements"] if e.get("key") == "composer")
             if field["text"] != draft or not field["focused"] or field["inert"]:
                 raise SystemExit("Choosing a model lost the draft or focus")
+
+        def check_themes(system_dark):
+            draft = "Keep this draft"
+
+            def selected(node):
+                if "selected" in node.get("states", []) and node.get("key", "").startswith("theme-"):
+                    yield node["key"]
+                for child in node.get("children", []):
+                    yield from selected(child)
+
+            # Switch back to System from the opposite palette so a missed tap is visible.
+            modes = ("dark", "light") if system_dark else ("light", "dark")
+            for mode in (*modes, "system"):
+                size = "390x620" if mode == "dark" else "1120x760"
+                result = capture(mode, "desktop", "theme-system", "theme-light", "theme-dark",
+                                 size=size, steps=[write(draft, 0.04), tap("details", 0.2),
+                                                   tap(f"theme-{mode}", 0.55)])
+                if list(selected(result["accessibility"])) != [f"theme-{mode}"]:
+                    raise SystemExit(f"Wrong theme selection for {mode}")
+                elements = {e.get("key"): e for e in result["elements"]}
+                dark = result["dark_system"] if mode == "system" else mode == "dark"
+                color = "#161617ff" if dark else "#f5f4f1ff"
+                if elements["desktop"]["fill"] != color or elements["composer"]["text"] != draft:
+                    raise SystemExit(f"Wrong palette or lost draft in {mode}")
+                restored = capture(f"{mode}-restored", "desktop", "logo")
+                if not any(e.get("key") == "desktop" and e["fill"] == color
+                           for e in restored["elements"]):
+                    raise SystemExit(f"Theme did not survive a restart in {mode}")
 
         def check_work():
             work = [tap("details", 0.05), tap("work", 0.35)]
@@ -384,8 +412,12 @@ def desktop(binary):
             open_task = f"task-open-{task['id']}"
             work = [tap("details"), tap("work", 0.39)]
             capture("tasks", open_task, steps=work, absent=[f"open-{run['id']}"])
+            steps = [*work, tap(open_task, 0.6)]
+            summary_view = capture("task-summary", "toggle-activity", steps=steps)
+            if any(e.get("key", "").startswith("task-event-") for e in summary_view["elements"]):
+                raise SystemExit("Task events should be collapsed until requested")
             detail = capture("task-activity", f"task-activity-{task['id']}",
-                             steps=[*work, tap(open_task, 0.6)])
+                             steps=[*steps, tap("toggle-activity", 0.85)], at=1.4)
             if (not any(e.get("text") == summary for e in detail["elements"])
                     or not any(e.get("key", "").startswith("task-event-") for e in detail["elements"])):
                 raise SystemExit("Missing task summary or events in Activity")
@@ -393,8 +425,11 @@ def desktop(binary):
         def wait_run(number, state):
             def ready():
                 runs = json.loads(session.api(f"spaces/{space['id']}", quiet=True))["entries"]
-                return next((e["run"] for e in runs if e["run"]["id"] == number
-                             and e["run"]["state"] == state), None)
+                run = next((e["run"] for e in runs if e["run"]["id"] == number), None)
+                if run and run["state"] == "failed":
+                    error = (run.get("chat") or {}).get("error") or run["history"][-1]
+                    raise SystemExit(f"Task {number} failed while waiting for {state}: {error}")
+                return run if run and run["state"] == state else None
             run = wait_for(ready, f"task {number} to reach {state}")
             session.log(f"Task {number} reached {state}")
             return run
@@ -419,8 +454,9 @@ def desktop(binary):
                 raise SystemExit("Steering did not produce a fresh approval")
             session.api("runs/1/decision", {"approval": prior["approval"], "allow": True}, expected=409)
             approve = f"approve-1-{revised['approval']}"
-            capture("activity", "work-panel", "events-1", approve, steps=[tap("updates-1")])
-            capture("approved", "updates-1", steps=[tap(approve)])
+            capture("activity", "work-panel", "events-1", approve, steps=[
+                tap("details"), tap("work", 0.4), tap("open-1", 0.6)])
+            capture("approved", "toggle-1", steps=[tap(approve)], absent=["updates-1"])
             wait_run(1, "approved")
             if session.api("runs/1/handoff") != revised["draft"]:
                 raise SystemExit("The approved handoff did not match the revised draft")
@@ -437,9 +473,10 @@ def desktop(binary):
                 raise SystemExit("Redundant task metadata in the conversation")
             capture("expanded", "contents-1", steps=[tap("toggle-1")])
             capture("narrow", reject, "composer", size="390x620")
+            check_themes(chat["dark_system"])
             check_composer()
             check_work()
-            capture("rejected", "updates-2", steps=[tap(reject)])
+            capture("rejected", "toggle-2", steps=[tap(reject)], absent=["updates-2"])
             wait_run(2, "rejected")
             session.api("runs/2/handoff", expected=409)
             if sys.platform == "linux":
@@ -453,7 +490,8 @@ def desktop(binary):
                 preview = capture("operation", allow, f"draft-{number}")
                 if not any("printf verified" in e.get("text", "") for e in preview["elements"]):
                     raise SystemExit("Missing operation details before approval")
-                capture("completed", f"updates-{number}", steps=[tap(allow)])
+                capture("completed", f"task-{number}", steps=[tap(allow)],
+                        absent=[allow, f"updates-{number}"])
                 wait_run(number, "completed")
                 check_task()
         finally:

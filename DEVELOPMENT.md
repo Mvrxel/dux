@@ -28,21 +28,25 @@ The server keeps working.
 ## Desktop
 
 The window opens to one conversation for the project. Use `dux --space NAME`
-to open a named space. **Details** opens a panel on the right. On narrow
+to open a named space. The button at the top right opens **Details**. On narrow
 windows it covers the conversation. Close it with **×** or **Esc** to
 return to your draft.
 
-- **Details** lets you choose a model and shows the space's routines and
+- **Details** lets you choose a model and theme. **System** follows changes
+  to your desktop appearance by default. Choose **Light** or **Dark** to
+  override it. The choice is saved in your local dux profile.
+- **Details** also shows the space's routines and
   recent topics when available. Token counts cover the displayed runs with
   reported usage. They do not measure your remaining subscription allowance.
 - **Work** lists server tasks by goal and standalone runs in the current
-  view. Search filters this list. Choose a row to open **Activity**.
-- **Activity** shows a run's history or a task's summary, recent events and
-  workflow steps. Select a coordinator or worker to focus its run.
+  view. Search filters this list. Choose a row to see a task summary or
+  a run's history.
+- Expand **Activity** in a task to see its recent events and workflow steps.
+  Select a coordinator or worker to focus its run.
 
 Each window starts in **Local** mode. Try the sample handoff or type a goal.
 Press **Enter** to send and **Shift+Enter** for a new line. Use the arrow on
-an unfinished handoff to add instructions. The clock opens its activity.
+an unfinished handoff to add instructions.
 Review the draft or operation before choosing **Approve** or **Reject**.
 Click a collapsed `handoff.md` to read it again.
 
