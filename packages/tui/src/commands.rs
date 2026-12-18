@@ -544,6 +544,25 @@ mod tests {
     }
 
     #[test]
+    fn a_command_pasted_into_a_draft_or_inside_other_text_stays_in_the_composer() {
+        for (typed, pasted) in [("Fix ", "/exit"), ("", "see /exit"), ("", "/exits")] {
+            let app = TestApp::new(80, 24);
+            let (tasks, sent) = std::sync::mpsc::sync_channel(1);
+            let commands = crate::mount(&app, tasks, "reviewed".into(), 1);
+            app.type_text(typed);
+            app.paste(pasted);
+            assert!(!app.text().contains("Commands"), "{typed}{pasted}");
+            app.press("enter");
+            assert!(!app.is_quitting());
+            let text = format!("{typed}{pasted}");
+            assert!(
+                matches!(sent.try_recv(), Ok(crate::Command::Start(_, task)) if task.task == text)
+            );
+            assert!(commands.try_recv().is_err());
+        }
+    }
+
+    #[test]
     fn exit_quits_only_the_terminal_on_enter() {
         for paste in [false, true] {
             let app = TestApp::new(80, 24);

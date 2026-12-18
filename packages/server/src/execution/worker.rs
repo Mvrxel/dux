@@ -51,7 +51,7 @@ impl Worker {
         #[cfg(test)]
         command.args([
             "--exact",
-            "code::worker::worker_process",
+            "execution::worker::worker_process",
             "--nocapture",
             "--ignored",
         ]);

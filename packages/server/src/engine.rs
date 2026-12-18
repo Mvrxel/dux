@@ -38,6 +38,15 @@ pub struct Engine {
     pub(crate) streams: std::collections::HashMap<RunId, tokio::task::AbortHandle>,
 }
 
+/// Replaces a run's stored snapshot without changing whether the engine advances it.
+fn save(db: &Connection, run: &Run) -> Result<()> {
+    db.execute(
+        "UPDATE runs SET snapshot=?1 WHERE id=?2",
+        params![serde_json::to_string(run)?, run.id.0],
+    )?;
+    Ok(())
+}
+
 fn validate_task(task: &str) -> Result<()> {
     if task.len() > 512
         || task.chars().any(char::is_control)
@@ -227,10 +236,7 @@ impl Engine {
             ActivityKind::Rejected
         };
         spaces::record(&tx, &run, kind, "You", event, None)?;
-        tx.execute(
-            "UPDATE runs SET snapshot = ?1 WHERE id = ?2",
-            params![serde_json::to_string(&run)?, id.0],
-        )?;
+        save(&tx, &run)?;
         tx.commit()?;
         Ok(run)
     }

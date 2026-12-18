@@ -23,7 +23,7 @@ fn next(schedule: &Schedule, now: Timestamp) -> Result<i64> {
 }
 
 pub(super) fn settle(db: &Connection, run: &Run) -> Result<()> {
-    if run.workflow != "script" {
+    if run.workflow != dux_protocol::workflow::SCRIPT {
         return Ok(());
     }
     let row: Option<(i64, String, Option<String>)> = db
