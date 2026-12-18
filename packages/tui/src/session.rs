@@ -32,8 +32,9 @@ pub fn watch(
     let (commands, queue) = mpsc::sync_channel(8);
     let (select, changes) = mpsc::sync_channel(1);
     let accounts = mount_with_profile(&app, commands, workflow, space, Profile::load(&home), model);
-    commands::run(app.proxy(), home.clone(), accounts);
-    let (proxy, following) = (app.proxy(), home.clone());
+    let target = stream.target();
+    commands::run(app.proxy(), target.clone(), accounts);
+    let (proxy, following) = (app.proxy(), home);
     proxy
         .send(Update::Snapshot(Arc::new(stream.page().clone()), false))
         .map_err(std::io::Error::other)?;
@@ -43,6 +44,11 @@ pub fn watch(
                 Live::Page(page) => Update::Snapshot(Arc::new(page), false),
                 Live::Text(text) => Update::Text(text),
                 Live::Offline => Update::Offline,
+                Live::Revoked => Update::Failed {
+                    navigation: false,
+                    retry: None,
+                    error: dux_client::connection::Revoked.to_string(),
+                },
                 Live::Selected(Ok(page)) => Update::Snapshot(Arc::new(page), true),
                 Live::Selected(Err(error)) => Update::Failed {
                     navigation: true,
@@ -54,12 +60,12 @@ pub fn watch(
         });
     });
     let proxy = app.proxy();
-    thread::spawn(move || deliver(&home, directory.as_deref(), queue, select, &proxy));
+    thread::spawn(move || deliver(&target, directory.as_deref(), queue, select, &proxy));
     app.run()
 }
 
 fn deliver(
-    home: &Path,
+    target: &dux_client::connection::Target,
     directory: Option<&Path>,
     queue: mpsc::Receiver<Command>,
     select: mpsc::SyncSender<Selection>,
@@ -68,7 +74,7 @@ fn deliver(
     for command in queue {
         let navigation = matches!(command, Command::Switch(_) | Command::Focus { .. });
         let mut retry = None;
-        let result = Client::discover(home);
+        let result = target.client();
         let sent = match command {
             Command::Cancel(space, id, input) => result
                 .and_then(|client| client.chat(space).cancel(id, &input))

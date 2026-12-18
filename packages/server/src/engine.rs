@@ -2,6 +2,7 @@ mod approvals;
 pub(crate) mod chat;
 pub(crate) mod code;
 pub(crate) mod connectors;
+pub(crate) mod devices;
 mod events;
 mod hooks;
 pub(crate) mod live;

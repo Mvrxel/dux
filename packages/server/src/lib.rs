@@ -1,5 +1,6 @@
 mod chatgpt;
 mod connectors;
+mod devices;
 mod engine;
 mod execution;
 mod generation;
@@ -146,7 +147,15 @@ async fn run_server(
     let deliveries = tokio::spawn(host.clone().deliver());
     let coordinator = tokio::spawn(host.clone().coordinate());
     let scheduler = tokio::spawn(host.clone().schedule_loop());
-    let router = routes::routes(host, endpoint.token, accounts);
+    let app = routes::routes(host.clone(), accounts);
+    let admin = devices::start(
+        home,
+        host,
+        app.clone()
+            .layer(axum::extract::DefaultBodyLimit::max(4096)),
+    )
+    .await?;
+    let router = routes::local(app.merge(admin), endpoint.token);
     endpoint.publish(home)?;
     axum::serve(listener, router)
         .with_graceful_shutdown(async move {

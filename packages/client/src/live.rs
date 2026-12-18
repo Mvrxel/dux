@@ -1,3 +1,5 @@
+mod channel;
+use channel::Channel;
 mod apply;
 
 use crate::{Client, Result};
@@ -16,7 +18,7 @@ use tungstenite::{
 };
 
 pub struct Live {
-    socket: WebSocket<TcpStream>,
+    socket: WebSocket<Channel>,
     view: View,
     pending: usize,
     bytes: usize,
@@ -33,14 +35,10 @@ impl Client {
         self.get_json(&format!("spaces/{space}/timeline?before={before}"))
     }
 
-    fn socket(
-        &self,
-        focus: i64,
-        cursor: Option<Cursor>,
-        work: bool,
-    ) -> Result<WebSocket<TcpStream>> {
-        let port = self.endpoint.port;
-        let mut url = format!("ws://127.0.0.1:{port}/v1/live?focus={focus}&gzip=true");
+    fn socket(&self, focus: i64, cursor: Option<Cursor>, work: bool) -> Result<WebSocket<Channel>> {
+        let port = self.port;
+        let scheme = if self.remote() { "wss" } else { "ws" };
+        let mut url = format!("{scheme}://127.0.0.1:{port}/v1/live?focus={focus}&gzip=true");
         if work {
             url.push_str("&work=true");
         }
@@ -66,9 +64,15 @@ impl Client {
             .write_buffer_size(0)
             .max_message_size(Some(MAX_FRAME))
             .max_frame_size(Some(MAX_FRAME));
+        let stream = Channel {
+            tcp: stream,
+            tls: self.link.as_ref().map(|l| l.socket()).transpose()?,
+            _link: self.link.clone(),
+        };
         let (socket, _) = client_with_config(request, stream, Some(config))?;
         socket
             .get_ref()
+            .tcp
             .set_read_timeout(Some(Duration::from_secs(60)))?;
         Ok(socket)
     }
@@ -117,7 +121,7 @@ impl Client {
 }
 
 fn receive(
-    socket: &mut WebSocket<TcpStream>,
+    socket: &mut WebSocket<Channel>,
     last_read: &mut Instant,
     revision: &mut Option<i64>,
 ) -> Result<(Frame, usize)> {
@@ -165,7 +169,7 @@ impl Live {
     /// Move this handle to the UI thread to interrupt a blocking read on shutdown.
     /// Drop it with the subscription, since it holds a duplicate socket descriptor.
     pub fn interrupt_handle(&self) -> Result<impl FnOnce() -> std::io::Result<()> + use<>> {
-        let stream = self.socket.get_ref().try_clone()?;
+        let stream = self.socket.get_ref().tcp.try_clone()?;
         Ok(move || stream.shutdown(Shutdown::Both))
     }
 
@@ -183,7 +187,7 @@ impl Live {
     }
 
     fn read_timeout(&self, timeout: Duration) -> Result<()> {
-        self.socket.get_ref().set_read_timeout(Some(timeout))?;
+        self.socket.get_ref().tcp.set_read_timeout(Some(timeout))?;
         Ok(())
     }
 

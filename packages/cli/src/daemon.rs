@@ -36,6 +36,13 @@ fn launch(home: &Path) -> Result<()> {
 }
 
 pub fn connect(home: &Path) -> Result<Client> {
+    if dux_client::connection::paired(home)? {
+        return Client::discover(home);
+    }
+    local(home)
+}
+
+pub fn local(home: &Path) -> Result<Client> {
     let startup = dux_local::lock(&home.join("startup.lock"))?;
     startup.lock()?;
     if let Some(lease) = dux_local::try_server_lock(home)? {
@@ -48,7 +55,7 @@ pub fn connect(home: &Path) -> Result<Client> {
     }
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        if let Ok(client) = Client::discover(home)
+        if let Ok(client) = Client::local(home)
             && client.health().is_ok()
         {
             return Ok(client);

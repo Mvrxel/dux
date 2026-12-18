@@ -1,4 +1,5 @@
 mod appearance;
+mod connection;
 mod picker;
 mod session;
 mod ui;
@@ -15,6 +16,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>
 
 #[derive(Clone, Copy, PartialEq)]
 enum Work {
+    Connection,
     Details,
     Tasks,
     Activity(RunId),
@@ -27,6 +29,7 @@ enum Reply {
 }
 
 struct State {
+    connection: connection::Connection,
     personal: bool,
     setup_required: bool,
     spaces_open: bool,
@@ -62,6 +65,7 @@ struct State {
 impl State {
     fn new(home: PathBuf, page: SpaceSnapshot) -> Self {
         Self {
+            connection: connection::Connection::default(),
             home,
             personal: false,
             setup_required: false,
@@ -96,6 +100,10 @@ impl State {
     }
 
     fn setup(&mut self, wake: Waker) {
+        self.connection.wake = Some(wake.clone());
+        if let Some(name) = self.connection.startup.take() {
+            self.change_connection(false, Some(name));
+        }
         if let Some(stream) = self.stream.take() {
             self.session = Some(Session::start(
                 self.home.clone(),
@@ -107,7 +115,7 @@ impl State {
     }
 
     fn poll(&mut self, _: f64, tx: &mut Tx) -> bool {
-        let mut changed = false;
+        let mut changed = self.poll_connection();
         while let Some(event) = self.session.as_ref().and_then(|s| s.events.try_recv().ok()) {
             self.receive(event, tx);
             changed = true;
@@ -198,6 +206,13 @@ impl State {
                 self.focus_input = true;
             }
             Event::Offline => self.offline = true,
+            Event::Revoked => {
+                self.offline = true;
+                self.pending = false;
+                self.connection.revoked = true;
+                self.session = None;
+                self.open_work(Work::Connection);
+            }
             Event::Inspected(query, result) => {
                 if self.requested == Some(query) {
                     self.inspection = Some(result);
@@ -348,7 +363,7 @@ impl State {
     }
 
     fn key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
-        if event.key != Key::Escape {
+        if self.connection.busy() || self.session.is_none() || event.key != Key::Escape {
             return false;
         }
         if self.spaces_open {
@@ -369,15 +384,7 @@ impl State {
 fn main() -> Result<()> {
     let home = dux_local::home()?;
     let personal = env::var("_DUX_PROJECT").as_deref() != Ok("1");
-    let client = Client::discover(&home)?;
     let name = env::var("_DUX_DESKTOP_SPACE")?;
-    let space = if personal {
-        client.personal_space(&name)?
-    } else {
-        client.open_space(&env::current_dir()?, &name)?
-    };
-    let profile = personal.then(|| client.profile()).transpose()?;
-    let stream = client.workspace(space.id)?;
     let app = AppSpec {
         min_size: Some((360.0, 400.0)),
         setup: Some(State::setup),
@@ -385,15 +392,29 @@ fn main() -> Result<()> {
         on_key: Some(State::key),
         ..AppSpec::without_init("dux", (1120.0, 760.0), ui::view)
     };
-    let mut state = State::new(home, stream.page().clone());
-    state.personal = personal;
-    if let Some(profile) = profile {
-        state.model = Some(profile.model);
-        if profile.account == dux_protocol::AccountState::SetupRequired {
-            state.setup_required = true;
+    let mut state = if dux_client::connection::paired(&home)? {
+        State::starting(home, name)?
+    } else {
+        let client = Client::local(&home)?;
+        let space = if personal {
+            client.personal_space(&name)?
+        } else {
+            client.open_space(&env::current_dir()?, &name)?
+        };
+        let profile = personal.then(|| client.profile()).transpose()?;
+        let stream = client.workspace(space.id)?;
+        let mut state = State::new(home, stream.page().clone());
+        state.connection.load(&state.home)?;
+        state.personal = personal;
+        if let Some(profile) = profile {
+            state.model = Some(profile.model);
+            if profile.account == dux_protocol::AccountState::SetupRequired {
+                state.setup_required = true;
+            }
         }
-    }
-    state.stream = Some(stream);
+        state.stream = Some(stream);
+        state
+    };
     match appearance::load(&state.home) {
         Ok(scheme) => state.scheme = scheme,
         Err(err) => state.theme_error = Some(format!("Could not load theme. {err}")),

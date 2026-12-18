@@ -188,8 +188,7 @@ where
         .into_response())
 }
 
-pub(crate) fn routes(host: Host, token: Uuid, accounts: Router) -> Router {
-    let expected = format!("Bearer {token}");
+pub(crate) fn routes(host: Host, accounts: Router) -> Router {
     Router::new()
         .merge(crate::live::routes())
         .nest("/v1/spaces/{space}", crate::orchestration::routes())
@@ -274,6 +273,11 @@ pub(crate) fn routes(host: Host, token: Uuid, accounts: Router) -> Router {
         )
         .with_state(host)
         .merge(accounts)
+}
+
+pub(crate) fn local(router: Router, token: Uuid) -> Router {
+    let expected = format!("Bearer {token}");
+    router
         .layer(DefaultBodyLimit::max(4096))
         .layer(middleware::from_fn(move |request: Request, next: Next| {
             let authorized = request

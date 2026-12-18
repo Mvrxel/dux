@@ -57,7 +57,14 @@ impl Palette {
                             text_input(&s.project_path, LABEL)
                                 .key("project-path")
                                 .label("Project folder")
-                                .placeholder("Full folder path", self.muted)
+                                .placeholder(
+                                    if s.connection.active().is_some() {
+                                        "Folder on server"
+                                    } else {
+                                        "Full folder path"
+                                    },
+                                    self.muted,
+                                )
                                 .color(self.ink)
                                 .min_w(0.0)
                                 .grow(1.0)
@@ -131,6 +138,9 @@ impl Palette {
             .gap(12.0)
             .child(self.model_button(s))
             .child(self.theme_options(s));
+        if s.personal {
+            card = card.child(self.connection_row(s));
+        }
         if let Some(err) = &s.theme_error {
             card = card.child(self.warning(err));
         }

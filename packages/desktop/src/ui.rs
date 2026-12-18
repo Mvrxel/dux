@@ -1,4 +1,5 @@
 mod composer;
+mod connection;
 mod details;
 mod icons;
 mod palette;
@@ -59,6 +60,18 @@ impl Palette {
     fn render(&self, s: &State, cx: &mut Cx<State>) -> El {
         let (width, height) = cx.window_size();
         let mut root = row().key("desktop").w_full().h_full().fill(self.background);
+        if s.connection.busy() || (s.session.is_none() && s.connection.active().is_some()) {
+            return root.center().child(
+                col()
+                    .max_w(392.0)
+                    .w_full()
+                    .max_h(height - 32.0)
+                    .py(20.0)
+                    .gap(16.0)
+                    .child(icon(&LOGO, 32.0))
+                    .child(self.connection(s)),
+            );
+        }
         let narrow = width < 690.0;
         let panel_width = if narrow {
             width

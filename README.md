@@ -9,4 +9,4 @@ The server keeps working when you close the window and brings the answer back
 to the original request. Create a Space to keep a subject separate, or run
 `dux .` to work in a project.
 
-[Quick start →](DEVELOPMENT.md#run) · [Personal conversations](DEVELOPMENT.md#personal-conversations)
+[Quick start →](DEVELOPMENT.md#run) · [Connect a Mac](CONNECTION.md) · [Personal conversations](DEVELOPMENT.md#personal-conversations)

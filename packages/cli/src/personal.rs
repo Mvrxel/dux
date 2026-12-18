@@ -69,10 +69,7 @@ pub(super) fn run(client: &Client, name: &str, options: &ArgMatches) -> Result<(
                 .personal_space(options.get_one::<String>("space").ok_or("Missing space")?)?
                 .id;
             let change = if let Some(path) = options.get_one::<PathBuf>("attach") {
-                Some((
-                    client.open_space(&path.canonicalize()?, "default")?.id,
-                    true,
-                ))
+                Some((client.open_project(path)?.id, true))
             } else {
                 options.get_one::<i64>("detach").map(|id| (*id, false))
             };

@@ -1,0 +1,164 @@
+mod transport;
+
+use crate::{Host, Result, engine::devices::Registered};
+use axum::{
+    Extension, Json, Router,
+    extract::{MatchedPath, Path, Request, State},
+    http::{Method, StatusCode},
+    middleware::Next,
+    response::{IntoResponse, Response},
+    routing::{delete, get},
+};
+use dux_protocol::device::{Access, Address, Device, Enrollment, Invitation};
+use tokio::sync::watch;
+use uuid::Uuid;
+
+pub(super) use transport::start;
+
+#[derive(Clone)]
+struct Registry {
+    host: Host,
+    address: Address,
+    devices: watch::Sender<Vec<Registered>>,
+}
+
+impl Registry {
+    fn admin(self) -> Router {
+        Router::new()
+            .route(
+                "/v1/devices/address",
+                get(|State(r): State<Self>| async move { Json(r.address) }),
+            )
+            .route("/v1/devices", get(list).post(invite))
+            .route("/v1/devices/{id}", delete(revoke))
+            .with_state(self)
+    }
+
+    async fn update<T: Send + 'static>(
+        &self,
+        change: impl FnOnce(&mut crate::Engine) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let devices = self.devices.clone();
+        self.host
+            .engine
+            .call(move |engine| {
+                let value = change(engine)?;
+                devices.send_replace(engine.devices()?);
+                Ok(value)
+            })
+            .await
+    }
+}
+
+async fn list(State(r): State<Registry>) -> Result<Json<Vec<Device>>> {
+    r.host
+        .engine
+        .call(|e| Ok(Json(e.devices()?.into_iter().map(|d| d.device).collect())))
+        .await
+}
+
+async fn invite(
+    State(r): State<Registry>,
+    Json(input): Json<Enrollment>,
+) -> Result<Json<Invitation>> {
+    let device = r.update(move |e| e.invite(input)).await?;
+    Ok(Json(Invitation {
+        device,
+        address: r.address,
+    }))
+}
+
+async fn revoke(State(r): State<Registry>, Path(id): Path<Uuid>) -> Result<StatusCode> {
+    r.update(move |e| e.revoke(id)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Clone)]
+pub(super) struct Session {
+    _slot: std::sync::Arc<tokio::sync::OwnedSemaphorePermit>,
+    device: Device,
+    devices: watch::Receiver<Vec<Registered>>,
+}
+
+impl Session {
+    fn active(&self) -> bool {
+        self.devices
+            .borrow()
+            .iter()
+            .any(|d| d.device.id == self.device.id && !d.device.pending)
+    }
+
+    pub(super) async fn revoked(mut self) {
+        while self.active() {
+            if self.devices.changed().await.is_err() {
+                break;
+            }
+        }
+    }
+}
+
+async fn authorize(
+    Extension(session): Extension<Session>,
+    path: MatchedPath,
+    request: Request,
+    next: Next,
+) -> Response {
+    if !session.active() {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    if !permitted(session.device.access, request.method(), path.as_str()) {
+        return (
+            StatusCode::FORBIDDEN,
+            "This device does not have permission. Check access on your dux server.",
+        )
+            .into_response();
+    }
+    next.run(request).await
+}
+
+fn permitted(access: Access, method: &Method, route: &str) -> bool {
+    match (method, route) {
+        (
+            &Method::GET,
+            "/v1/health"
+            | "/v1/profile"
+            | "/v1/home"
+            | "/v1/live"
+            | "/v1/chatgpt/status"
+            | "/v1/chatgpt/models"
+            | "/v1/approvals/{id}"
+            | "/v1/runs/{id}"
+            | "/v1/runs/{id}/handoff"
+            | "/v1/runs/{id}/events"
+            | "/v1/events"
+            | "/v1/spaces/{space}"
+            | "/v1/spaces/{space}/events"
+            | "/v1/spaces/{space}/timeline"
+            | "/v1/spaces/{space}/approvals"
+            | "/v1/spaces/{space}/projects"
+            | "/v1/spaces/{space}/tasks"
+            | "/v1/spaces/{space}/tasks/{id}"
+            | "/v1/spaces/{space}/tasks/{id}/history"
+            | "/v1/spaces/{space}/tasks/{id}/events"
+            | "/v1/spaces/{space}/search"
+            | "/v1/spaces/{space}/topics"
+            | "/v1/spaces/{space}/topics/{id}"
+            | "/v1/spaces/{space}/schedules",
+        )
+        | (&Method::POST, "/v1/spaces/{space}/work") => true,
+        (&Method::POST, "/v1/approvals/{id}/decisions" | "/v1/runs/{id}/decision") => {
+            access == Access::Approve
+        }
+        (
+            &Method::POST,
+            "/v1/spaces"
+            | "/v1/spaces/{space}/turns"
+            | "/v1/spaces/{space}/runs/{id}/cancel"
+            | "/v1/spaces/{space}/runs/{id}/resume"
+            | "/v1/spaces/{space}/runs/{id}/steer",
+        )
+        | (&Method::PUT, "/v1/profile/model") => access != Access::Read,
+        (&Method::POST, "/v1/spaces/{space}/projects") => access == Access::Approve,
+        _ => false,
+    }
+}

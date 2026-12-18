@@ -9,7 +9,7 @@ use dux_protocol::{
 };
 use rune::Waker;
 use std::{
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::mpsc::{self, Receiver, SyncSender},
     thread,
 };
@@ -99,10 +99,7 @@ impl Command {
                         if !path.is_absolute() {
                             return Err("Enter the full path to a project folder.".into());
                         }
-                        (
-                            client.open_space(&path.canonicalize()?, "default")?.id,
-                            true,
-                        )
+                        (client.open_project(&path)?.id, true)
                     }
                     Project::Detach(id) => (id, false),
                 };
@@ -145,6 +142,7 @@ pub enum Event {
     Live(SpaceSnapshot),
     Text(Vec<Text>),
     Offline,
+    Revoked,
     Models(Result<Vec<Model>>),
     Inspected(Query, Result<Inspection>),
     Done(Result<Option<SpaceSnapshot>>),
@@ -217,7 +215,8 @@ impl Session {
             Ok(())
         };
         let listen = emit.clone();
-        let profile = home.clone();
+        let target = stream.target();
+        let profile = home;
 
         thread::spawn(move || {
             stream.follow(&profile, changes, |update| {
@@ -225,16 +224,18 @@ impl Session {
                     Update::Page(page) => Event::Live(page),
                     Update::Text(text) => Event::Text(text),
                     Update::Offline => Event::Offline,
+                    Update::Revoked => Event::Revoked,
                     Update::Selected(result) => Event::Done(result.map(Some)),
                 })
             });
         });
         let panel = emit.clone();
-        let profile = home.clone();
+        let profile = target.clone();
         thread::spawn(move || {
             for (space, query) in reads {
-                let result =
-                    Client::discover(&profile).and_then(|c| query.load(&c, space, personal));
+                let result = profile
+                    .client()
+                    .and_then(|c| query.load(&c, space, personal));
                 if panel(Event::Inspected(query, result)).is_err() {
                     break;
                 }
@@ -242,7 +243,7 @@ impl Session {
         });
         // A provider lookup can take 35 seconds. Keep the command queue available.
         let catalog = emit.clone();
-        let profile = home.clone();
+        let profile = target.clone();
         thread::spawn(move || {
             for () in requests {
                 if catalog(Event::Models(load_models(&profile))).is_err() {
@@ -253,7 +254,7 @@ impl Session {
         thread::spawn(move || {
             for command in queue {
                 if matches!(command, Command::Login) {
-                    let profile = home.clone();
+                    let profile = target.clone();
                     let publish = emit.clone();
                     thread::spawn(move || {
                         let outcome = Event::SignIn(login(&profile));
@@ -268,7 +269,8 @@ impl Session {
                 }
                 let project = matches!(command, Command::Project(..));
                 let browsing = matches!(command, Command::Browse(..) | Command::Space(_));
-                let result = Client::discover(&home)
+                let result = target
+                    .client()
                     .and_then(|client| command.perform(&client, &select, personal));
                 // The subscription completes navigation after installing the new page.
                 if browsing && result.is_ok() {
@@ -293,16 +295,16 @@ impl Session {
     }
 }
 
-fn load_models(home: &Path) -> Result<Vec<Model>> {
-    let client = Client::discover(home)?;
+fn load_models(target: &dux_client::connection::Target) -> Result<Vec<Model>> {
+    let client = target.client()?;
     if client.account()? == Account::SignedOut {
         return Err("Run dux login to add ChatGPT models.".into());
     }
     client.models()
 }
 
-fn login(home: &Path) -> Result<()> {
-    let client = Client::discover(home)?;
+fn login(target: &dux_client::connection::Target) -> Result<()> {
+    let client = target.client()?;
     let login = client.login()?;
     dux_client::chatgpt::open_browser(&login)?;
     loop {

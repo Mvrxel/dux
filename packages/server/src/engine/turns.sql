@@ -22,3 +22,8 @@ CREATE TABLE IF NOT EXISTS proposals (
 ) STRICT;
 CREATE INDEX IF NOT EXISTS proposal_runs ON proposals(run);
 CREATE INDEX IF NOT EXISTS pending_proposals ON proposals(expires) WHERE state='pending';
+
+CREATE TABLE IF NOT EXISTS devices (
+ id TEXT PRIMARY KEY, name TEXT NOT NULL, access TEXT NOT NULL,
+ certificate BLOB NOT NULL UNIQUE, expires INTEGER
+) STRICT;

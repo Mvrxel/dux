@@ -22,6 +22,7 @@ dux-tui.workspace = true
 rustix.workspace = true
 
 [dev-dependencies]
+rcgen.workspace = true
 form_urlencoded.workspace = true
 rusqlite.workspace = true
 tempfile.workspace = true

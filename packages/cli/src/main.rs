@@ -1,13 +1,16 @@
 mod code;
+mod connection;
 mod daemon;
 mod desktop;
 mod login;
 mod personal;
+mod service;
 
 use clap::{ArgAction, Command, arg, value_parser};
 use std::{env, path::PathBuf, process::ExitCode};
 
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+type Error = Box<dyn std::error::Error + Send + Sync>;
+type Result<T> = std::result::Result<T, Error>;
 
 const SERVER_ENV: &str = "_DUX_INTERNAL_SERVER";
 /// The workflow that runs a task sent from the chat.
@@ -46,9 +49,9 @@ fn run() -> Result<()> {
         .disable_help_subcommand(true)
         .subcommands(code::commands())
         .subcommands(personal::commands())
+        .subcommands(connection::commands())
         .subcommand(
             Command::new("login")
-                .visible_alias("connect")
                 .about("Connect your ChatGPT plan")
                 .arg(arg!(--"no-browser" "Print the sign-in link without opening a browser")),
         )
@@ -71,6 +74,27 @@ fn run() -> Result<()> {
         #[cfg(unix)]
         rustix::process::setsid()?;
         return dux_server::serve(&home);
+    }
+    if let Some((
+        name @ ("connect" | "disconnect" | "connection" | "devices" | "service"),
+        options,
+    )) = args.subcommand()
+    {
+        return connection::run(&home, name, options);
+    }
+    if dux_client::connection::paired(&home)? {
+        if args.contains_id("directory") || args.contains_id("space") {
+            return Err("Open Main to choose a project on the server, or disconnect first.".into());
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if args.subcommand().is_none() && !args.get_flag("tui") {
+            return desktop::launch(
+                &args,
+                args.get_one::<String>("personal")
+                    .map_or("Main", String::as_str),
+                false,
+            );
+        }
     }
     let client = daemon::connect(&home)?;
     match args.subcommand() {
