@@ -13,7 +13,7 @@
     group[method] = (...args) => invoke(key, args)
   }
   if (plugin !== null) {
-    const definePlugin = (name, operations) => ({ name, operations })
+    const definePlugin = (name, operations) => typeof name === "object" ? name : ({ apiVersion: 1, name, operations })
     const operation = def => def
     const t = {
       string: () => "string", number: () => "number", boolean: () => "boolean",
@@ -21,12 +21,12 @@
     }
     const load = new Function("definePlugin", "operation", "t",
       '"use strict"; return (' + source.trim().replace(/^export\s+default\s+/, "").replace(/;$/, "") + ')')
-    const { name, operations } = load(definePlugin, operation, t)
+    const { apiVersion, name, operations = {}, hooks = {} } = load(definePlugin, operation, t)
     if (!plugin) {
       new AsyncFunction(name, '"use strict";')
-      return JSON.stringify({ name, operations })
+      return JSON.stringify({ apiVersion, name, operations, hooks: Object.keys(hooks) })
     }
-    const result = await operations[plugin].run(input, bindings)
+    const result = plugin.startsWith("hook:") ? await hooks[plugin.slice(5)](input) : await operations[plugin].run(input, bindings)
     return JSON.stringify(result ?? null)
   }
   bindings.api = (name = "") => {
@@ -39,6 +39,12 @@
       const id = await spawn(options)
       return { id, steer: text => steer(id, text), result: () => result(id) }
     }
+  }
+  if (bindings.tasks) {
+    for (const kind of ["wait", "complete", "fail", "block"]) {
+      bindings.tasks[kind] = options => ({ $dux: { ...options, kind } })
+    }
+    bindings.chat.reply = parts => ({ $dux: { kind: "reply", parts } })
   }
   const run = new AsyncFunction("input", ...Object.keys(bindings), '"use strict";\n' + source)
   return JSON.stringify((await run(input, ...Object.values(bindings))) ?? null)

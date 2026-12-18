@@ -46,6 +46,7 @@ pub(crate) struct Scope {
 }
 
 pub(crate) struct Admission {
+    pub link: Option<super::workflows::Link>,
     pub execute: Option<Execute>,
     pub parent: Option<RunId>,
     pub schedule: Option<(i64, i64)>,
@@ -141,6 +142,9 @@ impl Engine {
             }
         };
         let prompt = dux_protocol::Prompt {
+            reply_to: None,
+            attention: None,
+            delivery: None,
             model: String::new(),
             text: task,
             request_id: request.request_id,
@@ -150,6 +154,7 @@ impl Engine {
             space,
             prompt,
             Some(Admission {
+                link: None,
                 execute: Some(request),
                 parent: None,
                 schedule,
@@ -367,6 +372,16 @@ impl Engine {
                 &format!("Approve {name}? Inspect the operation before allowing it."),
             )?;
             super::save(&tx, &run)?;
+            if let Some(task) = super::tasks::membership(&tx, run.id)? {
+                super::events::emit(
+                    &tx,
+                    task,
+                    "approval.requested",
+                    "server",
+                    Some(run.id),
+                    serde_json::json!({"operation":name,"approval":approval}),
+                )?;
+            }
         }
         tx.commit()?;
         let receiver = approval.map(|_| {
@@ -407,6 +422,16 @@ impl Engine {
             },
         )?;
         super::save(&tx, &run)?;
+        if let Some(task) = super::tasks::membership(&tx, run.id)? {
+            super::events::emit(
+                &tx,
+                task,
+                "approval.decided",
+                "user",
+                Some(run.id),
+                serde_json::json!({"allow":decision.allow,"approval":decision.approval}),
+            )?;
+        }
         tx.commit()?;
         if let Some(sender) = self.approvals.remove(&run.id)
             && sender.send(decision.allow).is_err()
@@ -436,7 +461,8 @@ impl Engine {
 
     pub(crate) fn child(&self, parent: RunId, child: RunId) -> Result<Run> {
         if !self.db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM code_runs WHERE run_id=?1 AND parent=?2)",
+            "SELECT EXISTS(SELECT 1 FROM code_runs WHERE run_id=?1 AND parent=?2
+                UNION ALL SELECT 1 FROM members m JOIN tasks t ON t.id=m.task WHERE m.run=?1 AND m.role='worker' AND t.owner=?2 AND t.state='active')",
             params![child.0, parent.0],
             |r| r.get::<_, bool>(0),
         )? {

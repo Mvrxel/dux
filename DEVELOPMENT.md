@@ -56,7 +56,7 @@ goal, follow-ups, draft and decision together across clients and restarts.
 | **Page Up / Down** | Scroll Activity while open, otherwise scroll the chat |
 | **Ctrl+P / Ctrl+N** | Focus the previous or next task, including older history |
 | **Ctrl+L** | Follow the latest task again |
-| **Ctrl+R** | Steer the selected unfinished task with the next message |
+| **Ctrl+R** | Reply to the selected Space message or steer a focused worker or offline handoff |
 | **Esc** | Cancel steering or close Activity |
 | **Ctrl+O** | Open or close the focused handoff draft |
 
@@ -181,11 +181,15 @@ look up a specific task.
 
 ### Steer, cancel and resume
 
-Sending a new question starts an independent task. To change one that is
-already responding, focus it and press **Ctrl+R**. The server saves the
-instruction, archives the partial reply, replaces the stream and ignores any
-late updates for the old attempt. The task keeps its number. Activity records
+Sending a new question starts an independent run. In model chat **Ctrl+R**
+quotes a specific message. Asking about progress leaves the original work
+running. Use `/focus ID` and **Ctrl+R** on an active worker to steer it directly.
+The server archives the partial reply, replaces the stream and ignores late
+updates for the old attempt. The worker keeps its number. Activity records
 attempt changes and token counts when the provider supplies them.
+
+See [Space orchestration](ORCHESTRATION.md) for Task controls, event history,
+workflow definitions, subscriptions and authenticated connectors.
 
 `/cancel` stops the focused response. Its partial text stays in the space.
 `/resume` starts a fresh model request after cancellation, interruption or
@@ -220,8 +224,9 @@ the picker. The directory name is the skill ID. Sources must be ordinary
 files, up to 32 KiB each. Symlinks are skipped.
 
 The agent reserves space for the current task and instructions, then adds
-recent complete turns from this space within a 64 KiB text budget. Unselected
-skills and Activity stay out of the model input. The server records source
+recent public messages within a 64 KiB text budget. A bounded set of topic
+briefs, matching excerpts, quoted messages and unfinished instructions can
+accompany the current turn. Unselected skills stay out of model input. The server records source
 names in Activity and keeps the original instructions on disk. Selecting a
 skill supplies text only. It cannot run commands or grant permissions.
 

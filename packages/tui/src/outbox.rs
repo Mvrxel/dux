@@ -128,7 +128,12 @@ impl Outbox {
         let request_id = state
             .retry
             .as_ref()
-            .filter(|r| r.space == space && r.target == state.reply && r.text == text)
+            .filter(|r| {
+                r.space == space
+                    && r.target == state.reply
+                    && r.quote == state.quote
+                    && r.text == text
+            })
             .map_or_else(Uuid::new_v4, |r| r.request);
         let command = match (state.reply, state.pending(), answer(text), &state.model) {
             (Some(id), _, _, _) => Command::Steer {
@@ -139,13 +144,18 @@ impl Outbox {
                     text: text.into(),
                 },
             },
-            (None, Some((id, approval)), Some(allow), _) => Command::Decide {
-                id,
-                decision: Decision { approval, allow },
-            },
+            (None, Some((id, approval)), Some(allow), _) if state.quote.is_none() => {
+                Command::Decide {
+                    id,
+                    decision: Decision { approval, allow },
+                }
+            }
             (_, _, _, Some(model)) => Command::Prompt(
                 space,
                 Prompt {
+                    reply_to: state.quote,
+                    attention: state.attention.clone(),
+                    delivery: None,
                     request_id,
                     model: model.clone(),
                     skills: state.skill.iter().cloned().collect(),
@@ -174,6 +184,8 @@ impl Outbox {
                 self.show_mode(&state);
             }
             state.reply = None;
+            state.attention = None;
+            state.quote = None;
             drop(state);
             if latest {
                 self.browse(0);

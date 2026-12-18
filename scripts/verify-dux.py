@@ -251,6 +251,16 @@ def code_mode(session):
     session.send("y")
     session.capture("code-approved", "Completed", "verified", absent="printf verified")
 
+    task = execute('await tasks.create({goal:"Check login"}); '
+                   'return tasks.complete({summary:"Internal check passed", '
+                   'reply:["Login works again.", "Safari passed too."]})')
+    session.capture("task-replies", f"#{task}", "Login works again.", "Safari passed too.",
+                    absent="Internal check passed")
+    session.press("C-t")
+    session.capture("task-activity", "Activity", "Check login", "Internal check passed")
+    session.press("Escape")
+    session.capture("task-closed", "Safari passed too.", absent="Internal check passed")
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

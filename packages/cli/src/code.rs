@@ -9,6 +9,34 @@ use uuid::Uuid;
 pub(super) fn commands() -> Vec<Command> {
     let input = arg!(--input <JSON> "Script input as JSON").default_value("{}");
     vec![
+        Command::new("message")
+            .about("Send a Space message or reply to a public part")
+            .arg(arg!(<text>))
+            .arg(arg!(--model <MODEL>).required(true))
+            .arg(arg!(--"reply-to" <ID>)),
+        Command::new("tasks").about("List recent Space objectives"),
+        Command::new("task")
+            .about("Inspect or control one task")
+            .arg(arg!(<id>))
+            .arg(
+                arg!([action])
+                    .value_parser(["show", "history", "steer", "cancel", "resume"])
+                    .default_value("show"),
+            )
+            .arg(arg!([text]))
+            .arg(arg!(--revision <N> "Revision displayed by dux task")),
+        Command::new("workflows").about("List pinned workflow versions"),
+        Command::new("workflow")
+            .about("Save a JSON file, inspect a version or start it")
+            .arg(arg!(<action>).value_parser(["save", "get", "run"]))
+            .arg(arg!(<name>))
+            .arg(input.clone())
+            .arg(arg!(--model <MODEL>)),
+        Command::new("topics").about("List topics and evidence"),
+        Command::new("search")
+            .about("Find messages in this Space")
+            .arg(arg!(<query>)),
+        Command::new("capabilities").about("Show available operations and plugin grants"),
         Command::new("code")
             .about("Execute a JavaScript body in Code Mode")
             .arg(arg!(<source>))
@@ -85,7 +113,76 @@ pub(super) fn run(client: &Client, command: &str, args: &ArgMatches) -> Result<(
     };
     let space = client.open_space(&std::env::current_dir()?, get("space")?)?;
     let code = client.code(space.id);
+    let tasks = client.tasks(space.id);
     match command {
+        "message" => {
+            let mut input = dux_protocol::Prompt::new(get("model")?, get("text")?);
+            input.reply_to = args
+                .get_one::<String>("reply-to")
+                .map(|id| id.parse())
+                .transpose()?;
+            println!(
+                "{}",
+                serde_json::to_string(&client.chat(space.id).send(&input)?)?
+            );
+        }
+        "tasks" => println!("{}", serde_json::to_string_pretty(&tasks.list()?)?),
+        "topics" => println!("{}", serde_json::to_string_pretty(&tasks.topics()?)?),
+        "search" => println!(
+            "{}",
+            serde_json::to_string_pretty(&tasks.search(get("query")?)?)?
+        ),
+        "capabilities" => println!("{}", tasks.capabilities()?),
+        "task" => {
+            let id = get("id")?.parse()?;
+            let result = match get("action")? {
+                "history" => json!(tasks.history(id, 0)?),
+                "show" => json!(tasks.get(id)?),
+                action => {
+                    let control = dux_protocol::TaskControl {
+                        request_id: Uuid::new_v4(),
+                        expected_revision: get("revision")
+                            .map_err(|_e| "Supply --revision N from the task snapshot")?
+                            .parse()?,
+                        text: args.get_one::<String>("text").cloned(),
+                    };
+                    json!(match action {
+                        "steer" => tasks.steer(id, &control)?,
+                        "cancel" => tasks.cancel(id, &control)?,
+                        "resume" => tasks.resume(id, &control)?,
+                        _ => return Err("Unknown task control".into()),
+                    })
+                }
+            };
+            println!("{}", serde_json::to_string_pretty(&result)?);
+        }
+        "workflows" => println!("{}", tasks.workflows()?.join("\n")),
+        "workflow" => {
+            let name = get("name")?;
+            match get("action")? {
+                "save" => println!(
+                    "{}",
+                    tasks.save(&dux_protocol::SaveWorkflow {
+                        request_id: Uuid::new_v4(),
+                        definition: serde_json::from_slice(&std::fs::read(name)?)?
+                    })?
+                ),
+                "get" => println!("{}", serde_json::to_string_pretty(&tasks.workflow(name)?)?),
+                "run" => println!(
+                    "{}",
+                    serde_json::to_string_pretty(&tasks.launch(
+                        name,
+                        &dux_protocol::Launch {
+                            request_id: Uuid::new_v4(),
+                            input: serde_json::from_str(get("input")?)?,
+                            model: args.get_one::<String>("model").cloned(),
+                            notify: Default::default()
+                        }
+                    )?)?
+                ),
+                _ => return Err("Unknown workflow command".into()),
+            }
+        }
         "code" | "run" => {
             let mut input: Value = serde_json::from_str(get("input")?)?;
             let program = if command == "code" {

@@ -1,4 +1,5 @@
 pub(crate) mod api;
+mod coordination;
 #[cfg(target_os = "linux")]
 mod fs;
 #[cfg(not(target_os = "linux"))]
@@ -181,5 +182,125 @@ impl Runner<'_> {
                 }
             }
         }
+    }
+}
+
+impl Runtime {
+    pub(crate) fn capabilities(&self) -> Value {
+        let hooks: std::collections::BTreeMap<_, _> = self
+            .plugins
+            .hooks
+            .iter()
+            .map(|(hook, plugins)| (hook, plugins.keys().collect::<Vec<_>>()))
+            .collect();
+        let modes = self
+            .plugins
+            .hooks
+            .get("message.delivery")
+            .map(|m| m.keys().collect::<Vec<_>>())
+            .unwrap_or_default();
+        json!({"apiVersion":1,"operations":operations::names().map(str::to_owned).chain(self.plugins.operations.keys().cloned()).collect::<Vec<_>>(),
+           "hooks":hooks,"delivery":{"default":"steer","plugins":modes}})
+    }
+
+    pub(crate) async fn isolated(
+        &self,
+        source: String,
+        input: Value,
+        hook: Option<&str>,
+    ) -> Result<Value> {
+        let mut worker = self.pool.take().map_err(|e| Fault::Storage(e.into()))?;
+        let job = Job {
+            source,
+            input,
+            api: Default::default(),
+            plugin: hook.map(|name| format!("hook:{name}")),
+        };
+        worker
+            .start(job)
+            .await
+            .map_err(|e| Fault::Storage(e.into()))?;
+        match worker.next().await {
+            Ok(Frame::Done(v)) => Ok(v),
+            _ => Err(Fault::Invalid("Invalid or failed isolated hook")),
+        }
+    }
+
+    pub(crate) async fn defer(
+        &self,
+        delivery: &dux_protocol::Delivery,
+        text: &str,
+        running: bool,
+    ) -> Result<bool> {
+        let source = self
+            .plugins
+            .hooks
+            .get("message.delivery")
+            .and_then(|p| p.get(&delivery.plugin))
+            .ok_or(Fault::Invalid("Requested delivery plugin is unavailable"))?;
+        if !matches!(delivery.mode.as_str(), "later" | "default") {
+            return Err(Fault::Invalid("Unknown delivery mode"));
+        }
+        let result=self.isolated(source.as_ref().clone(),json!({"text":text,"mode":delivery.mode,"running":running,"targetRunId":delivery.target_run_id}),Some("message.delivery")).await?;
+        if result == json!({"action":"pass"}) {
+            Ok(false)
+        } else if result == json!({"action":"defer","until":"run.settled"}) {
+            Ok(true)
+        } else {
+            Err(Fault::Invalid("Invalid message delivery proposal"))
+        }
+    }
+
+    pub(crate) async fn rank(&self, text: &str, board: &mut Value) -> bool {
+        let Some(items) = board.get_mut("candidates").and_then(Value::as_array_mut) else {
+            return true;
+        };
+        let mut ok = true;
+        if let Some(plugins) = self.plugins.hooks.get("context.rank") {
+            for source in plugins.values() {
+                let candidates = items
+                    .iter()
+                    .map(|v| json!({"id":v.get("id"),"title":v.get("title")}))
+                    .collect::<Vec<_>>();
+                let result = self
+                    .isolated(
+                        source.as_ref().clone(),
+                        json!({"text":text,"candidates":candidates}),
+                        Some("context.rank"),
+                    )
+                    .await;
+                let Ok(Value::Array(ids)) = result else {
+                    ok = false;
+                    continue;
+                };
+                if !dux_agent::routing::reorder(items, &ids) {
+                    ok = false;
+                }
+            }
+        }
+        items.truncate(3);
+        ok
+    }
+
+    pub(crate) async fn settled(&self, event: &dux_protocol::TaskEvent) -> Result<Value> {
+        let input = json!({"eventId":event.id,"taskId":event.task_id,"runId":event.run_id,"outcome":event.data.get("outcome"),"required":true});
+        let mut result = json!({"action":"record"});
+        if let Some(plugins) = self.plugins.hooks.get("agent.settled") {
+            for source in plugins.values() {
+                let proposal = self
+                    .isolated(
+                        source.as_ref().clone(),
+                        input.clone(),
+                        Some("agent.settled"),
+                    )
+                    .await?;
+                if proposal == json!({"action":"wake","target":"owner"}) {
+                    result = proposal
+                } else if proposal != json!({"action":"record"}) {
+                    return Err(Fault::Invalid("Invalid settlement proposal"));
+                }
+            }
+        }
+        Ok(result)
     }
 }

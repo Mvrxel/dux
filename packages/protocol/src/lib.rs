@@ -1,3 +1,5 @@
+mod task;
+pub use task::*;
 mod code;
 pub use code::{Call, Execute, Notify, Operation, Program, Publish, Save, Schedule, Scheduled};
 mod chat;
@@ -233,6 +235,12 @@ pub const SPACE_PAGE: usize = 8;
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SpaceSnapshot {
+    #[serde(default)]
+    pub sequence: i64,
+    #[serde(default)]
+    pub messages: Vec<ChatPart>,
+    #[serde(default)]
+    pub tasks: Vec<Task>,
     pub space: Space,
     pub names: Vec<String>,
     pub entries: Vec<Entry>,

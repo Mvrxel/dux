@@ -121,7 +121,13 @@ fn mount_with_profile(
     });
     input.on_change({
         let arrow = arrow.clone();
-        move |cx, value| style_arrow(cx.theme(), &arrow, value)
+        let state = state.clone();
+        move |cx, value| {
+            style_arrow(cx.theme(), &arrow, value);
+            if let Ok(mut state) = state.try_borrow_mut() {
+                state.begin_draft(value.is_empty());
+            }
+        }
     });
     let mode = styles.muted(app, "").margin_x(2).visible(false);
     let outbox = Rc::new(Outbox {
@@ -426,6 +432,8 @@ fn mount_with_profile(
                     if outbox.input.value().is_empty() {
                         outbox.set_input(cx, &retry.text);
                         state.reply = retry.target;
+                        state.attention.clone_from(&retry.attention);
+                        state.quote = retry.quote;
                         if state.model.is_some() && state.skill.is_none() {
                             state.skill.clone_from(&retry.skill);
                             outbox.show_mode(&state);
@@ -450,6 +458,8 @@ fn mount_with_profile(
                     }
                     state.navigating = false;
                     state.reply = None;
+                    state.attention = None;
+                    state.quote = None;
                     state.draft_open = false;
                     notice.visible(false);
                 }
@@ -487,13 +497,20 @@ fn mount_with_profile(
             let mut state = state.borrow_mut();
             if !state.navigating
                 && let Some(entry) = state.current()
-                && entry.run.status.can_steer()
+                && (entry.run.status.can_steer() || state.model.is_some())
             {
-                state.reply = Some(entry.run.id);
+                if state.model.is_some() && entry.run.workflow == dux_protocol::workflow::CHAT {
+                    state.quote = state.focus_message();
+                } else if entry.run.status.can_steer() {
+                    state.reply = Some(entry.run.id);
+                }
                 outbox.input.focus();
             }
-        } else if key.matches("esc") && state.borrow().reply.is_some() {
+        } else if key.matches("esc")
+            && (state.borrow().reply.is_some() || state.borrow().quote.is_some())
+        {
             state.borrow_mut().reply = None;
+            state.borrow_mut().quote = None;
         } else if key.matches("esc") && state.borrow().updates_open {
             toggle_updates(cx);
         } else if key.matches("pageup") && state.borrow().updates_open {

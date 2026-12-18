@@ -32,6 +32,8 @@ struct Shell {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Spawn {
+    #[serde(default)]
+    peers: Vec<RunId>,
     task: String,
     harness: Option<String>,
     model: Option<String>,
@@ -52,6 +54,126 @@ struct Spec {
 }
 
 const BUILTINS: &[Spec] = &[
+    Spec {
+        name: "space.search",
+        signature: "(query, {topicId?, limit?}?)",
+        access: Local,
+    },
+    Spec {
+        name: "topics.list",
+        signature: "()",
+        access: Local,
+    },
+    Spec {
+        name: "topics.get",
+        signature: "(id)",
+        access: Local,
+    },
+    Spec {
+        name: "topics.remember",
+        signature: "({id?,title,brief,sources})",
+        access: Local,
+    },
+    Spec {
+        name: "chat.reply",
+        signature: "(parts) -> return directive",
+        access: Local,
+    },
+    Spec {
+        name: "tasks.list",
+        signature: "()",
+        access: Local,
+    },
+    Spec {
+        name: "tasks.get",
+        signature: "(id)",
+        access: Local,
+    },
+    Spec {
+        name: "tasks.current",
+        signature: "()",
+        access: Local,
+    },
+    Spec {
+        name: "tasks.create",
+        signature: "({goal,notify?: 'auto'|'always'|'never'|'on_failure'})",
+        access: Local,
+    },
+    Spec {
+        name: "tasks.steer",
+        signature: "(id,text,{expectedRevision})",
+        access: Approval,
+    },
+    Spec {
+        name: "tasks.wait",
+        signature: "({until?: 'all'|'any',question?}?) -> return directive",
+        access: Local,
+    },
+    Spec {
+        name: "tasks.complete",
+        signature: "({summary,reply?}) -> return directive",
+        access: Local,
+    },
+    Spec {
+        name: "tasks.fail",
+        signature: "({reason,reply?}) -> return directive",
+        access: Local,
+    },
+    Spec {
+        name: "tasks.block",
+        signature: "({question}) -> return directive",
+        access: Local,
+    },
+    Spec {
+        name: "agent.send",
+        signature: "(to,text)",
+        access: Local,
+    },
+    Spec {
+        name: "agent.ask",
+        signature: "(to,text,{timeoutSeconds?}?)",
+        access: Local,
+    },
+    Spec {
+        name: "agent.answer",
+        signature: "(questionId,text)",
+        access: Local,
+    },
+    Spec {
+        name: "workflows.list",
+        signature: "()",
+        access: Local,
+    },
+    Spec {
+        name: "workflows.get",
+        signature: "(reference)",
+        access: Local,
+    },
+    Spec {
+        name: "workflows.save",
+        signature: "({schemaVersion:1,name,steps})",
+        access: Local,
+    },
+    Spec {
+        name: "workflows.run",
+        signature: "(reference,input?)",
+        access: Approval,
+    },
+    Spec {
+        name: "hooks.on",
+        signature: "({event,script,scope?: 'task'|'space',allowScript?})",
+        access: Approval,
+    },
+    Spec {
+        name: "hooks.off",
+        signature: "(id)",
+        access: Approval,
+    },
+    Spec {
+        name: "checks.watch",
+        signature: "({connector,repository,revision,build})",
+        access: Approval,
+    },
     Spec {
         name: "fs.read",
         signature: "(path) -> {path, text, hash}",
@@ -119,7 +241,7 @@ const BUILTINS: &[Spec] = &[
     },
     Spec {
         name: "agent.spawn",
-        signature: "({task, harness?: 'dux'|'codex', model?, input?}) -> {id, steer(text), result()}",
+        signature: "({task, harness?: 'dux'|'codex', model?, input?, peers?}) -> {id, steer(text), result()}",
         access: Approval,
     },
     Spec {
@@ -134,7 +256,10 @@ const BUILTINS: &[Spec] = &[
     },
 ];
 
-fn argument<T: serde::de::DeserializeOwned>(args: &[Value], index: usize) -> Result<T, String> {
+pub(super) fn argument<T: serde::de::DeserializeOwned>(
+    args: &[Value],
+    index: usize,
+) -> Result<T, String> {
     serde_json::from_value(args.get(index).ok_or("Missing argument")?.clone())
         .map_err(|e| e.to_string())
 }
@@ -165,7 +290,7 @@ impl Runner<'_> {
             .map(|op| (op.name.to_owned(), format!("{}{}", op.name, op.signature)))
             .collect();
         if !readonly {
-            for (name, plugin) in &self.host.code.plugins {
+            for (name, plugin) in &self.host.code.plugins.operations {
                 items.insert(
                     name.clone(),
                     format!(
@@ -205,12 +330,15 @@ impl Runner<'_> {
                 }
                 let warning = match name.as_str() {
                     "shell.exec" => " · runs as your OS user with filesystem and network access",
-                    "agent.spawn" | "agent.steer" => " · may use model credits",
+                    "agent.spawn" | "workflows.run" | "checks.watch" => {
+                        " · may use model credits and up to three coordinator turns"
+                    }
+                    "agent.steer" | "tasks.steer" => " · may use model credits",
                     _ => "",
                 };
                 Some(format!("{name}{warning}\n{text}"))
             }
-            None if self.host.code.plugins.contains_key(&name) => None,
+            None if self.host.code.plugins.operations.contains_key(&name) => None,
             None => return Err("Unknown operation".into()),
         };
         let scope = self.scope;
@@ -403,6 +531,7 @@ impl Runner<'_> {
                             space,
                             prompt,
                             Some(Admission {
+                                link: Some(crate::engine::workflows::Link::Child(request.peers)),
                                 execute: None,
                                 parent: Some(scope.run),
                                 schedule: None,
@@ -417,9 +546,7 @@ impl Runner<'_> {
                     let target: RunId = argument(args, 0)?;
                     let text: String = argument(args, 1)?;
                     host.submit(move |e| {
-                        e.active(scope)?;
-                        e.child(scope.run, target)?;
-                        e.control(space, target, Command::Steer(Steer::new(text)))
+                        e.control_from(space, target, Command::Steer(Steer::new(text)), Some(scope))
                     })
                     .await
                     .map(|_| Value::Null)
@@ -452,8 +579,14 @@ impl Runner<'_> {
                     .await
                     .map_err(|_elapsed| "Child is still working")?
                 }
+                _ if BUILTINS.iter().any(|op| op.name == name) => self.coordinate(name, args).await,
                 _ => {
-                    let plugin = host.code.plugins.get(name).ok_or("Unknown plugin")?;
+                    let plugin = host
+                        .code
+                        .plugins
+                        .operations
+                        .get(name)
+                        .ok_or("Unknown plugin")?;
                     let input: Value = argument(args, 0)?;
                     if !plugins::valid(&plugin.signature.input, &input) {
                         return Err("Invalid plugin input".into());
@@ -473,4 +606,8 @@ impl Runner<'_> {
             }
         })
     }
+}
+
+pub(super) fn names() -> impl Iterator<Item = &'static str> {
+    BUILTINS.iter().map(|op| op.name)
 }

@@ -1,4 +1,4 @@
-use super::{Engine, Fault, Result, code, spaces};
+use super::{Engine, Fault, Result, code, events, spaces, tasks, topics, workflows};
 use dux_protocol::{
     ActivityKind, Chat, Control, Message, Prompt, Role, Run, RunId, Status, Steer, Usage,
 };
@@ -41,6 +41,7 @@ impl Command {
 
 pub(crate) struct Generation {
     pub space: i64,
+    pub board: serde_json::Value,
     pub execute: Option<dux_protocol::Execute>,
     pub id: RunId,
     pub attempt: Uuid,
@@ -55,31 +56,22 @@ pub(crate) enum Progress {
     Context(String),
     Text(String),
     Completed(Option<Usage>),
+    Directive(tasks::Directive, Option<Usage>),
     Failed(&'static str),
     Interrupted,
 }
 
 fn history(db: &Connection, space: i64, id: RunId) -> Result<Vec<Vec<Message>>> {
-    let mut statement = db.prepare(
-        "SELECT snapshot FROM runs JOIN space_runs ON runs.id=space_runs.run_id
-         WHERE space_id=?1 AND runs.id<?2 AND state='completed' AND workflow='chat'
-         ORDER BY runs.id DESC LIMIT 16",
-    )?;
+    let mut statement=db.prepare("SELECT message FROM parts p JOIN runs r ON r.id=p.run WHERE p.space=?1 AND p.run<?2 AND r.state='completed' ORDER BY p.rowid DESC LIMIT 32")?;
     let mut history = Vec::new();
     let mut size = 0;
-    for row in statement.query_map(params![space, id.0], |row| row.get::<_, String>(0))? {
-        let prior: Run = serde_json::from_str(&row?)?;
-        if let Some(previous) = prior.chat {
-            size += previous
-                .messages
-                .iter()
-                .map(|m| m.text.len())
-                .sum::<usize>();
-            if size > 64 * 1024 {
-                break;
-            }
-            history.push(previous.messages);
+    for row in statement.query_map(params![space, id.0], |r| r.get::<_, String>(0))? {
+        let prior: Message = serde_json::from_str(&row?)?;
+        size += prior.text.len();
+        if size > 24 * 1024 {
+            break;
         }
+        history.push(vec![prior]);
     }
     history.reverse();
     Ok(history)
@@ -99,6 +91,7 @@ fn generation(db: &Connection, space: i64, run: &Run) -> Result<Generation> {
         .cloned()
         .collect();
     Ok(Generation {
+        board: topics::board(db, space, run)?,
         space,
         execute: code::program(db, run.id)?,
         id: run.id,
@@ -130,6 +123,15 @@ impl Engine {
         input: Prompt,
         origin: Option<code::Admission>,
     ) -> Result<(Run, Option<Generation>)> {
+        self.admit_inner(space, input, origin, false)
+    }
+    pub(crate) fn admit_inner(
+        &mut self,
+        space: i64,
+        input: Prompt,
+        origin: Option<code::Admission>,
+        defer: bool,
+    ) -> Result<(Run, Option<Generation>)> {
         let script = origin.as_ref().and_then(|o| o.execute.as_ref());
         spaces::directory(&self.db, space)?;
         super::validate_task(&input.text)?;
@@ -160,6 +162,7 @@ impl Engine {
             return Err(Fault::Invalid("Supply a model slug from /models"));
         }
         let key = input.request_id.to_string();
+        let request = serde_json::to_string(&input)?;
         let prior: Option<String> = self
             .db
             .query_row(
@@ -170,7 +173,16 @@ impl Engine {
             .optional()?;
         if let Some(json) = prior {
             let run: Run = serde_json::from_str(&json)?;
-            if code::program(&self.db, run.id)?.as_ref() != script
+            let previous: Option<String> = self
+                .db
+                .query_row(
+                    "SELECT request FROM anchors WHERE run=?1",
+                    [run.id.0],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if previous.is_some_and(|p| p != request)
+                || code::program(&self.db, run.id)?.as_ref() != script
                 || spaces::owner(&self.db, run.id)? != Some(space)
                 || run.task != input.text
                 || !run
@@ -195,11 +207,22 @@ impl Engine {
             return Err(Fault::Busy);
         }
         let tx = self.db.transaction()?;
+        topics::validate(&tx, space, &input)?;
+        let deferred = if let Some(d) = &input.delivery {
+            let target=tx.query_row("SELECT state FROM runs JOIN space_runs ON run_id=id WHERE space_id=?1 AND id=?2 AND snapshot->>'$.chat.attempt_id'=?3",params![space,d.target_run_id.0,d.expected_attempt_id.to_string()],|r|r.get::<_,String>(0)).optional()?.ok_or(Fault::Conflict("Delivery target changed"))?;
+            (defer && matches!(target.as_str(), "generating" | "awaiting_approval"))
+                .then_some(d.target_run_id.0)
+        } else {
+            None
+        };
+        if deferred.is_some() && tx.query_row("SELECT count(*) FROM anchors JOIN space_runs ON run_id=run WHERE space_id=?1 AND deferred IS NOT NULL",[space],|r|r.get::<_,i64>(0))?>=64{
+            return Err(Fault::Busy)
+        }
         let id = RunId(tx.query_row("SELECT COALESCE(MAX(id),0)+1 FROM runs", [], |r| r.get(0))?);
         let user = Message {
             id: Uuid::new_v4(),
             run_id: id,
-            reply_to: None,
+            reply_to: input.reply_to,
             role: Role::User,
             text: input.text.clone(),
         };
@@ -222,7 +245,11 @@ impl Engine {
             .into(),
             task: input.text,
             draft: String::new(),
-            status: Status::Generating,
+            status: if deferred.is_some() {
+                Status::Queued
+            } else {
+                Status::Generating
+            },
             history: vec![
                 "Task accepted".into(),
                 if script.is_some() {
@@ -251,6 +278,18 @@ impl Engine {
         )?;
         if let Some(origin) = &origin {
             code::install(&tx, &run, origin)?;
+            workflows::attach(&tx, &run, origin)?;
+        } else {
+            tx.execute(
+                "INSERT INTO anchors VALUES(?1,?2,?3)",
+                params![run.id.0, request, deferred],
+            )?;
+            let first = run
+                .chat
+                .as_ref()
+                .and_then(|c| c.messages.first())
+                .ok_or(Fault::Missing)?;
+            topics::part(&tx, space, first, first.id)?;
         }
         let job = generation(&tx, space, &run)?;
         spaces::record(&tx, &run, ActivityKind::Started, "You", &run.task, None)?;
@@ -263,7 +302,40 @@ impl Engine {
             None,
         )?;
         tx.commit()?;
-        Ok((run, Some(job)))
+        Ok((run, deferred.is_none().then_some(job)))
+    }
+    pub(super) fn release(&mut self, space: i64, id: RunId) -> Result<Generation> {
+        let mut run = self.get(Some(id))?.ok_or(Fault::Missing)?;
+        let tx = self.db.transaction()?;
+        run.status = Status::Generating;
+        super::save(&tx, &run)?;
+        if let Some(task) = tasks::membership(&tx, id)? {
+            let chat = run.chat.as_mut().ok_or(Fault::Missing)?;
+            let previous = chat.attempt_id;
+            chat.attempt_id = Uuid::new_v4();
+            chat.messages.push(Message {
+                id: Uuid::new_v4(),
+                run_id: id,
+                reply_to: chat.messages.last().map(|m| m.id),
+                role: Role::Assistant,
+                text: String::new(),
+            });
+            tx.execute("UPDATE members SET question=NULL WHERE run=?1", [id.0])?;
+            super::save(&tx, &run)?;
+            events::emit(
+                &tx,
+                task,
+                "agent.resumed",
+                "server",
+                Some(id),
+                serde_json::json!({"previous":previous}),
+            )?;
+        } else {
+            tx.execute("UPDATE anchors SET deferred=NULL WHERE run=?1", [id.0])?;
+        }
+        let job = generation(&tx, space, &run)?;
+        tx.commit()?;
+        Ok(job)
     }
 
     pub(crate) fn progress(&mut self, id: RunId, attempt: Uuid, update: Progress) -> Result<()> {
@@ -291,6 +363,13 @@ impl Engine {
                 None
             }
             Progress::Text(text) => {
+                if tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM tasks WHERE owner=?1)",
+                    [id.0],
+                    |r| r.get::<_, bool>(0),
+                )? {
+                    return Ok(());
+                }
                 let message = chat.messages.last_mut().ok_or(Fault::Missing)?;
                 if message.text.len().saturating_add(text.len()) > MAX_ANSWER {
                     return Err(Fault::Provider("The reply exceeded the local size limit."));
@@ -298,7 +377,27 @@ impl Engine {
                 message.text.push_str(&text);
                 None
             }
+            Progress::Directive(action, usage) => {
+                chat.usage = usage;
+                tasks::directive(&tx, &mut run, action)?;
+                Some((
+                    if run.status == Status::Queued {
+                        Status::Queued
+                    } else {
+                        Status::Completed
+                    },
+                    ActivityKind::Completed,
+                    "Decision recorded".to_owned(),
+                ))
+            }
             Progress::Completed(usage) => {
+                if tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM tasks WHERE owner=?1 AND state='active')",
+                    [id.0],
+                    |r| r.get::<_, bool>(0),
+                )? {
+                    chat.messages.retain(|m| m.role == Role::User);
+                }
                 chat.usage = usage;
                 let label = match usage {
                     Some(counts) => format!(
@@ -328,6 +427,22 @@ impl Engine {
             run.history.push(label);
         }
         super::save(&tx, &run)?;
+        if run.status != Status::Generating {
+            if run.workflow == dux_protocol::workflow::CHAT
+                && run.status == Status::Completed
+                && tasks::membership(&tx, id)?.is_none()
+            {
+                let space = spaces::owner(&tx, id)?.ok_or(Fault::Missing)?;
+                for m in &run.chat.as_ref().ok_or(Fault::Missing)?.messages {
+                    if !m.text.is_empty() {
+                        topics::part(&tx, space, m, m.id)?
+                    }
+                }
+            }
+            if run.status != Status::Queued {
+                events::finished(&tx, &run)?;
+            }
+        }
         tx.commit()?;
         if run.status != Status::Generating {
             self.approvals.remove(&id);
@@ -358,6 +473,19 @@ impl Engine {
         id: RunId,
         command: Command,
     ) -> Result<(Run, Option<Generation>)> {
+        self.control_from(space, id, command, None)
+    }
+    pub(crate) fn control_from(
+        &mut self,
+        space: i64,
+        id: RunId,
+        command: Command,
+        actor: Option<code::Scope>,
+    ) -> Result<(Run, Option<Generation>)> {
+        if let Some(scope) = actor {
+            self.active(scope)?;
+            self.child(scope.run, id)?;
+        }
         if spaces::owner(&self.db, id)? != Some(space) {
             return Err(Fault::Missing);
         }
@@ -397,6 +525,16 @@ impl Engine {
                 "Request ID already used for another operation",
             ));
         }
+        if let Some(task) = tasks::membership(&self.db, id)? {
+            let view = tasks::view(&self.db, space, task, false)?;
+            if view.state.terminal()
+                || (matches!(command, Command::Resume(_)) && view.coordinator == Some(id))
+            {
+                return Err(Fault::Conflict(
+                    "Use task controls to resume the coordinator",
+                ));
+            }
+        }
         let chat = run.chat.as_ref().ok_or(Fault::Missing)?;
         let waiting = matches!(run.status, Status::AwaitingApproval { .. });
         if run.workflow == dux_protocol::workflow::SCRIPT && !matches!(command, Command::Cancel(_))
@@ -415,7 +553,9 @@ impl Engine {
             {
                 return Err(Fault::Conflict("This attempt has already been replaced"));
             }
-            Command::Cancel(_) if run.status != Status::Generating && !waiting => {
+            Command::Cancel(_)
+                if run.status != Status::Generating && run.status != Status::Queued && !waiting =>
+            {
                 return Err(Fault::Conflict("This response is not active"));
             }
             Command::Resume(_) if !run.status.can_resume() => {
@@ -434,8 +574,14 @@ impl Engine {
         if waiting {
             run.status = Status::Generating;
         }
+        let update = match &command {
+            Command::Steer(s) => Some(("run.steered", serde_json::json!({"text":s.text}))),
+            Command::Resume(_) => Some(("run.resumed", serde_json::json!({}))),
+            _ => None,
+        };
         let next = if matches!(command, Command::Cancel(_)) {
             run.status = Status::Cancelled;
+            tx.execute("UPDATE anchors SET deferred=NULL WHERE run=?1", [id.0])?;
             run.history.push("Response cancelled".into());
             spaces::record(
                 &tx,
@@ -451,6 +597,46 @@ impl Engine {
             Some(generation(&tx, space, &run)?)
         };
         super::save(&tx, &run)?;
+        if let Some(task) = tasks::membership(&tx, id)? {
+            if let Some((kind, data)) = update {
+                tx.execute("UPDATE members SET outcome=NULL WHERE run=?1", [id.0])?;
+                if kind == "run.resumed" {
+                    tx.execute(
+                        "UPDATE steps SET state='running',output=NULL WHERE run=?1",
+                        [id.0],
+                    )?;
+                    tx.execute("UPDATE tasks SET state='waiting',summary=NULL WHERE id=?1 AND direct=1 AND state='blocked'",[task])?;
+                }
+                tx.execute("UPDATE tasks SET revision=revision+1 WHERE id=?1", [task])?;
+                let (source, data) = if let Some(scope) = actor {
+                    let source = if tx.query_row(
+                        "SELECT owner IS ?1 FROM tasks WHERE id=?2",
+                        params![scope.run.0, task],
+                        |r| r.get::<_, bool>(0),
+                    )? {
+                        "coordinator"
+                    } else {
+                        "worker"
+                    };
+                    (
+                        source,
+                        serde_json::json!({"by":scope.run,"text":data.get("text")}),
+                    )
+                } else {
+                    ("user", data)
+                };
+                events::emit(&tx, task, kind, source, Some(id), data)?;
+            } else {
+                events::finished(&tx, &run)?
+            }
+        }
+        if run.workflow == dux_protocol::workflow::CHAT {
+            for m in &run.chat.as_ref().ok_or(Fault::Missing)?.messages {
+                if m.role == Role::User {
+                    topics::part(&tx, space, m, m.id)?
+                }
+            }
+        }
         tx.commit()?;
         self.approvals.remove(&id);
         if run.status == Status::Cancelled

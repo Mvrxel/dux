@@ -1,7 +1,13 @@
 pub(crate) mod chat;
 pub(crate) mod code;
+pub(crate) mod connectors;
+mod events;
+mod hooks;
 mod schedule;
 mod spaces;
+pub(crate) mod tasks;
+mod topics;
+pub(crate) mod workflows;
 
 use dux_protocol::{ActivityKind, Decision, Run, RunId, Start, Status};
 use dux_workflows::Action;
@@ -84,6 +90,8 @@ impl Engine {
         spaces::schema(&db)?;
         chat::schema(&db)?;
         code::schema(&db)?;
+        db.execute_batch(include_str!("engine/orchestration.sql"))?;
+        topics::schema(&db)?;
         let mut engine = Self {
             db,
             approvals: Default::default(),
@@ -370,3 +378,6 @@ mod tests {
         assert_eq!(read(3).history.len(), 5);
     }
 }
+
+#[cfg(test)]
+mod orchestration_tests;
