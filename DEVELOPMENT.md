@@ -539,7 +539,8 @@ of up to 512 UTF-8 bytes each.
 
 Run `dux live --space notes` for one public view, or add `--follow` for a
 snapshot followed by newline-delimited changes. The CLI expands compact
-appends to deltas. The desktop and terminal still use the full activity feed.
+appends to deltas. The desktop and terminal subscribe to the same conversation with
+work updates enabled.
 
 The loopback server requires its usual bearer header on every read and
 WebSocket upgrade. Commands still use HTTP and their original request IDs.
@@ -575,6 +576,32 @@ from a mismatch, then wait for the requested snapshot. The Rust client
 handles these checks in `Client::live`, `Live::select` and `Client::resume_live`.
 Use `Live::interrupt_handle` to stop a reader while it waits on an idle socket.
 Disconnecting leaves execution on the server.
+
+### Desktop and terminal synchronization
+
+Both interfaces use `Client::workspace` for the first page and
+`Workspace::follow` on a reader thread. Adding `&work=true` to the live URL
+wraps the first frame and subsequent work changes in
+`{"work":{"revision":12,"feed":...}}`. The nested frame uses the normal live
+protocol. An unchanged public cursor can carry a new work revision and a
+`ready` frame. An ordinary text append stays compact. A client applies it only
+to the matching run, attempt, message and UTF-8 byte offset.
+
+On navigation, initial connection or a newer revision, the client reads
+`POST /v1/spaces/{space}/work`. This read-only request describes the pinned
+run, known activity positions and states, task revision, last public message
+position and locally available message IDs and lengths. The gzip response
+contains the ordered window of up to eight runs, changed entries with their
+latest activity, new public parts for that window and changed task summaries.
+The client restores omitted text from the live view or returned parts. A
+work read can be ahead of the live cursor, so older appends cannot replace
+a longer answer. A missing prefix or changed epoch requires a fresh page.
+
+The work revision and public cursor are independent. Private activity does
+not advance the public cursor. The reader rediscovers the local endpoint
+and resumes the selected space after a disconnect. Only a user command can
+retry an action. The existing space and server-sent event routes remain
+available for clients that request full snapshots.
 
 ### Run protocol
 

@@ -8,6 +8,7 @@ mod schedule;
 mod spaces;
 pub(crate) mod tasks;
 mod topics;
+pub(crate) mod work;
 pub(crate) mod workflows;
 
 use dux_protocol::{ActivityKind, Decision, Run, RunId, Start, Status};

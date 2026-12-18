@@ -4,6 +4,7 @@ use uuid::Uuid;
 
 pub(super) enum Update {
     Snapshot(Arc<SpaceSnapshot>, bool),
+    Text(Vec<dux_client::workspace::Text>),
     Offline,
     Failed {
         retry: Option<Retry>,

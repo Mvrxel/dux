@@ -83,14 +83,14 @@ pub(super) fn validate(db: &Connection, space: i64, prompt: &Prompt) -> Result<(
 fn uuids(s: String) -> Result<Vec<Uuid>> {
     Ok(serde_json::from_str(&s)?)
 }
-pub(super) fn recent(db: &Connection, space: i64) -> Result<Vec<ChatPart>> {
+pub(super) fn recent(db: &Connection, space: i64, after: i64) -> Result<Vec<ChatPart>> {
     let mut stmt = db.prepare(
         "SELECT message,group_id,
         (SELECT json_group_array(DISTINCT task) FROM links WHERE part=p.id AND task IS NOT NULL),
         (SELECT json_group_array(topic) FROM links WHERE part=p.id)
-        FROM parts p WHERE space=?1 ORDER BY rowid DESC LIMIT 32",
+        FROM parts p WHERE space=?1 AND rowid>?2 ORDER BY rowid DESC LIMIT 32",
     )?;
-    let mut rows = stmt.query([space])?;
+    let mut rows = stmt.query(params![space, after])?;
     let mut out = Vec::new();
     let mut bytes = 0;
     while let Some(r) = rows.next()? {

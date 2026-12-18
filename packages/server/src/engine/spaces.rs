@@ -151,50 +151,15 @@ impl Engine {
             id,
             name: name.ok_or(Fault::Missing)?,
         };
-        let end = focus.map_or(i64::MAX, |r| r.0);
-        let mut page = db.prepare(
-            "SELECT r.snapshot FROM space_runs s JOIN runs r ON r.id=s.run_id
-             LEFT JOIN code_runs c ON c.run_id=r.id
-             WHERE s.space_id=?1 AND s.run_id<=?2 AND (COALESCE(c.visible,1)=1 OR s.run_id=?2 OR r.state='awaiting_approval') ORDER BY s.run_id DESC LIMIT ?3",
-        )?;
-        let limit = i64::try_from(SPACE_PAGE + 1).map_err(|e| Fault::Storage(e.into()))?;
-        let mut rows = page.query(params![id, end, limit])?;
-        let mut events = db.prepare(
-            "SELECT id,at,json_quote(kind),actor,message FROM (SELECT * FROM activity WHERE run_id=?1 ORDER BY id DESC LIMIT 96) ORDER BY id",
-        )?;
-        let mut entries = Vec::new();
-        let mut previous = None;
-        while let Some(row) = rows.next()? {
-            let run: Run = serde_json::from_str(&row.get::<_, String>(0)?)?;
-            if entries.len() == SPACE_PAGE {
-                previous = Some(run.id);
-                break;
-            }
-            let mut activity = Vec::new();
-            let mut log = events.query([run.id.0])?;
-            while let Some(item) = log.next()? {
-                activity.push(Activity {
-                    id: item.get(0)?,
-                    at: item.get(1)?,
-                    kind: serde_json::from_str(&item.get::<_, String>(2)?)?,
-                    actor: item.get(3)?,
-                    text: item.get(4)?,
-                });
-            }
-            entries.push(Entry { run, activity });
-        }
-        if focus.is_some() && entries.first().map(|e| e.run.id) != focus {
-            return Err(Fault::Missing);
-        }
-        entries.reverse();
-        let next = db.query_row(
-            "SELECT run_id FROM space_runs JOIN runs ON runs.id=run_id LEFT JOIN code_runs USING(run_id)
-             WHERE space_id=?1 AND run_id>?2 AND (COALESCE(visible,1)=1 OR state='awaiting_approval') ORDER BY run_id LIMIT 1",
-            params![id,end], |row| Ok(RunId(row.get(0)?))
-        ).optional()?;
+        let Window {
+            entries,
+            previous,
+            next,
+            ..
+        } = window(db, id, focus, &[])?;
         Ok(SpaceSnapshot {
             sequence: super::topics::sequence(db, id)?,
-            messages: super::topics::recent(db, id)?,
+            messages: super::topics::recent(db, id, 0)?,
             tasks: self.tasks(id)?,
             space,
             names,
@@ -251,4 +216,76 @@ impl Engine {
         tx.commit()?;
         Ok(run)
     }
+}
+
+pub(super) struct Window {
+    pub order: Vec<RunId>,
+    pub entries: Vec<Entry>,
+    pub previous: Option<RunId>,
+    pub next: Option<RunId>,
+}
+
+pub(super) fn window(
+    db: &Connection,
+    id: i64,
+    focus: Option<RunId>,
+    known: &[(RunId, i64, Status)],
+) -> Result<Window> {
+    let end = focus.map_or(i64::MAX, |r| r.0);
+    let mut page = db.prepare(
+            "SELECT r.id, (SELECT max(id) FROM activity WHERE run_id=r.id), r.snapshot
+             FROM space_runs s JOIN runs r ON r.id=s.run_id
+             LEFT JOIN code_runs c ON c.run_id=r.id
+             WHERE s.space_id=?1 AND s.run_id<=?2 AND (COALESCE(c.visible,1)=1 OR s.run_id=?2 OR r.state='awaiting_approval') ORDER BY s.run_id DESC LIMIT ?3",
+        )?;
+    let limit = i64::try_from(SPACE_PAGE + 1).map_err(|e| Fault::Storage(e.into()))?;
+    let mut rows = page.query(params![id, end, limit])?;
+    let mut events = db.prepare(
+            "SELECT id,at,json_quote(kind),actor,message FROM (SELECT * FROM activity WHERE run_id=?1 AND id>?2 ORDER BY id DESC LIMIT 96) ORDER BY id",
+        )?;
+    let mut entries = Vec::new();
+    let mut order = Vec::new();
+    let mut previous = None;
+    while let Some(row) = rows.next()? {
+        let run_id = RunId(row.get(0)?);
+        if order.len() == SPACE_PAGE {
+            previous = Some(run_id);
+            break;
+        }
+        order.push(run_id);
+        let run: Run = serde_json::from_str(&row.get::<_, String>(2)?)?;
+        let last = row.get::<_, Option<i64>>(1)?.unwrap_or(0);
+        let prior = known.iter().find(|(id, ..)| *id == run_id);
+        if prior.is_some_and(|(_, event, status)| *event == last && *status == run.status) {
+            continue;
+        }
+        let mut activity = Vec::new();
+        let mut log = events.query([run.id.0, prior.map_or(0, |(_, event, _)| *event)])?;
+        while let Some(item) = log.next()? {
+            activity.push(Activity {
+                id: item.get(0)?,
+                at: item.get(1)?,
+                kind: serde_json::from_str(&item.get::<_, String>(2)?)?,
+                actor: item.get(3)?,
+                text: item.get(4)?,
+            });
+        }
+        entries.push(Entry { run, activity });
+    }
+    if focus.is_some() && order.first().copied() != focus {
+        return Err(Fault::Missing);
+    }
+    order.reverse();
+    entries.reverse();
+    let next = db.query_row(
+            "SELECT run_id FROM space_runs JOIN runs ON runs.id=run_id LEFT JOIN code_runs USING(run_id)
+             WHERE space_id=?1 AND run_id>?2 AND (COALESCE(visible,1)=1 OR state='awaiting_approval') ORDER BY run_id LIMIT 1",
+            params![id,end], |row| Ok(RunId(row.get(0)?))
+        ).optional()?;
+    Ok(Window {
+        order,
+        entries,
+        previous,
+        next,
+    })
 }

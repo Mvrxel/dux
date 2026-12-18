@@ -19,7 +19,7 @@ pub struct Delivery {
     pub expected_attempt_id: Uuid,
 }
 
-#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ChatPart {
     #[serde(flatten)]
     pub message: Message,
@@ -71,7 +71,7 @@ pub enum Notification {
     OnFailure,
 }
 
-#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Task {
     pub id: i64,
     pub revision: i64,
@@ -90,14 +90,14 @@ pub struct Task {
     pub events: Vec<TaskEvent>,
 }
 
-#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct StepStatus {
     pub id: String,
     pub state: String,
     pub run_id: Option<RunId>,
 }
 
-#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TaskEvent {
     pub id: Uuid,
     pub seq: i64,

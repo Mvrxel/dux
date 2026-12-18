@@ -1,5 +1,6 @@
 pub mod live;
 mod task;
+pub mod work;
 pub use task::*;
 mod code;
 pub use code::{Call, Execute, Notify, Operation, Program, Publish, Save, Schedule, Scheduled};
@@ -93,7 +94,7 @@ impl Status {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Run {
     pub id: RunId,
     pub task: String,
@@ -226,7 +227,7 @@ pub struct Activity {
     pub text: String,
 }
 
-#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Entry {
     pub run: Run,
     pub activity: Vec<Activity>,
@@ -234,7 +235,7 @@ pub struct Entry {
 
 pub const SPACE_PAGE: usize = 8;
 
-#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SpaceSnapshot {
     #[serde(default)]
     pub sequence: i64,

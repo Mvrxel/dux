@@ -6,7 +6,7 @@ use axum::{
     Json, Router,
     extract::{Path, Query, State, WebSocketUpgrade},
     response::Response,
-    routing::get,
+    routing::{get, post},
 };
 use dux_protocol::live::{Cursor, Frame, PROTOCOL, Page, View};
 use rusqlite::{Connection, OpenFlags};
@@ -31,6 +31,7 @@ pub(super) fn routes() -> Router<Host> {
     Router::new()
         .route("/v1/home", get(home))
         .route("/v1/live", get(live))
+        .route("/v1/spaces/{space}/work", post(work))
         .route("/v1/spaces/{space}/timeline", get(history))
 }
 
@@ -69,6 +70,24 @@ async fn history(
         .await
 }
 
+async fn work(
+    State(host): State<Host>,
+    Path(space): Path<i64>,
+    Json(input): Json<dux_protocol::work::Read>,
+) -> Result<axum::response::Response> {
+    use axum::{http::header, response::IntoResponse};
+    use flate2::{Compression, write::GzEncoder};
+    host.reader
+        .call(move |db| {
+            let page = crate::engine::work::page(db, space, input)?;
+            let mut writer = GzEncoder::new(Vec::new(), Compression::fast());
+            serde_json::to_writer(&mut writer, &page)?;
+            let body = writer.finish().map_err(|e| Fault::Storage(e.into()))?;
+            Ok(([(header::CONTENT_TYPE, "application/gzip")], body).into_response())
+        })
+        .await
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Subscribe {
@@ -77,6 +96,8 @@ struct Subscribe {
     after: Option<i64>,
     #[serde(default)]
     gzip: bool,
+    #[serde(default)]
+    work: bool,
 }
 
 async fn live(
@@ -94,7 +115,7 @@ async fn live(
         _ => return Err(Fault::Invalid("Supply both epoch and after")),
     };
     let mut shutdown = host.shutdown.subscribe();
-    let mut feed = socket::Feed::new(&host, query.focus, query.gzip);
+    let mut feed = socket::Feed::new(&host, query.focus, query.gzip, query.work);
     let first = feed.read(cursor).await?;
     Ok(ws
         .read_buffer_size(4096)

@@ -126,7 +126,7 @@ fn snapshot(db: &Connection, focus: i64, cursor: Cursor) -> Result<View> {
         active: previews(db, focus)?,
         needs_input,
     };
-    while serde_json::to_vec(&view)?.len() > MAX_SNAPSHOT - 32 {
+    while serde_json::to_vec(&view)?.len() > MAX_SNAPSHOT - 128 {
         if view.history.len() > 1 {
             view.history.remove(0);
             view.older = true;
@@ -193,8 +193,27 @@ pub(super) fn read(
     space: i64,
     after: Option<Cursor>,
 ) -> Result<(Cursor, Frame)> {
+    let (cursor, frame, _) = subscribe(db, space, after, false)?;
+    Ok((cursor, frame))
+}
+
+pub(super) fn subscribe(
+    db: &mut Connection,
+    space: i64,
+    after: Option<Cursor>,
+    work: bool,
+) -> Result<(Cursor, Frame, Option<i64>)> {
     let tx = db.transaction()?;
     let cursor = head(&tx, space)?;
+    let revision = work
+        .then(|| {
+            tx.query_row(
+                "SELECT revision FROM work_heads WHERE space=?1",
+                [space],
+                |row| row.get(0),
+            )
+        })
+        .transpose()?;
     let frame = if after == Some(cursor) {
         Frame::Ready(cursor)
     } else if let Some(prev) = after
@@ -206,7 +225,7 @@ pub(super) fn read(
         Frame::Snapshot(snapshot(&tx, space, cursor)?)
     };
     tx.commit()?;
-    Ok((cursor, frame))
+    Ok((cursor, frame, revision))
 }
 
 pub(super) fn history(db: &Connection, space: i64, before: i64) -> Result<Page> {

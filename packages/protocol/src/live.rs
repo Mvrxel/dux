@@ -87,6 +87,11 @@ pub enum Frame {
     /// A single append carries prev, seq, key, UTF-8 byte offset and text.
     Append(i64, i64, i64, usize, String),
     Ready(Cursor),
+    /// Opt-in notification for clients that also render workflow state.
+    Work {
+        revision: i64,
+        feed: Box<Frame>,
+    },
 }
 
 impl Frame {

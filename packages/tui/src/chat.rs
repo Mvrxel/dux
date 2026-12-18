@@ -70,6 +70,28 @@ impl Chat {
         self.earlier.render(state, theme);
     }
 
+    pub(super) fn render_stream(&self, state: &State, theme: Theme, earlier: bool) {
+        if earlier {
+            self.earlier.render(state, theme);
+        }
+        self.render_answer(state);
+    }
+
+    fn render_answer(&self, state: &State) {
+        let Some(entry) = state.current() else { return };
+        let answer = entry.run.chat.as_ref().map_or_else(String::new, |chat| {
+            let mut answer = state.answer(chat);
+            if let Some(reason) = &chat.error {
+                if !answer.is_empty() {
+                    answer.push_str("\n\n");
+                }
+                answer.push_str(reason);
+            }
+            answer
+        });
+        self.answer.visible(!answer.is_empty()).set_text(answer);
+    }
+
     pub(super) fn render(&self, state: &State, theme: Theme) {
         let page = state.snapshot.as_deref();
         let name = page.map_or("default", |p| p.space.name.as_str());
@@ -184,17 +206,7 @@ impl Chat {
             }
             None => (),
         }
-        let answer = run.chat.as_ref().map_or_else(String::new, |chat| {
-            let mut answer = state.answer(chat);
-            if let Some(reason) = &chat.error {
-                if !answer.is_empty() {
-                    answer.push_str("\n\n");
-                }
-                answer.push_str(reason);
-            }
-            answer
-        });
-        self.answer.visible(!answer.is_empty()).set_text(answer);
+        self.render_answer(state);
         self.typing.show(if run.chat.is_some() {
             run.status == Status::Generating
         } else {

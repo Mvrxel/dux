@@ -14,6 +14,8 @@ pub(super) struct Feed {
     db: Worker<Connection>,
     focus: i64,
     gzip: bool,
+    work: bool,
+    revision: Option<i64>,
     changed: watch::Receiver<()>,
     text: broadcast::Receiver<i64>,
 }
@@ -21,6 +23,7 @@ pub(super) struct Feed {
 pub(super) struct Packet {
     cursor: Cursor,
     message: Message,
+    revision: Option<i64>,
 }
 
 fn encode(frame: &Frame, gzip: bool) -> Result<Message> {
@@ -28,7 +31,11 @@ fn encode(frame: &Frame, gzip: bool) -> Result<Message> {
     if json.len() > MAX_FRAME {
         return Err(Fault::Invalid("Oversized live frame"));
     }
-    if gzip && matches!(frame, Frame::Snapshot(_)) && json.len() > 1024 {
+    let content = match frame {
+        Frame::Work { feed, .. } => feed.as_ref(),
+        other => other,
+    };
+    if gzip && matches!(content, Frame::Snapshot(_)) && json.len() > 1024 {
         let mut writer = GzEncoder::new(Vec::new(), Compression::fast());
         writer
             .write_all(json.as_bytes())
@@ -89,11 +96,13 @@ async fn send(socket: &mut WebSocket, message: Message) -> Result<()> {
 }
 
 impl Feed {
-    pub(super) fn new(host: &Host, focus: i64, gzip: bool) -> Self {
+    pub(super) fn new(host: &Host, focus: i64, gzip: bool, work: bool) -> Self {
         Self {
             db: host.reader.clone(),
             focus,
             gzip,
+            work,
+            revision: None,
             changed: host.changed.subscribe(),
             text: host.text.subscribe(),
         }
@@ -101,15 +110,28 @@ impl Feed {
 
     pub(super) async fn read(&mut self, after: Option<Cursor>) -> Result<Packet> {
         let (space, gzip) = (self.focus, self.gzip);
-        self.db
+        let (work, prior) = (self.work, self.revision);
+        let packet = self
+            .db
             .call(move |db| {
-                let (cursor, frame) = read::read(db, space, after)?;
+                let (cursor, mut frame, revision) = read::subscribe(db, space, after, work)?;
+                if let Some(value) = revision
+                    && (revision != prior || after.is_none())
+                {
+                    frame = Frame::Work {
+                        revision: value,
+                        feed: Box::new(frame),
+                    };
+                }
                 Ok(Packet {
                     cursor,
+                    revision,
                     message: encode(&frame, gzip)?,
                 })
             })
-            .await
+            .await?;
+        self.revision = packet.revision;
+        Ok(packet)
     }
 
     pub(super) async fn run(mut self, mut socket: WebSocket, first: Packet) -> Result<()> {
@@ -164,8 +186,9 @@ impl Feed {
                 _ = time::sleep_until(next), if flush => {}
             }
             self.text = self.text.resubscribe();
+            let prior = self.revision;
             let packet = self.read(Some(cursor)).await?;
-            if packet.cursor != cursor {
+            if packet.cursor != cursor || prior != self.revision {
                 cursor = pending.send(&mut socket, packet).await?;
                 if flush {
                     next = Instant::now() + Duration::from_millis(95);
