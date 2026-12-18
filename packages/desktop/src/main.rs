@@ -143,7 +143,7 @@ impl State {
 
     fn begin_draft(&mut self) {
         let text = self.input.text.trim_start();
-        let empty = text.is_empty() || (text.starts_with('/') && !text.starts_with("//"));
+        let empty = text.is_empty() || picker::is_command(text);
         dux_client::chat::DraftFocus::VisibleRuns.update(
             &mut self.attention,
             Some(&self.page),
