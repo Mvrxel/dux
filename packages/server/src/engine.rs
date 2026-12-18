@@ -4,6 +4,8 @@ pub(crate) mod connectors;
 mod events;
 mod hooks;
 pub(crate) mod live;
+mod readiness;
+mod receipts;
 mod schedule;
 mod spaces;
 pub(crate) mod tasks;
@@ -39,6 +41,9 @@ impl From<serde_json::Error> for Fault {
 
 type Result<T> = std::result::Result<T, Fault>;
 
+/// Caps concurrent model and script streams; admissions past the cap fail as busy.
+const MAX_STREAMS: usize = 8;
+
 pub struct Engine {
     db: Connection,
     approvals: std::collections::HashMap<RunId, tokio::sync::oneshot::Sender<bool>>,
@@ -52,6 +57,11 @@ fn save(db: &Connection, run: &Run) -> Result<()> {
         params![serde_json::to_string(run)?, run.id.0],
     )?;
     Ok(())
+}
+
+/// Parses a UUID that the server wrote to storage, so a bad value is a storage fault.
+pub(crate) fn parse_uuid(text: &str) -> Result<Uuid> {
+    Uuid::parse_str(text).map_err(|e| Fault::Storage(e.into()))
 }
 
 fn validate_task(task: &str) -> Result<()> {
@@ -101,6 +111,11 @@ impl Engine {
         };
         engine.interrupt_chat()?;
         Ok(engine)
+    }
+
+    /// Reports whether every stream slot is taken.
+    fn at_capacity(&self) -> bool {
+        self.streams.len() >= MAX_STREAMS
     }
 
     pub fn get(&self, id: Option<RunId>) -> Result<Option<Run>> {

@@ -1,4 +1,4 @@
-use super::{Engine, Fault, Result, code::Scope, tasks};
+use super::{Engine, Fault, Result, code::Scope, parse_uuid, tasks};
 use dux_protocol::{HistoryPage, Run, RunId, Status, TaskEvent};
 use dux_workflows::orchestration::{Continuation, Settlement, settle as continuation};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -29,7 +29,7 @@ pub(super) fn emit(
         kind: kind.into(),
         source: source.into(),
         run_id: run,
-        attempt_id: attempt.map(tasks::uuid).transpose()?,
+        attempt_id: attempt.as_deref().map(parse_uuid).transpose()?,
         data,
     };
     db.execute(
@@ -324,7 +324,7 @@ impl Engine {
             let recipient=tx.query_row("UPDATE inbox SET answer=?1,delivered=0 WHERE id=?2 AND task=?3 AND answer IS NULL AND expires>unixepoch()
                 AND (target=?4 OR (?4=?5 AND target IN (SELECT run FROM members WHERE role='owner' AND task=?3))) RETURNING sender",
                 params![text,key,task,sender,owner],|r|r.get::<_,i64>(0)).optional()?.ok_or(Fault::Conflict("Question unavailable"))?;
-            (tasks::uuid(key.into())?, "agent.answered", recipient)
+            (parse_uuid(key)?, "agent.answered", recipient)
         } else {
             let parent: Option<i64> =
                 tx.query_row("SELECT parent FROM members WHERE run=?1", [sender], |r| {

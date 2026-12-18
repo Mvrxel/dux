@@ -1,4 +1,4 @@
-use super::{Fault, Result};
+use super::{Fault, Result, parse_uuid};
 use dux_protocol::{
     Message, Role, Run, RunId,
     live::{Change, MAX_APPEND, Part, Preview},
@@ -30,8 +30,7 @@ pub(crate) fn request_id(db: &Connection, message: &Message) -> Result<Option<Uu
             |row| row.get(0),
         )
         .optional()?;
-    id.map(|id| Uuid::parse_str(&id).map_err(|error| Fault::Storage(error.into())))
-        .transpose()
+    id.as_deref().map(parse_uuid).transpose()
 }
 
 pub(super) fn part(
