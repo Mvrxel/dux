@@ -1,6 +1,7 @@
 pub mod chat;
 pub mod chatgpt;
 pub mod code;
+pub mod connection;
 pub mod live;
 mod outbox;
 pub mod tasks;
@@ -17,12 +18,16 @@ use std::{
 };
 use ureq::{Agent, Body, http::Response};
 
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+type Error = Box<dyn std::error::Error + Send + Sync>;
+type Result<T> = std::result::Result<T, Error>;
 
 pub struct Client {
     home: std::path::PathBuf,
     agent: Agent,
-    endpoint: Endpoint,
+    target: connection::Target,
+    port: u16,
+    token: Option<uuid::Uuid>,
+    link: Option<std::sync::Arc<connection::Link>>,
 }
 
 impl Client {
@@ -32,6 +37,10 @@ impl Client {
     }
 
     pub fn discover(home: &Path) -> Result<Self> {
+        connection::Target::discover(home)
+    }
+
+    pub fn local(home: &Path) -> Result<Self> {
         let endpoint = Endpoint::read(home)?;
         if try_server_lock(home)?.is_some() {
             return Err("The dux server is stopped".into());
@@ -47,17 +56,22 @@ impl Client {
             .into();
         Ok(Self {
             agent,
-            endpoint,
+            target: connection::Target::local(home),
+            port: endpoint.port,
+            token: Some(endpoint.token),
+            link: None,
             home: home.to_owned(),
         })
     }
 
     fn url(&self, route: &str) -> String {
-        format!("http://127.0.0.1:{}/v1/{route}", self.endpoint.port)
+        let scheme = if self.remote() { "https" } else { "http" };
+        format!("{scheme}://127.0.0.1:{}/v1/{route}", self.port)
     }
 
     fn authorization(&self) -> String {
-        format!("Bearer {}", self.endpoint.token)
+        self.token
+            .map_or_else(|| "Device".into(), |token| format!("Bearer {token}"))
     }
 
     fn get(&self, route: &str) -> Result<Body> {
@@ -146,6 +160,17 @@ impl Client {
             thread::sleep(Duration::from_millis(25));
         }
         Ok(())
+    }
+
+    pub fn open_project(&self, path: &Path) -> Result<Space> {
+        if self.remote() {
+            if !path.is_absolute() {
+                return Err("Enter a full folder path on the server.".into());
+            }
+            self.open_space(path, "default")
+        } else {
+            self.open_space(&path.canonicalize()?, "default")
+        }
     }
 
     pub fn open_space(&self, directory: &Path, name: &str) -> Result<Space> {

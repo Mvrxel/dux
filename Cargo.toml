@@ -24,12 +24,18 @@ dux-server = { version = "0.1.0", path = "packages/server" }
 dux-tui = { version = "0.1.0", path = "packages/tui" }
 dux-workflows = { version = "0.1.0", path = "packages/workflows" }
 
+rcgen = { version = "0.14.8", default-features = false, features = ["aws_lc_rs", "pem"] }
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs"] }
+hyper = { version = "1.13.1", features = ["server", "http1"] }
+hyper-util = { version = "0.1.22", features = ["service", "tokio"] }
+security-framework = "3.7.0"
 aws-lc-rs = "1.20.0"
 base64 = "0.23.1"
 form_urlencoded = "1.2.3"
 jsonwebtoken = { version = "12.0.0", default-features = false, features = ["aws_lc_rs"] }
 open = "5.4.5"
-axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio", "ws", "query"] }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio", "ws", "query", "matched-path"] }
 clap = "4.6.10"
 tungstenite = "0.29.0"
 flate2 = "1.1.5"

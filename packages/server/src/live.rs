@@ -103,6 +103,7 @@ struct Subscribe {
 async fn live(
     State(host): State<Host>,
     Query(query): Query<Subscribe>,
+    session: Option<axum::Extension<crate::devices::Session>>,
     ws: WebSocketUpgrade,
 ) -> Result<Response> {
     let ws = ws.protocols([PROTOCOL]);
@@ -125,6 +126,12 @@ async fn live(
         .max_message_size(512)
         .on_upgrade(move |socket| async move {
             tokio::select! {
+                _ = async {
+                    match session {
+                        Some(axum::Extension(device)) => device.revoked().await,
+                        None => std::future::pending().await,
+                    }
+                } => {},
                 _ = shutdown.wait_for(|done| *done) => {},
                 result = feed.run(socket, first) => {
                     if let Err(Fault::Storage(error)) = result {

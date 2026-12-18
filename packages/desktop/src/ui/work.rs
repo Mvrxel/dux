@@ -56,6 +56,17 @@ impl Palette {
                     .on_press(move |s: &mut State| s.open_work(tab)),
             );
         }
+        if work == Work::Connection {
+            tabs = row()
+                .grow(1.0)
+                .center_y()
+                .gap(6.0)
+                .child(
+                    self.tool("connection-back", "Back to details", &BACK)
+                        .on_press(|s: &mut State| s.open_work(Work::Details)),
+                )
+                .child(self.label("Connection"));
+        }
         let header = row()
             .w_full()
             .center_y()
@@ -80,6 +91,7 @@ impl Palette {
             .radius(27.0)
             .child(header)
             .child(match work {
+                Work::Connection => self.connection(s),
                 Work::Details => self.details(s, panel_width, height),
                 Work::Tasks => self.tasks(s),
                 Work::Task(id) => self.task_activity(s, id),

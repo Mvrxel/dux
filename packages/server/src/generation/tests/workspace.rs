@@ -46,7 +46,7 @@ impl Reader {
             {
                 Update::Page(page) => self.page = page,
                 Update::Selected(result) => self.page = result.expect("valid selection"),
-                Update::Offline => break,
+                Update::Offline | Update::Revoked => break,
                 Update::Text(changes) => {
                     for change in changes {
                         change.apply(&mut self.page);

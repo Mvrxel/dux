@@ -28,6 +28,7 @@ pub enum Update {
     Text(Vec<Text>),
     Selected(Result<SpaceSnapshot>),
     Offline,
+    Revoked,
 }
 
 impl Client {
@@ -46,6 +47,10 @@ impl Client {
 }
 
 impl Workspace {
+    pub fn target(&self) -> crate::connection::Target {
+        self.client.target()
+    }
+
     pub fn page(&self) -> &SpaceSnapshot {
         &self.state.page
     }
@@ -87,8 +92,8 @@ impl Workspace {
         })
     }
 
-    fn reconnect(&mut self, home: &Path) -> Result<Option<Update>> {
-        let client = Client::discover(home)?;
+    fn reconnect(&mut self, _home: &Path) -> Result<Option<Update>> {
+        let client = self.client.target.reconnect()?;
         if let Err(error) = client.recover_turns() {
             eprintln!("Could not restore pending messages: {error}");
         }
@@ -108,6 +113,7 @@ impl Workspace {
         mut emit: impl FnMut(Update) -> Result<()>,
     ) {
         let mut retry = None;
+        let mut delay_ms = 200;
         loop {
             let result = if let Some(delay) = retry {
                 match changes.recv_timeout(delay) {
@@ -143,21 +149,25 @@ impl Workspace {
             match result {
                 Ok(update) => {
                     retry = None;
+                    delay_ms = 200;
                     if let Some(update) = update
                         && emit(update).is_err()
                     {
                         return;
                     }
                 }
+                Err(error) if error.is::<crate::connection::Revoked>() => {
+                    if emit(Update::Revoked).is_err() {
+                        return;
+                    }
+                    return;
+                }
                 Err(_) => {
                     if retry.is_none() && emit(Update::Offline).is_err() {
                         return;
                     }
-                    retry = Some(Duration::from_millis(if retry.is_some() {
-                        1000
-                    } else {
-                        200
-                    }));
+                    retry = Some(Duration::from_millis(delay_ms));
+                    delay_ms = (delay_ms * 2).min(10000);
                 }
             }
         }

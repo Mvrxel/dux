@@ -26,7 +26,7 @@ pub(crate) struct Outbox {
     identity: String,
 }
 
-fn random<const N: usize>() -> Result<[u8; N]> {
+pub(crate) fn random<const N: usize>() -> Result<[u8; N]> {
     let mut bytes = [0; N];
     SystemRandom::new()
         .fill(&mut bytes)
@@ -53,14 +53,28 @@ fn create(path: &Path, bytes: &[u8]) -> Result<bool> {
 impl Outbox {
     pub fn open(home: &Path, profile: &Profile) -> Result<Self> {
         let identity = format!("{}-{}", profile.server_id, profile.generation);
-        let root = home.join("outbox").join(&identity);
-        fs::create_dir_all(&root)?;
         let device = home.join("outbox.key");
         if !device.try_exists()? {
             create(&device, &random::<32>()?)?;
         }
-        let key = UnboundKey::new(&AES_256_GCM, &fs::read(device)?)
-            .map_err(|_crypto| "Invalid outbox key")?;
+        Self::encrypted(home, identity, &fs::read(device)?)
+    }
+
+    pub fn for_client(client: &crate::Client, profile: &Profile) -> Result<Self> {
+        if let (Some(link), Some(pairing)) = (&client.link, client.target.pairing()) {
+            let identity = format!(
+                "{}-{}-{}",
+                profile.server_id, profile.generation, pairing.device.id
+            );
+            return Self::encrypted(&client.home, identity, &link.outbox);
+        }
+        Self::open(&client.home, profile)
+    }
+
+    fn encrypted(home: &Path, identity: String, key: &[u8]) -> Result<Self> {
+        let root = home.join("outbox").join(&identity);
+        fs::create_dir_all(&root)?;
+        let key = UnboundKey::new(&AES_256_GCM, key).map_err(|_crypto| "Invalid outbox key")?;
         Ok(Self {
             root,
             key: LessSafeKey::new(key),

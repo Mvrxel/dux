@@ -1,10 +1,9 @@
 //! A thread that runs the palette's account, skill and Code Mode commands against the server.
 
 use super::code;
-use dux_client::{Client, chatgpt};
+use dux_client::{chatgpt, connection::Target};
 use opentui::prelude::AppProxy;
 use std::{
-    path::{Path, PathBuf},
     sync::mpsc::{Receiver, RecvTimeoutError},
     thread,
     time::Duration,
@@ -28,13 +27,13 @@ pub(crate) enum Reply {
     Done(String),
 }
 
-pub(crate) fn run(proxy: AppProxy, home: PathBuf, commands: Receiver<Command>) {
+pub(crate) fn run(proxy: AppProxy, target: Target, commands: Receiver<Command>) {
     thread::spawn(move || {
         while let Ok(command) = commands.recv() {
             if matches!(command, Command::Cancel | Command::Redirect(_)) {
                 continue;
             }
-            let response = match perform(&proxy, &home, &commands, command) {
+            let response = match perform(&proxy, &target, &commands, command) {
                 Ok(text) => text,
                 Err(error) => error.to_string(),
             };
@@ -47,11 +46,11 @@ pub(crate) fn run(proxy: AppProxy, home: PathBuf, commands: Receiver<Command>) {
 
 fn perform(
     proxy: &AppProxy,
-    home: &Path,
+    target: &Target,
     commands: &Receiver<Command>,
     command: Command,
 ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-    let client = Client::discover(home)?;
+    let client = target.client()?;
     match command {
         Command::Status => return Ok(client.account()?.to_string()),
         Command::Models => return Ok(chatgpt::model_list(&client.models()?)),

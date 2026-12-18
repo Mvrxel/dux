@@ -1,4 +1,5 @@
 pub mod approval;
+pub mod device;
 pub mod live;
 pub mod turn;
 pub use turn::{AccountState, PersonalSpace, Profile, Receipt, Turn};

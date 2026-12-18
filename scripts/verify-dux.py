@@ -438,8 +438,20 @@ def desktop(binary):
         try:
             session.log(f"Launch {binary} in a private desktop profile")
             capture("main", "composer", "personal-spaces", "space-filter", "sign-in", personal=True)
-            capture("main-settings", "project-path", "attach-project", "appearance", "model",
+            capture("main-settings", "project-path", "attach-project", "appearance", "model", "connection",
                     steps=[tap("details")], personal=True)
+            ssh = Path(home) / ".ssh"
+            ssh.mkdir()
+            (ssh / "config").write_text("Host personal-vm\nHost *\n")
+            env["HOME"] = home
+            capture("connection", "ssh-host", "saved-host-0", "connect", personal=True,
+                    steps=[tap("welcome-connect")], absent=["saved-host-1"])
+            capture("connection-small", "connect", "ssh-host", personal=True, size="390x620",
+                    steps=[tap("details"), tap("connection", 0.45), tap("saved-host-0", 0.8)],
+                    at=1.3, absent=["saved-host-0"])
+            env.pop("HOME")
+            if "HOME" in os.environ:
+                env["HOME"] = os.environ["HOME"]
             capture("main-small", "composer", "switch-space", "sign-in", personal=True,
                     size="390x700", absent=["personal-spaces"])
             capture("personal-space", "composer", "space-0", "space-filter", personal=True,

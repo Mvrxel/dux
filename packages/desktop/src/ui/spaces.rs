@@ -145,6 +145,12 @@ impl Palette {
                     .font(TextStyle::new(24.0, 600.0).tracking(-0.65))
                     .color(self.ink),
             );
+        if s.setup_required && s.connection.active().is_some() {
+            return view.child(
+                self.note("Sign in to ChatGPT on your dux server to start a conversation.")
+                    .wrap_anywhere(),
+            );
+        }
         if s.setup_required {
             view = view
                 .child(self.note("Connect ChatGPT to start a conversation."))
@@ -155,6 +161,12 @@ impl Palette {
                         .h(38.0)
                         .child(self.label("Sign in with ChatGPT").color(self.background))
                         .on_press(|s: &mut State| s.post(Command::Login)),
+                )
+                .child(
+                    self.button("welcome-connect", "Connect to an existing dux")
+                        .px(14.0)
+                        .child(self.label("Connect to an existing dux").color(self.muted))
+                        .on_press(|s: &mut State| s.open_work(Work::Connection)),
                 );
         }
         view

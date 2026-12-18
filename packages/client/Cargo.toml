@@ -8,6 +8,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+rcgen.workspace = true
+rustls.workspace = true
 aws-lc-rs.workspace = true
 tempfile.workspace = true
 flate2.workspace = true
@@ -16,6 +18,9 @@ dux-local.workspace = true
 dux-protocol.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-ureq.workspace = true
+ureq = { workspace = true, features = ["rustls"] }
 open.workspace = true
-uuid.workspace = true
+uuid = { workspace = true, features = ["v4"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework.workspace = true

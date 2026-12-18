@@ -58,7 +58,7 @@ impl Client {
     }
 
     pub fn personal_space(&self, name: &str) -> Result<Space> {
-        let profile = self.profile()?;
+        let profile = self.verified_profile()?;
         let view = self.home(profile.main_space_id)?;
         if let Some(space) = view
             .spaces
@@ -80,13 +80,18 @@ impl Client {
         if !input.valid() {
             return Err("Enter a message of up to 16 KiB.".into());
         }
-        let profile = self.profile()?;
+        let profile = self.verified_profile()?;
         if !profile.features.iter().any(|f| f == "turns") {
             return Err("This server does not support personal conversations.".into());
         }
-        let outbox = Outbox::open(&self.home, &profile)?;
+        let outbox = Outbox::for_client(self, &profile)?;
         outbox.save(space, input)?;
-        self.deliver_turn(&outbox, space, input, false)
+        match self.deliver_turn(&outbox, space, input, false) {
+            Err(error) if self.remote() && error.is::<ureq::Error>() => {
+                Err("Saved on this device. Dux will retry when you reconnect.".into())
+            }
+            result => result,
+        }
     }
 
     fn deliver_turn(
@@ -138,7 +143,7 @@ impl Client {
         if profile.account != AccountState::Ready {
             return Ok(0);
         }
-        let outbox = Outbox::open(&self.home, &profile)?;
+        let outbox = Outbox::for_client(self, &profile)?;
         let mut recovered = 0;
         for id in outbox.pending()?.into_iter().take(64) {
             let item = match outbox.read(id) {

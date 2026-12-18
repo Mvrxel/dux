@@ -95,6 +95,7 @@ fn events(endpoint: &Endpoint, route: &str) -> impl Iterator<Item = Value> {
 }
 
 mod account;
+mod devices;
 mod personal;
 mod recovery;
 mod spaces;
