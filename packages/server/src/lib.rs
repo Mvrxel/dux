@@ -15,7 +15,7 @@ use axum::{
     routing::{get, post},
 };
 use dux_local::Endpoint;
-use dux_protocol::{Decision, OpenSpace, Run, RunId, Space, SpaceSnapshot, Start, Status, Steer};
+use dux_protocol::{Decision, OpenSpace, Run, RunId, Space, SpaceSnapshot, Start, Status};
 use engine::{Engine, Fault};
 use futures_util::{StreamExt, stream};
 use rusqlite::Connection;
@@ -170,15 +170,6 @@ async fn start_in(
         .await
 }
 
-async fn steer(
-    State(host): State<Host>,
-    Path((space, id)): Path<(i64, RunId)>,
-    Json(input): Json<Steer>,
-) -> Result<Json<Run>> {
-    host.change(move |engine| engine.steer(space, id, input))
-        .await
-}
-
 fn focus(query: Option<String>) -> Result<Option<RunId>> {
     query
         .map(|q| {
@@ -271,7 +262,9 @@ fn routes(host: Host, token: Uuid, accounts: Router) -> Router {
         .route("/v1/spaces/{space}/skills", get(project::skills))
         .route("/v1/spaces/{space}/messages", post(chat::send))
         .route("/v1/spaces/{space}/runs", post(start_in))
-        .route("/v1/spaces/{space}/runs/{id}/steer", post(steer))
+        .route("/v1/spaces/{space}/runs/{id}/steer", post(chat::steer))
+        .route("/v1/spaces/{space}/runs/{id}/cancel", post(chat::cancel))
+        .route("/v1/spaces/{space}/runs/{id}/resume", post(chat::resume))
         .route("/v1/runs", post(start))
         .route("/v1/runs/{id}", get(show))
         .route("/v1/runs/{id}/decision", post(decide))

@@ -91,18 +91,15 @@ impl Activity {
         let run = &entry.run;
         self.title
             .set_text(format!("Activity   #{}  ·  {}", run.id, run.workflow));
-        self.hint.set_text(
-            if run.chat.is_some()
-                || matches!(
-                    run.status,
-                    dux_protocol::Status::Approved | dux_protocol::Status::Rejected
-                )
-            {
-                "Ctrl+P / N  Browse   Esc  Close"
-            } else {
-                "Ctrl+R  Steer    Ctrl+P / N  Browse"
-            },
-        );
+        self.hint.set_text(if run.status.can_resume() {
+            "/resume  New attempt    Esc  Close"
+        } else if run.status == dux_protocol::Status::Generating {
+            "Ctrl+R  Steer    /cancel  Stop"
+        } else if run.status.can_steer() {
+            "Ctrl+R  Steer    Ctrl+P / N  Browse"
+        } else {
+            "Ctrl+P / N  Browse   Esc  Close"
+        });
         let mut lines = Vec::new();
         for event in &entry.activity {
             let time = event.at.get(11..19).unwrap_or(&event.at);
