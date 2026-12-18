@@ -1,0 +1,230 @@
+//! How a personal reply looks while it arrives and after it settles.
+
+use super::*;
+use dux_protocol::{Chat, ChatPart, Message as Part, Role};
+
+const RUN: RunId = RunId(9);
+
+fn part(role: Role, reply_to: Option<Uuid>, text: &str) -> Part {
+    Part {
+        id: Uuid::new_v4(),
+        run_id: RUN,
+        role,
+        reply_to,
+        text: text.into(),
+    }
+}
+
+fn publish(page: &mut SpaceSnapshot, message: &Part) {
+    page.messages.push(ChatPart {
+        group_id: message.id,
+        task_ids: vec![],
+        topic_ids: vec![],
+        message: message.clone(),
+    });
+}
+
+/// A personal space where dux has started answering `question`.
+fn answering(
+    question: &Part,
+    answer: &Part,
+    attempt: Uuid,
+) -> (Runtime<State>, mpsc::Receiver<Command>) {
+    let (mut state, queue) = connected();
+    state.personal = true;
+    publish(&mut state.page, question);
+    state.page.entries.push(Entry {
+        run: Run {
+            id: RUN,
+            task: question.text.clone(),
+            workflow: dux_protocol::workflow::CHAT.into(),
+            status: Status::Generating,
+            history: vec![],
+            draft: String::new(),
+            chat: Some(Chat {
+                skills: vec![],
+                model: "test".into(),
+                attempt_id: attempt,
+                messages: vec![question.clone(), answer.clone()],
+                error: None,
+                usage: None,
+            }),
+        },
+        activity: vec![],
+    });
+    let env = Env {
+        system_dark: true,
+        scale: 1.0,
+    };
+    let mut ui = Runtime::new(state, ui::view, (900.0, 700.0), env);
+    ui.frame(0.0);
+    (ui, queue)
+}
+
+fn drawn(ui: &Runtime<State>) -> Vec<String> {
+    ui.elements()
+        .into_iter()
+        .filter(|e| !e.exiting)
+        .filter_map(|e| e.text)
+        .collect()
+}
+
+fn answer_mut(state: &mut State) -> &mut Part {
+    state
+        .page
+        .entries
+        .first_mut()
+        .and_then(|entry| entry.run.chat.as_mut())
+        .and_then(|chat| chat.messages.last_mut())
+        .expect("the run must keep its answer")
+}
+
+#[test]
+fn a_reply_shows_dots_then_markdown_and_keeps_its_bubble_when_it_settles() {
+    let question = part(Role::User, None, "What changed?");
+    let answer = part(Role::Assistant, Some(question.id), "");
+    let attempt = Uuid::new_v4();
+    let (mut ui, queue) = answering(&question, &answer, attempt);
+    let (bubble, stop) = (
+        format!("message-{}", answer.id),
+        format!("stop-{}-{attempt}", RUN),
+    );
+
+    assert!(ui.find("typing").is_some(), "dots stand in for the answer");
+    assert!(ui.find(&bubble).is_some());
+    assert!(ui.find(&stop).is_some() && ui.find("send").is_none());
+
+    // A draft brings Send back, so the user can keep talking while dux answers.
+    ui.update(|s, _| s.input = TextEdit::new("One more thing"));
+    ui.frame(0.1);
+    assert!(ui.find("send").is_some() && ui.find(&stop).is_none());
+    ui.update(|s, _| s.input.clear());
+    ui.frame(0.1);
+    assert!(drawn(&ui).iter().all(|text| !text.contains("Responding")));
+
+    ui.update(|s, _| answer_mut(s).text = "The **retry** now waits.".into());
+    ui.frame(0.4);
+    assert!(ui.find("typing").is_none());
+    let text = drawn(&ui).concat();
+    assert!(text.contains("retry") && !text.contains("**"), "{text}");
+
+    ui.click(&stop);
+    assert!(matches!(queue.try_recv(),
+        Ok(Command::Cancel(1, RUN, control)) if control.attempt_id == attempt));
+
+    ui.update(|s, _| {
+        let settled = answer_mut(s).clone();
+        publish(&mut s.page, &settled);
+        let run = &mut s.page.entries.first_mut().expect("the run").run;
+        run.status = Status::Completed;
+    });
+    ui.frame(0.4);
+    assert!(
+        ui.find(&bubble).is_some(),
+        "the settled reply keeps the bubble"
+    );
+    assert!(ui.find(&stop).is_none() && ui.find("send").is_some());
+    assert!(ui.find(&format!("quote-{}", answer.id)).is_some());
+}
+
+#[test]
+fn a_second_message_in_a_turn_follows_the_first_without_quoting_the_question() {
+    let question = part(Role::User, None, "Which tools do you have?");
+    let opening = part(Role::Assistant, Some(question.id), "Let me check.");
+    let answer = part(Role::Assistant, Some(question.id), "");
+    let (mut ui, _queue) = answering(&question, &answer, Uuid::new_v4());
+    ui.update(|s, _| publish(&mut s.page, &opening));
+    ui.frame(0.4);
+    assert!(
+        ui.find("typing").is_some(),
+        "dux keeps working under its opening"
+    );
+
+    let aside = part(Role::User, None, "And the weather?");
+    ui.update(|s, _| {
+        let mut settled = answer_mut(s).clone();
+        settled.text = "| Tool | Use |\n|---|---|\n| search | history |".into();
+        publish(&mut s.page, &settled);
+        s.page.entries.first_mut().expect("the run").run.status = Status::Completed;
+    });
+    ui.frame(0.4);
+    assert!(ui.find(&format!("origin-{}", answer.id)).is_none());
+    assert!(
+        drawn(&ui).iter().all(|text| !text.contains('|')),
+        "a table, not pipes"
+    );
+
+    // The same answer names its question once another message stands between them.
+    ui.update(|s, _| {
+        let late = s.page.messages.pop().expect("the answer");
+        publish(&mut s.page, &aside);
+        s.page.messages.push(late);
+    });
+    ui.frame(0.4);
+    assert!(ui.find(&format!("origin-{}", answer.id)).is_some());
+}
+
+#[test]
+fn a_press_that_began_on_send_cannot_stop_the_answer() {
+    let question = part(Role::User, None, "What changed?");
+    let answer = part(Role::Assistant, Some(question.id), "");
+    let (mut ui, queue) = answering(&question, &answer, Uuid::new_v4());
+    ui.update(|s, _| s.input = TextEdit::new("One more thing"));
+    ui.frame(0.1);
+    let (x, y) = ui.find("send").expect("a draft shows Send");
+    ui.pointer_down(x, y);
+    ui.frame(0.02);
+    // The draft goes away under the pointer, and Stop takes the button's place.
+    ui.update(|s, _| s.input.clear());
+    ui.frame(0.02);
+    ui.pointer_up(x, y);
+    ui.frame(0.02);
+    assert!(queue.try_recv().is_err(), "neither Send nor Stop may fire");
+}
+
+#[test]
+fn stop_reaches_only_the_task_in_focus() {
+    let question = part(Role::User, None, "What changed?");
+    let answer = part(Role::Assistant, Some(question.id), "Still looking");
+    let attempt = Uuid::new_v4();
+    let (mut ui, queue) = answering(&question, &answer, attempt);
+    let stop = format!("stop-{}-{attempt}", RUN);
+    let later = RunId(10);
+    ui.update(|s, _| {
+        let mut done = s.page.entries.first().expect("the active run").clone();
+        done.run.id = later;
+        done.run.status = Status::Completed;
+        s.page.entries.push(done);
+        s.page.focus = Some(later);
+    });
+    ui.frame(0.4);
+    assert!(ui.find(&stop).is_none() && ui.find("send").is_some());
+
+    ui.update(|s, _| s.page.focus = Some(RUN));
+    ui.frame(0.4);
+    ui.click(&stop);
+    assert!(matches!(queue.try_recv(),
+        Ok(Command::Cancel(1, RUN, control)) if control.attempt_id == attempt));
+}
+
+#[test]
+fn a_focused_turn_keeps_its_opening_between_the_question_and_the_answer() {
+    let question = part(Role::User, None, "Which tools do you have?");
+    let opening = part(Role::Assistant, Some(question.id), "Let me check.");
+    let answer = part(Role::Assistant, Some(question.id), "Search and tasks.");
+    let (mut ui, _queue) = answering(&question, &answer, Uuid::new_v4());
+    ui.update(|s, _| {
+        // Sealing the opening left the run listing only the question and the answer.
+        publish(&mut s.page, &opening);
+        publish(&mut s.page, &answer);
+        s.page.entries.first_mut().expect("the run").run.status = Status::Completed;
+        s.page.focus = Some(RUN);
+    });
+    ui.frame(0.4);
+    let top = |part: &Part| {
+        ui.find(&format!("message-{}", part.id))
+            .expect("each public message is drawn")
+            .1
+    };
+    assert!(top(&question) < top(&opening) && top(&opening) < top(&answer));
+}

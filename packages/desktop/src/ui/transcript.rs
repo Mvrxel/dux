@@ -1,8 +1,15 @@
 use super::*;
 use dux_protocol::{ActivityKind, Control, Decision, Entry, Message, Role, Status, workflow};
 
+/// Whether `message` is another reply in the turn that produced `prior`.
+fn follows(prior: &Message, message: &Message) -> bool {
+    prior.role == Role::Assistant
+        && message.role == Role::Assistant
+        && prior.run_id == message.run_id
+}
+
 impl Palette {
-    pub(super) fn messages(&self, s: &State, width: f32) -> El {
+    pub(super) fn messages(&self, s: &State, width: f32, reduced: bool) -> El {
         let mut list = col().w_full().max_w(808.0).px(24.0).py(12.0).gap(36.0);
         let room = (width.min(808.0) - 48.0).max(200.0);
         let id = s.page.space.id;
@@ -17,10 +24,10 @@ impl Palette {
             );
         }
         if s.personal && s.page.focus.is_none() {
-            list = self.timeline(s, list.gap(12.0), room);
+            list = self.timeline(s, list.gap(12.0), room, reduced);
         } else {
             for entry in &s.page.entries {
-                list = list.child(self.conversation(s, entry, room));
+                list = list.child(self.conversation(s, entry, room, reduced));
             }
         }
         col()
@@ -39,13 +46,15 @@ impl Palette {
             .child(spacer())
     }
 
-    fn timeline(&self, s: &State, mut list: El, room: f32) -> El {
+    fn timeline(&self, s: &State, mut list: El, room: f32, reduced: bool) -> El {
         let width = (room - 36.0).min(room * 0.8);
-        let mut last = None;
+        let mut last: Option<&Message> = None;
         for part in &s.page.messages {
             let message = &part.message;
+            // A reply names its question only when the two are apart. A second message in
+            // the same turn follows the first without repeating it.
             if let Some(id) = message.reply_to
-                && last != Some(id)
+                && last.is_none_or(|prior| prior.id != id && prior.reply_to != Some(id))
                 && let Some(origin) = s.page.messages.iter().find(|p| p.message.id == id)
             {
                 let excerpt = origin
@@ -71,32 +80,31 @@ impl Palette {
                         }),
                 );
             }
-            list = list.child(self.public_message(message, &message.text, width, false));
-            last = Some(message.id);
+            let continued = last.is_some_and(|prior| follows(prior, message));
+            let text = &message.text;
+            list = list.child(self.public_message(workflow::CHAT, message, text, width, continued));
+            last = Some(message);
         }
+        let mut replying_above = last.filter(|m| m.role == Role::Assistant).map(|m| m.run_id);
         for entry in &s.page.entries {
             let run = &entry.run;
             if run.status == Status::Completed {
                 continue;
             }
-            if let Some(chat) = &run.chat {
-                if run.status == Status::Generating && !chat.answer().is_empty() {
-                    list = list.child(self.bubble(chat.answer(), false, width));
-                }
-                if let Some(reason) = &chat.error {
-                    list = list.child(self.warning(reason));
-                }
-                if matches!(run.status, Status::Queued | Status::Generating) {
-                    list = list.child(
-                        self.note(&format!("{} · {}", run.status.label(), run.task))
-                            .truncate(),
-                    );
-                }
+            let continued = replying_above == Some(run.id);
+            if let Some(live) = self.live(entry, width, continued, reduced) {
+                list = list.child(live);
+            }
+            replying_above = None;
+            if let Some(reason) = run.chat.as_ref().and_then(|chat| chat.error.as_ref()) {
+                list = list.child(self.warning(reason));
             }
             if !run.draft.is_empty() {
                 list = list.child(self.draft(entry, width).key(format!("draft-{}", run.id)));
             }
-            list = list.child(self.actions(s, entry));
+            if let Some(actions) = self.actions(s, entry) {
+                list = list.child(actions);
+            }
         }
         list
     }
@@ -107,28 +115,24 @@ impl Palette {
         line.child(self.content(value, user, width))
     }
 
-    fn content(&self, value: &str, user: bool, width: f32) -> El {
-        col()
-            .max_w(width)
-            .corners(if user {
-                [21.0, 21.0, 7.0, 21.0]
-            } else {
-                [21.0, 21.0, 21.0, 7.0]
-            })
-            .px(16.0)
-            .py(10.0)
-            .fill(if user { self.outgoing } else { self.surface })
-            .shadow(1.0, 3.0, self.shadow)
-            .child(
-                text(value)
-                    .font(BODY)
-                    .color(if user { self.outgoing_ink } else { self.ink })
-                    .wrap_anywhere()
-                    .selectable(true),
-            )
+    pub(super) fn content(&self, value: &str, user: bool, width: f32) -> El {
+        self.shell(user, width).child(
+            text(value)
+                .font(BODY)
+                .color(if user { self.outgoing_ink } else { self.ink })
+                .wrap_anywhere()
+                .selectable(true),
+        )
     }
 
-    fn public_message(&self, message: &Message, value: &str, width: f32, continued: bool) -> El {
+    fn public_message(
+        &self,
+        kind: &str,
+        message: &Message,
+        value: &str,
+        width: f32,
+        continued: bool,
+    ) -> El {
         let id = message.id;
         let excerpt = value
             .lines()
@@ -157,9 +161,13 @@ impl Palette {
             .gap(4.0)
             .hover_group();
         let user = message.role == Role::User;
-        let mut body = self.content(value, user, width);
+        let mut body = if user {
+            self.content(value, true, width)
+        } else {
+            self.answer(kind, message, width, false)
+        };
         if continued {
-            body = body.corners([7.0, 21.0, 21.0, 21.0]);
+            body = body.corners(reply::CONTINUED);
         }
         if user {
             line.justify_end().child(reply).child(body)
@@ -168,7 +176,7 @@ impl Palette {
         }
     }
 
-    fn conversation(&self, s: &State, entry: &Entry, room: f32) -> El {
+    fn conversation(&self, s: &State, entry: &Entry, room: f32, reduced: bool) -> El {
         let run = &entry.run;
         let id = run.id;
         let width = room * if room < 490.0 { 1.0 } else { 0.75 };
@@ -183,16 +191,34 @@ impl Palette {
                 .iter()
                 .map(|p| &p.message)
                 .filter(|m| m.run_id == id);
-            // Workflow notifications can be published after the original run has finished.
-            let extra = public
+            // Public parts the run no longer lists keep their place in the public order: an
+            // opening sealed before a tool call, or a notification published after the run.
+            let place = |m: &Message| s.page.messages.iter().position(|p| p.message.id == m.id);
+            let mut thread: Vec<&Message> = chat.messages.iter().collect();
+            for extra in public
                 .clone()
-                .filter(|m| !chat.messages.iter().any(|c| c.id == m.id));
-            let mut previous_reply = false;
-            for message in chat
+                .filter(|m| !chat.messages.iter().any(|c| c.id == m.id))
+            {
+                let at = place(extra);
+                let index = thread
+                    .iter()
+                    .position(|m| place(m).is_some_and(|later| Some(later) > at))
+                    .unwrap_or(thread.len());
+                thread.insert(index, extra);
+            }
+            // The answer still arriving draws once, in the live row below.
+            let arriving = chat
                 .messages
-                .iter()
-                .chain(extra)
-                .filter(|m| !m.text.is_empty())
+                .last()
+                .filter(|m| {
+                    m.role == Role::Assistant
+                        && matches!(run.status, Status::Generating | Status::Queued)
+                })
+                .map(|m| m.id);
+            let mut previous_reply = false;
+            for message in thread
+                .into_iter()
+                .filter(|m| !m.text.is_empty() && Some(m.id) != arriving)
             {
                 if public.clone().any(|m| m.id == message.id) {
                     let value = s
@@ -203,6 +229,7 @@ impl Palette {
                         .map_or(message.text.as_str(), |task| task.goal.as_str());
                     let reply = message.role == Role::Assistant;
                     body = body.child(self.public_message(
+                        &run.workflow,
                         message,
                         value,
                         width.min(room - 36.0),
@@ -211,11 +238,18 @@ impl Palette {
                     previous_reply = reply;
                 } else {
                     previous_reply = false;
-                    body = body.child(
-                        self.bubble(&message.text, message.role == Role::User, width)
-                            .key(format!("message-{}", message.id)),
-                    );
+                    let bubble = if message.role == Role::User {
+                        self.bubble(&message.text, true, width)
+                    } else {
+                        row()
+                            .w_full()
+                            .child(self.answer(&run.workflow, message, width, false))
+                    };
+                    body = body.child(bubble.key(format!("message-{}", message.id)));
                 }
+            }
+            if let Some(live) = self.live(entry, width, previous_reply, reduced) {
+                body = body.child(live);
             }
             if let Some(error) = &chat.error {
                 body = body.child(
@@ -269,29 +303,26 @@ impl Palette {
                 }
                 return body;
             }
-            return body.child(
-                self.draft(entry, width)
-                    .key(format!("draft-{id}"))
-                    .child(self.actions(s, entry).pt(4.0)),
-            );
+            let mut draft = self.draft(entry, width).key(format!("draft-{id}"));
+            if let Some(actions) = self.actions(s, entry) {
+                draft = draft.child(actions.pt(4.0));
+            }
+            return body.child(draft);
         }
-        if run.status == Status::Completed {
-            body
-        } else {
-            body.child(self.actions(s, entry))
+        match self.actions(s, entry) {
+            Some(actions) if run.status != Status::Completed => body.child(actions),
+            _ => body,
         }
     }
 
-    fn actions(&self, s: &State, entry: &Entry) -> El {
+    /// The controls under a run. A chat run that is still answering has none here: the
+    /// composer carries Stop.
+    fn actions(&self, s: &State, entry: &Entry) -> Option<El> {
         let run = &entry.run;
         let id = run.id;
         let space = s.page.space.id;
         let pending = matches!(run.status, Status::AwaitingApproval { .. });
-        let mut actions = row()
-            .key(format!("actions-{id}"))
-            .w_full()
-            .center_y()
-            .gap(4.0);
+        let mut items = Vec::new();
         if let Status::AwaitingApproval { approval } = run.status {
             // Rune dispatches release to the current handler for the pressed key. A
             // replacement draft must never inherit a press from the preceding one.
@@ -299,7 +330,7 @@ impl Palette {
                 (true, if s.personal { "Allow once" } else { "Approve" }),
                 (false, "Reject"),
             ] {
-                actions = actions.child(
+                items.push(
                     self.button(
                         &format!("{}-{id}-{approval}", title.to_lowercase().replace(' ', "-")),
                         title,
@@ -323,19 +354,16 @@ impl Palette {
                 );
             }
         } else if !run.status.can_steer() && run.status != Status::Completed {
-            actions = actions
-                .child(self.status(run.status))
-                .child(self.note(run.status.label()));
+            items.push(self.status(run.status));
+            items.push(self.note(run.status.label()));
         }
-        if !run.draft.is_empty() {
-            actions = actions.child(spacer());
-        }
+        let lead = items.len();
 
         if run.workflow != workflow::SCRIPT
             && run.workflow != workflow::CHAT
             && run.status.can_steer()
         {
-            actions = actions.child(
+            items.push(
                 self.tool(&format!("reply-{id}"), "Reply to task", &REPLY)
                     .help("Reply to task")
                     .on_press(move |s: &mut State, tx: &mut Tx| {
@@ -346,8 +374,8 @@ impl Palette {
         }
         if let Some(chat) = &run.chat {
             let attempt = chat.attempt_id;
-            if matches!(run.status, Status::Generating | Status::Queued) || pending {
-                actions = actions.child(
+            if pending {
+                items.push(
                     self.button(&format!("stop-{id}-{attempt}"), "Stop")
                         .px(8.0)
                         .child(self.note("Stop"))
@@ -356,7 +384,7 @@ impl Palette {
                         }),
                 );
             } else if run.workflow != workflow::SCRIPT && run.status.can_resume() {
-                actions = actions.child(
+                items.push(
                     self.button(&format!("resume-{id}-{attempt}"), "Resume")
                         .px(8.0)
                         .child(self.note("Resume"))
@@ -366,7 +394,18 @@ impl Palette {
                 );
             }
         }
-        actions
+        if items.is_empty() {
+            return None;
+        }
+        if !run.draft.is_empty() {
+            items.insert(lead, spacer());
+        }
+        let actions = row()
+            .key(format!("actions-{id}"))
+            .w_full()
+            .center_y()
+            .gap(4.0);
+        Some(items.into_iter().fold(actions, El::child))
     }
 
     fn draft(&self, entry: &Entry, width: f32) -> El {

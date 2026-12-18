@@ -67,6 +67,10 @@ pub static DONE: Icon = line(
     "done",
     r#"<circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.7"/><path d="m8 12 3 3 5-6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#,
 );
+pub static STOP: Icon = line(
+    "stop",
+    r#"<rect x="5" y="5" width="14" height="14" rx="3.5" fill="currentColor"/>"#,
+);
 pub static STOPPED: Icon = line(
     "stopped",
     r#"<circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.7"/><path d="M8 12h8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>"#,

@@ -16,6 +16,8 @@ dux-client = { path = "../client", version = "0.1.0" }
 dux-local = { path = "../local", version = "0.1.0" }
 dux-protocol = { path = "../protocol", version = "0.1.0" }
 rune = { version = "=0.0.1", git = "https://github.com/anomalyco/rune", rev = "041364308d604c930b808da18d56c675ef403038", features = ["tooling"] }
+# Message bubbles draw Markdown, including a reply that is still streaming.
+rune-kit = { version = "=0.0.1", git = "https://github.com/anomalyco/rune", rev = "041364308d604c930b808da18d56c675ef403038", default-features = false, features = ["markdown"] }
 uuid = { version = "1.29.3", features = ["v4"] }
 
 [profile.dev]

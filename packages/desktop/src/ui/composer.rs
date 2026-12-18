@@ -1,5 +1,6 @@
 use super::*;
 use crate::picker::{Action, Catalog, Menu};
+use dux_protocol::Control;
 use rune::{Align, Curve, Easing, HasPopup, Side, Transition, auto_grow};
 
 impl Palette {
@@ -55,19 +56,36 @@ impl Palette {
         if !show_commands {
             commands = commands.help("Commands  /").help_above();
         }
-        let send = self
-            .button("send", "Send message")
-            .size(34.0, 34.0)
-            .radius(17.0)
-            .fill(if can_send { self.outgoing } else { self.edge })
-            .hover(self.outgoing)
-            .child(icon(&SEND, 19.0).color(if can_send {
-                self.outgoing_ink
-            } else {
-                self.muted
-            }))
-            .on_press(State::send)
-            .disabled(!can_send);
+        // With nothing typed, the button stops the answer in progress. Its key names the
+        // attempt, so a press that began on Send can never land on Stop.
+        let send = if let Some((id, attempt)) = s.answering().filter(|_| !can_send) {
+            let space = s.page.space.id;
+            self.button(&format!("stop-{id}-{attempt}"), "Stop")
+                .size(34.0, 34.0)
+                .radius(17.0)
+                .fill(self.outgoing)
+                .hover(self.outgoing)
+                .help("Stop")
+                .help_above()
+                .child(icon(&STOP, 15.0).color(self.outgoing_ink))
+                .on_press(move |s: &mut State| {
+                    s.post(Command::Cancel(space, id, Control::new(attempt)))
+                })
+                .disabled(s.pending)
+        } else {
+            self.button("send", "Send message")
+                .size(34.0, 34.0)
+                .radius(17.0)
+                .fill(if can_send { self.outgoing } else { self.edge })
+                .hover(self.outgoing)
+                .child(icon(&SEND, 19.0).color(if can_send {
+                    self.outgoing_ink
+                } else {
+                    self.muted
+                }))
+                .on_press(State::send)
+                .disabled(!can_send)
+        };
         let mut container = self
             .glass(row(), self.surface)
             .key("compose")
