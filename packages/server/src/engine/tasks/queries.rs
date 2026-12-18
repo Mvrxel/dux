@@ -125,7 +125,7 @@ impl Engine {
         self.task_list(space, false)
     }
     pub(crate) fn task_list(&self, space: i64, detail: bool) -> Result<Vec<Task>> {
-        spaces::directory(&self.db, space)?;
+        spaces::project(&self.db, space)?;
         list(&self.db, space, detail)
     }
     pub(crate) fn task(&self, space: i64, id: i64) -> Result<Task> {

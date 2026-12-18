@@ -27,14 +27,28 @@ pub struct Message {
 
 pub enum Command {
     Send(Message, Uuid),
+    Login,
+    Space(String),
+    Project(i64, Project),
+    Model(String),
     Decide(RunId, Decision),
     Cancel(i64, RunId, Control),
     Resume(i64, RunId, Control),
     Browse(i64, Option<RunId>),
 }
 
+pub enum Project {
+    Attach(PathBuf),
+    Detach(i64),
+}
+
 impl Command {
-    fn perform(self, client: &Client, select: &SyncSender<Selection>) -> Result<()> {
+    fn perform(
+        self,
+        client: &Client,
+        select: &SyncSender<Selection>,
+        personal: bool,
+    ) -> Result<()> {
         match self {
             Self::Send(message, request_id) => {
                 let Message {
@@ -45,7 +59,17 @@ impl Command {
                     attention,
                     text,
                 } = message;
-                if let Some(id) = target {
+                if personal {
+                    client.turn(
+                        space,
+                        &dux_protocol::Turn {
+                            request_id,
+                            text,
+                            reply_to,
+                            attention,
+                        },
+                    )?;
+                } else if let Some(id) = target {
                     client.steer(space, id, Steer { request_id, text })?;
                 } else if let Some(model) = model {
                     client.chat(space).send(&Prompt {
@@ -68,8 +92,40 @@ impl Command {
                     )?;
                 }
             }
+            Self::Login => return Err("Use the sign-in worker".into()),
+            Self::Project(space, change) => {
+                let (project_id, attached) = match change {
+                    Project::Attach(path) => {
+                        if !path.is_absolute() {
+                            return Err("Enter the full path to a project folder.".into());
+                        }
+                        (
+                            client.open_space(&path.canonicalize()?, "default")?.id,
+                            true,
+                        )
+                    }
+                    Project::Detach(id) => (id, false),
+                };
+                client.link_project(
+                    space,
+                    dux_protocol::approval::ProjectLink {
+                        project_id,
+                        attached,
+                        request_id: Uuid::new_v4(),
+                    },
+                )?;
+            }
+            Self::Space(name) => {
+                let space = client.personal_space(&name)?.id;
+                select.try_send(Selection { space, focus: None })?;
+            }
+            Self::Model(model) => client.select_model(&model)?,
             Self::Decide(id, decision) => {
-                client.answer(id, decision)?;
+                if personal {
+                    client.answer_personal(decision)?;
+                } else {
+                    client.answer(id, decision)?;
+                }
             }
             Self::Cancel(space, id, control) => {
                 client.chat(space).cancel(id, &control)?;
@@ -84,6 +140,8 @@ impl Command {
 }
 
 pub enum Event {
+    ProjectChanged(Result<()>),
+    SignIn(Result<()>),
     Live(SpaceSnapshot),
     Text(Vec<Text>),
     Offline,
@@ -100,6 +158,8 @@ pub enum Query {
 
 pub enum Inspection {
     Details {
+        approvals: Vec<dux_protocol::approval::Approval>,
+        projects: Vec<dux_protocol::Space>,
         topics: Vec<Topic>,
         routines: Vec<Scheduled>,
     },
@@ -107,12 +167,26 @@ pub enum Inspection {
 }
 
 impl Query {
-    fn load(self, client: &Client, space: i64) -> Result<Inspection> {
+    fn load(self, client: &Client, space: i64, personal: bool) -> Result<Inspection> {
         let tasks = client.tasks(space);
         Ok(match self {
             Self::Details => Inspection::Details {
+                approvals: if personal {
+                    client.pending_approvals(space)?
+                } else {
+                    Vec::new()
+                },
+                projects: if personal {
+                    client.projects(space)?
+                } else {
+                    Vec::new()
+                },
                 topics: tasks.topics()?,
-                routines: client.code(space).schedules()?,
+                routines: if personal {
+                    Vec::new()
+                } else {
+                    client.code(space).schedules()?
+                },
             },
             Self::Task { id, .. } => Inspection::Task(tasks.get(id)?),
         })
@@ -122,7 +196,7 @@ impl Query {
 pub struct Session {
     pub commands: SyncSender<Command>,
     pub models: SyncSender<()>,
-    pub inspect: SyncSender<Query>,
+    pub inspect: SyncSender<(i64, Query)>,
     pub events: Receiver<Event>,
 }
 
@@ -131,10 +205,10 @@ pub fn selection(page: &SpaceSnapshot) -> (i64, Option<RunId>) {
 }
 
 impl Session {
-    pub fn start(home: PathBuf, stream: Workspace, wake: Waker) -> Self {
+    pub fn start(home: PathBuf, stream: Workspace, wake: Waker, personal: bool) -> Self {
         let (commands, queue) = mpsc::sync_channel::<Command>(1);
         let (models, requests) = mpsc::sync_channel(1);
-        let (inspect, reads) = mpsc::sync_channel::<Query>(1);
+        let (inspect, reads) = mpsc::sync_channel::<(i64, Query)>(1);
         let (send, events) = mpsc::sync_channel(4);
         let (select, changes) = mpsc::sync_channel(1);
         let emit = move |event| -> Result<()> {
@@ -144,7 +218,7 @@ impl Session {
         };
         let listen = emit.clone();
         let profile = home.clone();
-        let space = stream.page().space.id;
+
         thread::spawn(move || {
             stream.follow(&profile, changes, |update| {
                 listen(match update {
@@ -158,8 +232,9 @@ impl Session {
         let panel = emit.clone();
         let profile = home.clone();
         thread::spawn(move || {
-            for query in reads {
-                let result = Client::discover(&profile).and_then(|c| query.load(&c, space));
+            for (space, query) in reads {
+                let result =
+                    Client::discover(&profile).and_then(|c| query.load(&c, space, personal));
                 if panel(Event::Inspected(query, result)).is_err() {
                     break;
                 }
@@ -177,14 +252,34 @@ impl Session {
         });
         thread::spawn(move || {
             for command in queue {
-                let browsing = matches!(command, Command::Browse(..));
-                let result =
-                    Client::discover(&home).and_then(|client| command.perform(&client, &select));
+                if matches!(command, Command::Login) {
+                    let profile = home.clone();
+                    let publish = emit.clone();
+                    thread::spawn(move || {
+                        let outcome = Event::SignIn(login(&profile));
+                        if publish(outcome).is_err() {
+                            eprintln!("Sign-in window closed");
+                        }
+                    });
+                    if emit(Event::Done(Ok(None))).is_err() {
+                        break;
+                    }
+                    continue;
+                }
+                let project = matches!(command, Command::Project(..));
+                let browsing = matches!(command, Command::Browse(..) | Command::Space(_));
+                let result = Client::discover(&home)
+                    .and_then(|client| command.perform(&client, &select, personal));
                 // The subscription completes navigation after installing the new page.
                 if browsing && result.is_ok() {
                     continue;
                 }
-                if emit(Event::Done(result.map(|()| None))).is_err() {
+                let event = if project {
+                    Event::ProjectChanged(result)
+                } else {
+                    Event::Done(result.map(|()| None))
+                };
+                if emit(event).is_err() {
                     break;
                 }
             }
@@ -204,4 +299,25 @@ fn load_models(home: &Path) -> Result<Vec<Model>> {
         return Err("Run dux login to add ChatGPT models.".into());
     }
     client.models()
+}
+
+fn login(home: &Path) -> Result<()> {
+    let client = Client::discover(home)?;
+    let login = client.login()?;
+    dux_client::chatgpt::open_browser(&login)?;
+    loop {
+        thread::sleep(std::time::Duration::from_secs(1));
+        if let Some(account) = client.login_result(login.id)? {
+            if matches!(
+                account,
+                Account::Connected {
+                    plan_enabled: true,
+                    ..
+                }
+            ) {
+                return Ok(());
+            }
+            return Err("Enable ChatGPT plan access to send messages.".into());
+        }
+    }
 }

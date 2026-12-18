@@ -111,6 +111,13 @@ impl Activity {
                 "/calls  Inspect    Esc  Close"
             } else if run.status.can_resume() {
                 "/resume  New attempt    Esc  Close"
+            } else if state.personal
+                && matches!(
+                    run.status,
+                    dux_protocol::Status::Queued | dux_protocol::Status::Generating
+                )
+            {
+                "Ctrl+R  Quote    /cancel  Stop"
             } else if run.status == dux_protocol::Status::Generating {
                 "Ctrl+R  Steer    /cancel  Stop"
             } else if run.status.can_steer() {
@@ -178,13 +185,19 @@ pub(super) fn follow_ups(entry: &Entry) -> String {
 pub(super) struct Transcript {
     pub view: View,
     earlier: Text,
+    timeline: Text,
     tasks: Vec<Text>,
 }
 
 impl Transcript {
     pub fn new(app: &App, outbox: &Rc<Outbox>, styles: &Styles) -> Self {
         let earlier = styles.muted(app, "↑  Earlier tasks · Ctrl+P");
-        let view = View::new(app).gap(1).child(&earlier).visible(false);
+        let timeline = Text::new(app, "").visible(false);
+        let view = View::new(app)
+            .gap(1)
+            .child(&earlier)
+            .child(&timeline)
+            .visible(false);
         let tasks = (0..SPACE_PAGE - 1)
             .map(|index| {
                 let outbox = Rc::clone(outbox);
@@ -213,6 +226,7 @@ impl Transcript {
         Self {
             view,
             earlier,
+            timeline,
             tasks,
         }
     }
@@ -221,7 +235,40 @@ impl Transcript {
         let Some(page) = &state.snapshot else {
             return;
         };
-        self.view.visible(page.entries.len() > 1);
+        self.timeline.visible(state.timeline());
+        self.view
+            .visible(state.timeline() || page.entries.len() > 1);
+        if state.timeline() {
+            let mut lines = Vec::new();
+            let mut last = None;
+            for part in &page.messages {
+                let message = &part.message;
+                if last.is_some() {
+                    lines.push("\n\n".into());
+                }
+                if let Some(id) = message.reply_to
+                    && last != Some(id)
+                    && let Some(origin) = page.messages.iter().find(|p| p.message.id == id)
+                {
+                    let excerpt: String = origin
+                        .message
+                        .text
+                        .lines()
+                        .next()
+                        .unwrap_or_default()
+                        .chars()
+                        .take(68)
+                        .collect();
+                    lines.push(format!("↩ {excerpt}\n").fg(theme.muted));
+                }
+                if message.role == dux_protocol::Role::User {
+                    lines.push("You  ".fg(theme.accent).bold());
+                }
+                lines.push(message.text.clone().fg(theme.foreground));
+                last = Some(message.id);
+            }
+            self.timeline.set_text(lines);
+        }
         self.earlier.visible(page.previous.is_some());
         let mut entries = page.entries.iter().rev().skip(1).rev();
         for row in &self.tasks {
@@ -230,9 +277,20 @@ impl Transcript {
                 continue;
             };
             let run = &entry.run;
+            if state.timeline() {
+                row.visible(run.status != dux_protocol::Status::Completed)
+                    .set_text(format!(
+                        "#{}  {} · {}",
+                        run.id,
+                        run.status.label(),
+                        run.task
+                    ))
+                    .fg(theme.muted);
+                continue;
+            }
             let mut parts = vec![
                 format!("#{}  ", run.id).fg(theme.accent),
-                format!("{}{}\n", run.task, follow_ups(entry)).fg(theme.foreground),
+                format!("{}{}\n", state.instruction(run), follow_ups(entry)).fg(theme.foreground),
                 format!("    ↳ {} · {}", run.workflow, run.status.label()).fg(theme.muted),
             ];
             if let Some(chat) = &run.chat {

@@ -66,6 +66,7 @@ pub(super) struct Conversation {
     /// Opens or closes the activity panel when clicked.
     pub(super) updates_toggle: Text,
     pub(super) handoff: Handoff,
+    task_row: View,
     task: Text,
     answer: Text,
     decision: Text,
@@ -127,6 +128,7 @@ impl Conversation {
             earlier,
             updates_toggle,
             handoff,
+            task_row,
             task,
             answer,
             decision,
@@ -148,7 +150,15 @@ impl Conversation {
     fn render_answer(&self, state: &State) {
         let Some(entry) = state.current() else { return };
         let answer = entry.run.chat.as_ref().map_or_else(String::new, |chat| {
-            let mut answer = state.answer(chat);
+            let mut answer = if state.timeline() {
+                if entry.run.status == Status::Generating {
+                    chat.answer().to_owned()
+                } else {
+                    String::new()
+                }
+            } else {
+                state.answer(chat)
+            };
             if let Some(reason) = &chat.error {
                 if !answer.is_empty() {
                     answer.push_str("\n\n");
@@ -174,7 +184,9 @@ impl Conversation {
             _ => None,
         };
         let follow_ups = activity::follow_ups(entry);
-        self.task.set_text(format!("{}{follow_ups}", run.task));
+        self.task_row.visible(!state.timeline());
+        self.task
+            .set_text(format!("{}{follow_ups}", state.instruction(run)));
 
         let count = entry.activity.len().max(run.history.len());
         self.updates_toggle.set_text(format!(

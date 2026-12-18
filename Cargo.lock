@@ -462,12 +462,14 @@ dependencies = [
 name = "dux-client"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "dux-local",
  "dux-protocol",
  "flate2",
  "open",
  "serde",
  "serde_json",
+ "tempfile",
  "tungstenite",
  "ureq",
  "uuid",

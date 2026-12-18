@@ -1,0 +1,67 @@
+use crate::{Attention, RunId};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+pub const MAX_TURN: usize = 16 * 1024;
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountState {
+    Ready,
+    SetupRequired,
+    LimitReached,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Profile {
+    pub server_id: Uuid,
+    pub generation: Uuid,
+    pub main_space_id: i64,
+    pub features: Vec<String>,
+    pub account: AccountState,
+    pub model: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PersonalSpace {
+    pub request_id: Uuid,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Turn {
+    pub request_id: Uuid,
+    pub text: String,
+    pub reply_to: Option<Uuid>,
+    pub attention: Option<Attention>,
+}
+
+impl Turn {
+    pub fn new(text: impl Into<String>) -> Self {
+        Self {
+            request_id: Uuid::new_v4(),
+            text: text.into(),
+            reply_to: None,
+            attention: None,
+        }
+    }
+
+    pub fn valid(&self) -> bool {
+        self.text.len() <= MAX_TURN
+            && !self.text.trim().is_empty()
+            && !self
+                .text
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Receipt {
+    pub request_id: Uuid,
+    pub message_id: Uuid,
+    pub run_id: RunId,
+    pub attempt_id: Uuid,
+}

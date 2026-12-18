@@ -22,6 +22,8 @@ declare global {
   }
   const checks: { watch(check: { connector: string; repository: string; revision: string; build: string }): Promise<TaskId> }
   const space: {
+    current(): Promise<{ messageId: string, replyTo: string | null }>
+    read(input: { messageId: string, offsetBytes?: number }): Promise<{ messageId: string, text: string, nextOffsetBytes?: number }>
     search(query: string, options?: { topicId?: TopicId; limit?: number }): Promise<SearchHit[]>
   }
   const topics: {
@@ -32,7 +34,12 @@ declare global {
   const chat: {
     reply(parts: Reply): Directive
   }
+  const projects: { list(): Promise<{ id: number, name: string }[]> }
   const tasks: {
+    propose(step:
+      | { operation: "agent.spawn", helper: "analyst@1" | "editor@1", task: string, sources: string[] }
+      | { operation: "project.read", projectId: number, path: string }
+    ): Directive
     create(options: { goal: string; notify?: "auto" | "always" | "on_failure" | "never" }): Promise<Task>
     list(): Promise<Task[]>
     get(id: TaskId): Promise<TaskView>

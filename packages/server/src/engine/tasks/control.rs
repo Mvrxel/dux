@@ -92,7 +92,9 @@ impl Engine {
         }
         let tx = self.db.transaction()?;
         save(&tx, &run)?;
-        live::remove(&tx, run.id)?;
+        if spaces::project(&tx, scope.space)?.is_some() {
+            live::remove(&tx, run.id)?;
+        }
         if tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM code_runs WHERE parent=?1)",
             [scope.run.0],
@@ -148,6 +150,11 @@ impl Engine {
         }
         let intent = serde_json::to_string(&(space, id, action, &command))?;
         let tx = self.db.transaction()?;
+        if spaces::project(&tx, space)?.is_none() {
+            return Err(Fault::Conflict(
+                "Use the conversation to control personal work",
+            ));
+        }
         let task = view(&tx, space, id, false)?;
         if let Some(previous) = prior(&tx, command.request_id, &intent)? {
             return Ok(previous);

@@ -34,7 +34,11 @@ impl Composer {
         styles.bind(&notice, |text, t| {
             text.fg(t.error);
         });
-        let input = styles.input(app).max_length(512).grow(1.0).min_width(0);
+        let input = styles
+            .input(app)
+            .max_length(if state.borrow().personal { 16384 } else { 512 })
+            .grow(1.0)
+            .min_width(0);
         let arrow = Text::new(app, " ↑ ").bold().selectable(false);
         styles.bind(&arrow, {
             let input = input.clone();
@@ -133,6 +137,9 @@ impl Composer {
 }
 
 pub(super) fn placeholder(width: f32, state: &State) -> &'static str {
+    if state.personal {
+        return "Message dux";
+    }
     if state.reply.is_some() {
         return if state
             .current()

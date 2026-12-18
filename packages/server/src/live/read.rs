@@ -74,7 +74,7 @@ fn previews(db: &Connection, space: i64) -> Result<Vec<Preview>> {
         "SELECT p.key, r.snapshot->>'$.chat.attempt_id', r.snapshot->'$.chat.messages[#-1]'
         FROM live_previews p JOIN runs r ON r.id=p.run
         WHERE p.space=?1 AND r.workflow='chat' AND r.snapshot->>'$.chat.messages[#-1].id'=p.message
-          AND NOT EXISTS(SELECT 1 FROM members WHERE run=r.id)
+          AND (EXISTS(SELECT 1 FROM turns WHERE run=r.id) OR NOT EXISTS(SELECT 1 FROM members WHERE run=r.id))
         ORDER BY p.key LIMIT ?2",
     )?;
     let mut rows = stmt.query(params![space, window()?])?;
@@ -94,7 +94,7 @@ fn previews(db: &Connection, space: i64) -> Result<Vec<Preview>> {
 
 fn snapshot(db: &Connection, focus: i64, cursor: Cursor) -> Result<View> {
     let mut stmt = db.prepare(
-        "SELECT id,name FROM spaces WHERE directory=(SELECT directory FROM spaces WHERE id=?1)
+        "SELECT id,name FROM spaces WHERE directory IS (SELECT directory FROM spaces WHERE id=?1)
          ORDER BY name",
     )?;
     let spaces = stmt

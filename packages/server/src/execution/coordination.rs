@@ -25,7 +25,7 @@ fn handle(
     args: &[Value],
     model: String,
 ) -> Result<Value> {
-    e.active(scope)?;
+    let active = e.active(scope)?;
     let space = scope.space;
     let first = || arg::<i64>(args, 0);
     let text = || arg::<String>(args, 0);
@@ -39,6 +39,26 @@ fn handle(
         v
     };
     Ok(match name {
+        "projects.list" => json!(e.projects(space)?),
+        "space.current" => {
+            let origin = active
+                .chat
+                .as_ref()
+                .and_then(|chat| chat.messages.first())
+                .ok_or(Fault::Missing)?;
+            json!({"messageId":origin.id,"replyTo":origin.reply_to})
+        }
+        "space.read" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase", deny_unknown_fields)]
+            struct Read {
+                message_id: Uuid,
+                #[serde(default)]
+                offset_bytes: usize,
+            }
+            let input: Read = arg(args, 0)?;
+            e.read_message(space, input.message_id, input.offset_bytes)?
+        }
         "space.search" => json!(e.search(
             space,
             &text()?,

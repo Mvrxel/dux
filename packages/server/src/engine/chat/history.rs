@@ -5,27 +5,20 @@ use crate::engine::{Fault, Result, code, spaces, topics};
 use dux_protocol::{Message, Role, Run, RunId};
 use rusqlite::{Connection, params};
 
-/// Caps the bytes of earlier completed messages a chat response sees.
-const MAX_PRIOR: usize = 24 * 1024;
-
 fn history(db: &Connection, space: i64, id: RunId) -> Result<Vec<Vec<Message>>> {
     let mut statement = db.prepare(
-        "SELECT message FROM parts p JOIN runs r ON r.id=p.run WHERE
-                 p.space=?1 AND p.run<?2 AND r.state='completed' ORDER BY p.rowid
-                 DESC LIMIT 32",
+        "SELECT p.message FROM parts p JOIN runs r ON r.id=p.run WHERE p.space=?1
+           AND p.rowid <= COALESCE((SELECT boundary FROM turns WHERE run=?2),
+                (SELECT MIN(rowid)-1 FROM parts WHERE run=?2), 0)
+           AND p.run!=?2 AND (r.state='completed' OR p.message->>'role'='user')
+           AND NOT EXISTS(SELECT 1 FROM turns t WHERE t.opening=p.id)
+           ORDER BY p.rowid DESC LIMIT 64",
     )?;
-    let mut history = Vec::new();
-    let mut size = 0;
+    let mut messages = Vec::new();
     for row in statement.query_map(params![space, id.0], |r| r.get::<_, String>(0))? {
-        let prior: Message = serde_json::from_str(&row?)?;
-        size += prior.text.len();
-        if size > MAX_PRIOR {
-            break;
-        }
-        history.push(vec![prior]);
+        messages.push(serde_json::from_str::<Message>(&row?)?);
     }
-    history.reverse();
-    Ok(history)
+    Ok(dux_agent::sources::exchanges(messages.into_iter().rev()))
 }
 
 pub(super) fn generation(db: &Connection, space: i64, run: &Run) -> Result<Generation> {
@@ -48,7 +41,11 @@ pub(super) fn generation(db: &Connection, space: i64, run: &Run) -> Result<Gener
         id: run.id,
         attempt: chat.attempt_id,
         model: chat.model.clone(),
-        directory: spaces::directory(db, space)?.into(),
+        usage: chat.usage,
+        opened: db
+            .prepare("SELECT 1 FROM turns WHERE run=?1 AND opening IS NOT NULL")?
+            .exists([run.id.0])?,
+        directory: spaces::project(db, space)?.map(Into::into),
         skills: chat.skills.clone(),
         history,
         current,

@@ -3,6 +3,86 @@ use crate::picker::Menu;
 use rune::HasPopup;
 
 impl Palette {
+    fn connections(&self, s: &State, projects: &[dux_protocol::Space]) -> El {
+        use crate::session::Project;
+        let space = s.page.space.id;
+        let mut card = col()
+            .w_full()
+            .gap(10.0)
+            .child(self.label("Projects"))
+            .child(
+                self.note("Each file read needs your permission.")
+                    .wrap_anywhere(),
+            );
+        for project in projects {
+            let id = project.id;
+            card = card.child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .gap(8.0)
+                    .child(self.label(&project.name).grow(1.0).min_w(0.0).truncate())
+                    .child(
+                        self.button(&format!("detach-{id}"), "Disconnect project")
+                            .px(10.0)
+                            .child(self.note("Disconnect"))
+                            .disabled(s.pending)
+                            .on_press(move |s: &mut State| {
+                                s.post(Command::Project(space, Project::Detach(id)))
+                            }),
+                    ),
+            );
+        }
+        let attach = move |s: &mut State, _: &mut Tx| {
+            let path = s.project_path.text.trim();
+            if !path.is_empty() {
+                s.post(Command::Project(space, Project::Attach(path.into())));
+            }
+        };
+        card = card.child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(6.0)
+                .child(
+                    row()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .h(36.0)
+                        .radius(11.0)
+                        .px(9.0)
+                        .fill(self.track)
+                        .center_y()
+                        .child(
+                            text_input(&s.project_path, LABEL)
+                                .key("project-path")
+                                .label("Project folder")
+                                .placeholder("Full folder path", self.muted)
+                                .color(self.ink)
+                                .min_w(0.0)
+                                .grow(1.0)
+                                .on_edit(|s: &mut State| &mut s.project_path)
+                                .on_submit(attach),
+                        ),
+                )
+                .child(
+                    self.button("attach-project", "Connect project")
+                        .fill(self.surface)
+                        .px(10.0)
+                        .child(self.label("Connect"))
+                        .disabled(s.pending || s.project_path.text.trim().is_empty())
+                        .on_press(attach),
+                ),
+        );
+        if let Some(error) = &s.error {
+            card = card.child(self.warning(error));
+        }
+        card.child(self.label("Helpers").pt(8.0)).child(
+            self.note("Analyst and Editor can each use up to four messages you approve.")
+                .wrap_anywhere(),
+        )
+    }
+
     fn model_button(&self, s: &State) -> El {
         self.button("model", "Choose model")
             .w_full()
@@ -136,7 +216,33 @@ impl Palette {
             .gap(15.0)
             .child(self.preferences(s));
         match &s.inspection {
-            Some(Ok(Inspection::Details { topics, routines })) => {
+            Some(Ok(Inspection::Details {
+                topics,
+                routines,
+                projects,
+                approvals,
+            })) => {
+                if !approvals.is_empty() {
+                    details = details.child(self.label("Waiting for you"));
+                    for proposal in approvals {
+                        let space = proposal.space_id;
+                        let id = proposal.run_id;
+                        let title = format!("#{} · {}", id, proposal.target);
+                        details = details.child(
+                            self.button(&format!("proposal-{}", proposal.approval_id), &title)
+                                .px(10.0)
+                                .w_full()
+                                .fill(self.surface)
+                                .child(self.label(&title).min_w(0.0).shrink().truncate())
+                                .on_press(move |s: &mut State| {
+                                    s.post(Command::Browse(space, Some(id)))
+                                }),
+                        );
+                    }
+                }
+                if s.personal {
+                    details = details.child(self.connections(s, projects));
+                }
                 if !routines.is_empty() {
                     details = details.child(self.note("Routines").pl(5.0));
                     for routine in routines {

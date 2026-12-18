@@ -134,7 +134,7 @@ impl Runner<'_> {
                 return Err(Fault::Invalid("Invalid script name"));
             }
             let path = format!(".dux/scripts/{name}.js");
-            let workspace = self.workspace.clone();
+            let workspace = self.workspace.clone().ok_or(Fault::Missing)?;
             blocking(move || workspace.text(&path)).await
         } else {
             let space = self.scope.space;

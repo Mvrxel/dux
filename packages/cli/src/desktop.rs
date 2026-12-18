@@ -15,12 +15,14 @@ pub fn options(command: Command) -> Command {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub fn launch(args: &ArgMatches, name: &str) -> Result<()> {
+pub fn launch(args: &ArgMatches, name: &str, project: bool) -> Result<()> {
     use std::{env, os::unix::process::CommandExt, process};
 
     let path = env::current_exe()?.with_file_name("dux-desktop");
     let mut desktop = process::Command::new(&path);
-    desktop.env("_DUX_DESKTOP_SPACE", name);
+    desktop
+        .env("_DUX_DESKTOP_SPACE", name)
+        .env("_DUX_PROJECT", if project { "1" } else { "0" });
     for flag in ["snap", "tree", "script", "size", "at"] {
         if let Some(value) = args.get_one::<String>(flag) {
             desktop.arg(format!("--{flag}")).arg(value);

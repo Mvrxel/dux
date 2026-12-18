@@ -2,7 +2,9 @@ pub mod chat;
 pub mod chatgpt;
 pub mod code;
 pub mod live;
+mod outbox;
 pub mod tasks;
+mod turns;
 pub mod workspace;
 
 use dux_local::{Endpoint, try_server_lock};
@@ -18,6 +20,7 @@ use ureq::{Agent, Body, http::Response};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 pub struct Client {
+    home: std::path::PathBuf,
     agent: Agent,
     endpoint: Endpoint,
 }
@@ -42,7 +45,11 @@ impl Client {
             .timeout_per_read(Some(Duration::from_secs(10)))
             .build()
             .into();
-        Ok(Self { agent, endpoint })
+        Ok(Self {
+            agent,
+            endpoint,
+            home: home.to_owned(),
+        })
     }
 
     fn url(&self, route: &str) -> String {

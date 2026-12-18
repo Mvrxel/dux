@@ -175,8 +175,29 @@ fn search(
 }
 
 impl Engine {
+    pub(crate) fn read_message(&self, space: i64, id: Uuid, offset: usize) -> Result<Value> {
+        let text: String = self
+            .db
+            .query_row(
+                "SELECT message->>'text' FROM parts WHERE space=?1 AND id=?2",
+                params![space, id.to_string()],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or(Fault::Missing)?;
+        let tail = text
+            .get(offset..)
+            .ok_or(Fault::Invalid("Invalid byte offset"))?;
+        let (chunk, rest) = tail.split_at(tail.floor_char_boundary(4096));
+        if rest.is_empty() {
+            Ok(json!({"messageId":id,"text":chunk}))
+        } else {
+            Ok(json!({"messageId":id,"text":chunk,"nextOffsetBytes":text.len()-rest.len()}))
+        }
+    }
+
     pub(crate) fn topics(&self, space: i64) -> Result<Vec<Topic>> {
-        spaces::directory(&self.db, space)?;
+        spaces::project(&self.db, space)?;
         candidates(&self.db, space, None)
     }
     pub(crate) fn topic(&self, space: i64, id: i64) -> Result<Topic> {
@@ -191,7 +212,7 @@ impl Engine {
         topic: Option<i64>,
         limit: i64,
     ) -> Result<Vec<SearchHit>> {
-        spaces::directory(&self.db, space)?;
+        spaces::project(&self.db, space)?;
         search(&self.db, space, text, topic, limit)
     }
     pub(crate) fn remember(
@@ -271,7 +292,8 @@ pub(super) fn board(db: &Connection, space: i64, run: &Run) -> Result<Value> {
         } else {
             "draft_focus"
         };
-        let message: Message = serde_json::from_str(&message)?;
+        let mut message: Message = serde_json::from_str(&message)?;
+        dux_agent::sources::excerpt(&mut message);
         let ids: Vec<i64> = serde_json::from_str(&links)?;
         anchored_topics = db
             .prepare("SELECT topic FROM links WHERE part=?1 ORDER BY rowid DESC LIMIT 4")?
@@ -298,7 +320,16 @@ pub(super) fn board(db: &Connection, space: i64, run: &Run) -> Result<Value> {
         data.insert("in_flight".into(), json!(pending));
     }
     let mut topics = candidates(db, space, None)?;
-    let mut hits = search(db, space, &prompt.text, None, 6)?;
+    let mut hits = search(
+        db,
+        space,
+        prompt
+            .text
+            .get(..prompt.text.floor_char_boundary(512))
+            .ok_or(Fault::Missing)?,
+        None,
+        6,
+    )?;
     hits.retain(|hit| {
         !run.chat
             .as_ref()

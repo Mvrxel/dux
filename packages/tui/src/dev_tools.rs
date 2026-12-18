@@ -64,6 +64,7 @@ fn activity(app: &App, styles: &Styles) -> View {
                 |entry| format!("#{}  {}", entry.run.id, entry.run.status.label()),
             ),
             Update::Text(_) => return,
+            Update::Accepted(_) => "Message accepted".into(),
             Update::Offline => "Reconnecting".into(),
             Update::Failed { .. } => "Not sent".into(),
         };

@@ -47,6 +47,30 @@ pub(super) struct Spec {
 
 pub(super) const BUILTINS: &[Spec] = &[
     Spec {
+        name: "projects.list",
+        handler: Handler::Coordinate,
+        signature: "()",
+        access: Local,
+    },
+    Spec {
+        name: "tasks.propose",
+        handler: Handler::Coordinate,
+        signature: "(step) -> return directive",
+        access: Local,
+    },
+    Spec {
+        name: "space.current",
+        handler: Handler::Coordinate,
+        signature: "()",
+        access: Local,
+    },
+    Spec {
+        name: "space.read",
+        handler: Handler::Coordinate,
+        signature: "({messageId,offsetBytes?})",
+        access: Local,
+    },
+    Spec {
         name: "space.search",
         handler: Handler::Coordinate,
         signature: "(query, {topicId?, limit?}?)",
@@ -289,13 +313,24 @@ pub(super) const BUILTINS: &[Spec] = &[
 ];
 
 impl Runner<'_> {
+    pub(super) fn allowed(&self, name: &str) -> bool {
+        if matches!(name, "tasks.propose" | "projects.list") {
+            return self.workspace.is_none();
+        }
+        self.workspace.is_some()
+            || matches!(
+                name,
+                "space.current" | "space.read" | "space.search" | "tasks.create"
+            )
+    }
+
     pub(in crate::execution) fn catalog(&self, readonly: bool) -> BTreeMap<String, String> {
         let mut items: BTreeMap<_, _> = BUILTINS
             .iter()
-            .filter(|op| !readonly || matches!(op.access, Read))
+            .filter(|op| self.allowed(op.name) && (!readonly || matches!(op.access, Read)))
             .map(|op| (op.name.to_owned(), format!("{}{}", op.name, op.signature)))
             .collect();
-        if !readonly {
+        if !readonly && self.workspace.is_some() {
             for (name, plugin) in &self.host.code.plugins.operations {
                 items.insert(
                     name.clone(),

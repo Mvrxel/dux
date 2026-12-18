@@ -7,6 +7,7 @@ pub(super) enum Update {
     Snapshot(Arc<SpaceSnapshot>, bool),
     Text(Vec<dux_client::workspace::Text>),
     Offline,
+    Accepted(Retry),
     Failed {
         retry: Option<Retry>,
         navigation: bool,
@@ -26,6 +27,7 @@ pub(super) struct Retry {
 }
 
 pub(super) enum Command {
+    SelectModel(String),
     Start(i64, Start),
     Prompt(i64, Prompt),
     Cancel(i64, RunId, Control),
@@ -38,6 +40,8 @@ pub(super) enum Command {
 
 #[derive(Default)]
 pub(super) struct State {
+    pub(super) personal: bool,
+    pub(super) submitting: bool,
     pub(super) attention: Option<dux_protocol::Attention>,
     pub(super) quote: Option<Uuid>,
     pub(super) model: Option<String>,
@@ -72,6 +76,19 @@ impl State {
 
     pub(super) fn begin_draft(&mut self, empty: bool) {
         DraftFocus::CurrentChat.update(&mut self.attention, self.snapshot.as_deref(), empty);
+    }
+
+    pub(super) fn timeline(&self) -> bool {
+        self.personal && self.snapshot.as_ref().is_some_and(|p| p.focus.is_none())
+    }
+
+    pub(super) fn instruction<'a>(&self, run: &'a dux_protocol::Run) -> &'a str {
+        if self.personal
+            && let Some(message) = run.chat.as_ref().and_then(|c| c.messages.first())
+        {
+            return &message.text;
+        }
+        &run.task
     }
 
     pub(super) fn answer(&self, chat: &dux_protocol::Chat) -> String {

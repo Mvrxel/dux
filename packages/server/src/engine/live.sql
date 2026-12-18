@@ -21,10 +21,10 @@ CREATE INDEX IF NOT EXISTS approvals ON runs(id) WHERE state='awaiting_approval'
 CREATE TEMP TRIGGER live_space AFTER INSERT ON spaces BEGIN
     INSERT INTO live_heads(space) VALUES(NEW.id);
     UPDATE live_heads SET seq=seq+1
-        WHERE space IN (SELECT id FROM spaces WHERE directory=NEW.directory);
+        WHERE space IN (SELECT id FROM spaces WHERE directory IS NEW.directory);
     INSERT INTO live_changes
         SELECT space,seq,json_object('space',json_object('id',NEW.id,'name',NEW.name))
-        FROM live_heads WHERE space IN (SELECT id FROM spaces WHERE directory=NEW.directory);
+        FROM live_heads WHERE space IN (SELECT id FROM spaces WHERE directory IS NEW.directory);
 END;
 CREATE TEMP TRIGGER live_decision AFTER UPDATE OF snapshot ON runs
 WHEN (OLD.state='awaiting_approval') != (NEW.state='awaiting_approval')

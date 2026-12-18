@@ -56,7 +56,7 @@ impl Runtime {
 struct Runner<'a> {
     host: &'a Host,
     scope: Scope,
-    workspace: fs::Workspace,
+    workspace: Option<fs::Workspace>,
     remaining: usize,
     model: &'a str,
 }
@@ -74,6 +74,17 @@ fn message(fault: Fault) -> String {
 }
 
 impl Host {
+    pub(crate) async fn read_approved(&self, root: String, path: String) -> Result<Value> {
+        let workspace = fs::Workspace {
+            root: root.into(),
+            home: self.code.home.clone(),
+        };
+        tokio::task::spawn_blocking(move || workspace.read(&path))
+            .await
+            .map_err(|e| Fault::Storage(e.into()))?
+            .map_err(|_e| Fault::Invalid("Cannot read the approved file"))
+    }
+
     pub(crate) async fn run_code(
         &self,
         job: &Generation,
@@ -86,10 +97,10 @@ impl Host {
                 run: job.id,
                 attempt: job.attempt,
             },
-            workspace: fs::Workspace {
-                root: job.directory.clone(),
+            workspace: job.directory.clone().map(|root| fs::Workspace {
+                root,
                 home: self.code.home.clone(),
-            },
+            }),
             remaining: 64,
             model: &job.model,
         };

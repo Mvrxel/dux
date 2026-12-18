@@ -36,6 +36,17 @@ impl Outbox {
     pub(super) fn select_model(&self, name: &str) {
         let model = (name != "off").then(|| name.to_owned());
         let mut state = self.state.borrow_mut();
+        if state.personal {
+            let Some(ref slug) = model else {
+                self.notice
+                    .set_text("Open a project to use local tasks.")
+                    .visible(true);
+                return;
+            };
+            if !self.post(Command::SelectModel(slug.clone())) {
+                return;
+            }
+        }
         if model.is_none() {
             state.skill = None;
         }
@@ -44,6 +55,10 @@ impl Outbox {
     }
 
     pub(super) fn show_mode(&self, state: &State) {
+        if state.personal {
+            self.mode.visible(false);
+            return;
+        }
         if let Some(model) = &state.model {
             let skill = state
                 .skill
@@ -118,6 +133,9 @@ impl Outbox {
             return;
         }
         let state = self.state.borrow();
+        if state.submitting {
+            return;
+        }
         if state.navigating {
             self.notice
                 .set_text("Opening space… Send again when ready.")
@@ -144,7 +162,9 @@ impl Outbox {
                     text: text.into(),
                 },
             },
-            (None, Some((id, approval)), Some(allow), _) if state.quote.is_none() => {
+            (None, Some((id, approval)), Some(allow), _)
+                if !state.personal && state.quote.is_none() =>
+            {
                 Command::Decide {
                     id,
                     decision: Decision { approval, allow },
@@ -174,8 +194,13 @@ impl Outbox {
         let uses_skill = matches!(command, Command::Prompt(..));
         let latest = matches!(command, Command::Start(..) | Command::Prompt(..))
             && state.snapshot.as_ref().is_some_and(|p| p.focus.is_some());
+        let personal = state.personal && uses_skill;
         drop(state);
         if self.post(command) {
+            if personal {
+                self.state.borrow_mut().submitting = true;
+                return;
+            }
             self.set_input(app, "");
             let mut state = self.state.borrow_mut();
             state.retry = None;

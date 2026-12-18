@@ -1,9 +1,11 @@
 mod context;
 pub mod routing;
+pub mod sources;
 
-pub use context::{Context, ModelRequest, Skill};
+pub use context::{Context, ModelRequest, Skill, Tools};
 use std::fmt;
 
+pub const PERSONAL: &str = include_str!("prompt/personal.md");
 pub const CODE: &str = include_str!("prompt/code.md");
 
 pub struct CodeCall {
@@ -17,6 +19,7 @@ pub trait Agent: Send + Sync {
 
 pub enum Input<'a> {
     Prompt(Context<'a>),
+    Personal(Context<'a>),
     Generated(&'a str),
     Code(CodeCall),
     Executed(ModelRequest),
@@ -44,7 +47,10 @@ pub struct Dux;
 impl Agent for Dux {
     fn next(&self, input: Input<'_>) -> Result<Action, Error> {
         match input {
-            Input::Prompt(context) => context::build(context).map(Action::Generate),
+            Input::Prompt(context) => context::build(context, Tools::Project).map(Action::Generate),
+            Input::Personal(context) => {
+                context::build(context, Tools::Personal).map(Action::Generate)
+            }
             Input::Code(call) => Ok(Action::ExecuteCode(call)),
             Input::Executed(request) => Ok(Action::Generate(request)),
             Input::Generated(text) if text.trim().is_empty() => {

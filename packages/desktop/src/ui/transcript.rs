@@ -16,8 +16,12 @@ impl Palette {
                 ),
             );
         }
-        for entry in &s.page.entries {
-            list = list.child(self.conversation(s, entry, room));
+        if s.personal && s.page.focus.is_none() {
+            list = self.timeline(s, list.gap(12.0), room);
+        } else {
+            for entry in &s.page.entries {
+                list = list.child(self.conversation(s, entry, room));
+            }
         }
         col()
             .key("messages")
@@ -33,6 +37,68 @@ impl Palette {
             .child(spacer())
             .child(list)
             .child(spacer())
+    }
+
+    fn timeline(&self, s: &State, mut list: El, room: f32) -> El {
+        let width = (room - 36.0).min(room * 0.8);
+        let mut last = None;
+        for part in &s.page.messages {
+            let message = &part.message;
+            if let Some(id) = message.reply_to
+                && last != Some(id)
+                && let Some(origin) = s.page.messages.iter().find(|p| p.message.id == id)
+            {
+                let excerpt = origin
+                    .message
+                    .text
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .chars()
+                    .take(78)
+                    .collect::<String>();
+                let space = s.page.space.id;
+                let target = origin.message.run_id;
+                list = list.child(
+                    self.button(&format!("origin-{}", message.id), "Open original message")
+                        .gap(7.0)
+                        .px(9.0)
+                        .max_w(width)
+                        .child(icon(&REPLY, 14.0).color(self.muted))
+                        .child(self.note(&excerpt).min_w(0.0).shrink().truncate())
+                        .on_press(move |s: &mut State| {
+                            s.post(Command::Browse(space, Some(target)))
+                        }),
+                );
+            }
+            list = list.child(self.public_message(message, &message.text, width, false));
+            last = Some(message.id);
+        }
+        for entry in &s.page.entries {
+            let run = &entry.run;
+            if run.status == Status::Completed {
+                continue;
+            }
+            if let Some(chat) = &run.chat {
+                if run.status == Status::Generating && !chat.answer().is_empty() {
+                    list = list.child(self.bubble(chat.answer(), false, width));
+                }
+                if let Some(reason) = &chat.error {
+                    list = list.child(self.warning(reason));
+                }
+                if matches!(run.status, Status::Queued | Status::Generating) {
+                    list = list.child(
+                        self.note(&format!("{} · {}", run.status.label(), run.task))
+                            .truncate(),
+                    );
+                }
+            }
+            if !run.draft.is_empty() {
+                list = list.child(self.draft(entry, width).key(format!("draft-{}", run.id)));
+            }
+            list = list.child(self.actions(s, entry));
+        }
+        list
     }
 
     fn bubble(&self, value: &str, user: bool, width: f32) -> El {
@@ -229,25 +295,31 @@ impl Palette {
         if let Status::AwaitingApproval { approval } = run.status {
             // Rune dispatches release to the current handler for the pressed key. A
             // replacement draft must never inherit a press from the preceding one.
-            for (allow, title) in [(true, "Approve"), (false, "Reject")] {
+            for (allow, title) in [
+                (true, if s.personal { "Allow once" } else { "Approve" }),
+                (false, "Reject"),
+            ] {
                 actions = actions.child(
-                    self.button(&format!("{}-{id}-{approval}", title.to_lowercase()), title)
-                        .px(13.0)
-                        .fill(if allow {
-                            self.accent
-                        } else {
-                            Color::TRANSPARENT
-                        })
-                        .hover(if allow { self.accent_hover } else { self.edge })
-                        .child(self.label(title).color(if allow {
-                            self.background
-                        } else {
-                            self.muted
-                        }))
-                        .on_press(move |s: &mut State| {
-                            s.post(Command::Decide(id, Decision { approval, allow }))
-                        })
-                        .disabled(s.pending || (allow && run.draft.is_empty())),
+                    self.button(
+                        &format!("{}-{id}-{approval}", title.to_lowercase().replace(' ', "-")),
+                        title,
+                    )
+                    .px(13.0)
+                    .fill(if allow {
+                        self.accent
+                    } else {
+                        Color::TRANSPARENT
+                    })
+                    .hover(if allow { self.accent_hover } else { self.edge })
+                    .child(self.label(title).color(if allow {
+                        self.background
+                    } else {
+                        self.muted
+                    }))
+                    .on_press(move |s: &mut State| {
+                        s.post(Command::Decide(id, Decision { approval, allow }))
+                    })
+                    .disabled(s.pending || (allow && run.draft.is_empty())),
                 );
             }
         } else if !run.status.can_steer() && run.status != Status::Completed {
@@ -274,7 +346,7 @@ impl Palette {
         }
         if let Some(chat) = &run.chat {
             let attempt = chat.attempt_id;
-            if run.status == Status::Generating || pending {
+            if matches!(run.status, Status::Generating | Status::Queued) || pending {
                 actions = actions.child(
                     self.button(&format!("stop-{id}-{attempt}"), "Stop")
                         .px(8.0)

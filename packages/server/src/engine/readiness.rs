@@ -16,6 +16,28 @@ impl Engine {
         if self.at_capacity() {
             return Ok(None);
         }
+        let queued = self.queued_turn()?;
+        let automation_full = self.automation_full()?;
+        if queued.is_some()
+            && self.rotation.prefer_pending_work()
+            && !automation_full
+            && let Some(work) = self.pending_work()?
+        {
+            self.rotation.dispatched(false);
+            return Ok(Some(work));
+        }
+        if let Some((space, id)) = queued {
+            self.rotation.dispatched(true);
+            return self.release(space, id).map(Some);
+        }
+        if automation_full {
+            return Ok(None);
+        }
+        self.rotation.dispatched(false);
+        self.pending_work()
+    }
+
+    fn pending_work(&mut self) -> Result<Option<Generation>> {
         let answered: Option<(i64, i64)> = self
             .db
             .query_row(

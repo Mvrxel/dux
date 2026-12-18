@@ -1,0 +1,159 @@
+use crate::{Client, Result, check, outbox::Outbox};
+use dux_protocol::{AccountState, PersonalSpace, Profile, Receipt, Space, Turn};
+use uuid::Uuid;
+
+use dux_protocol::{
+    Decision,
+    approval::{Approval, Choice, ProjectLink, Recorded},
+};
+
+impl Client {
+    pub fn pending_approvals(&self, space: i64) -> Result<Vec<Approval>> {
+        self.get_json(&format!("spaces/{space}/approvals"))
+    }
+
+    pub fn approval(&self, id: Uuid) -> Result<Approval> {
+        self.get_json(&format!("approvals/{id}"))
+    }
+
+    pub fn decide_approval(&self, id: Uuid, choice: Choice) -> Result<Recorded> {
+        self.post_json(&format!("approvals/{id}/decisions"), choice)
+    }
+
+    pub fn answer_personal(&self, decision: Decision) -> Result<Recorded> {
+        let proposal = self.approval(decision.approval)?;
+        self.decide_approval(
+            decision.approval,
+            Choice {
+                request_id: Uuid::new_v4(),
+                attempt_id: proposal.attempt_id,
+                expected_revision: proposal.revision,
+                allow: decision.allow,
+            },
+        )
+    }
+
+    pub fn projects(&self, space: i64) -> Result<Vec<Space>> {
+        self.get_json(&format!("spaces/{space}/projects"))
+    }
+
+    pub fn link_project(&self, space: i64, input: ProjectLink) -> Result<Vec<Space>> {
+        self.post_json(&format!("spaces/{space}/projects"), input)
+    }
+
+    pub fn profile(&self) -> Result<Profile> {
+        self.get_json("profile")
+    }
+
+    pub fn select_model(&self, model: &str) -> Result<()> {
+        check(
+            "profile/model",
+            self.agent
+                .put(self.url("profile/model"))
+                .header("Authorization", self.authorization())
+                .header("Content-Type", "application/json")
+                .send(serde_json::to_vec(&serde_json::json!({"model":model}))?)?,
+        )?;
+        Ok(())
+    }
+
+    pub fn personal_space(&self, name: &str) -> Result<Space> {
+        let profile = self.profile()?;
+        let view = self.home(profile.main_space_id)?;
+        if let Some(space) = view
+            .spaces
+            .into_iter()
+            .find(|space| space.name.eq_ignore_ascii_case(name))
+        {
+            return Ok(space);
+        }
+        self.post_json(
+            "spaces",
+            PersonalSpace {
+                request_id: Uuid::new_v4(),
+                name: name.into(),
+            },
+        )
+    }
+
+    pub fn turn(&self, space: i64, input: &Turn) -> Result<Receipt> {
+        if !input.valid() {
+            return Err("Enter a message of up to 16 KiB.".into());
+        }
+        let profile = self.profile()?;
+        if !profile.features.iter().any(|f| f == "turns") {
+            return Err("This server does not support personal conversations.".into());
+        }
+        let outbox = Outbox::open(&self.home, &profile)?;
+        outbox.save(space, input)?;
+        self.deliver_turn(&outbox, space, input, false)
+    }
+
+    fn deliver_turn(
+        &self,
+        outbox: &Outbox,
+        space: i64,
+        input: &Turn,
+        recovery: bool,
+    ) -> Result<Receipt> {
+        let route = format!("spaces/{space}/turns");
+        let mut response = self
+            .agent
+            .post(self.url(&route))
+            .header("Authorization", self.authorization())
+            .header("Content-Type", "application/json")
+            .send(serde_json::to_vec(input)?)?;
+        if !response.status().is_success() {
+            if !recovery
+                && (response.status().is_client_error() || response.status().as_u16() == 503)
+            {
+                outbox.remove(input.request_id)?;
+            }
+            let status = response.status();
+            let body = response
+                .body_mut()
+                .with_config()
+                .limit(4096)
+                .read_to_string()?;
+            if let Ok(problem) = serde_json::from_str::<serde_json::Value>(&body)
+                && let Some(message) = problem.get("message").and_then(|v| v.as_str())
+            {
+                return Err(message.to_owned().into());
+            }
+            return Err(format!("{status} {body}").into());
+        }
+        let receipt: Receipt = response.body_mut().read_json()?;
+        if receipt.request_id != input.request_id {
+            return Err("Unexpected receipt from dux".into());
+        }
+        outbox.remove(input.request_id)?;
+        Ok(receipt)
+    }
+
+    pub fn recover_turns(&self) -> Result<usize> {
+        if !self.home.join("outbox").try_exists()? {
+            return Ok(0);
+        }
+        let profile = self.profile()?;
+        if profile.account != AccountState::Ready {
+            return Ok(0);
+        }
+        let outbox = Outbox::open(&self.home, &profile)?;
+        let mut recovered = 0;
+        for id in outbox.pending()?.into_iter().take(64) {
+            let item = match outbox.read(id) {
+                Ok(item) => item,
+                Err(e)
+                    if e.downcast_ref::<std::io::Error>()
+                        .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+                {
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+            self.deliver_turn(&outbox, item.space, &item.turn, true)?;
+            recovered += 1;
+        }
+        Ok(recovered)
+    }
+}

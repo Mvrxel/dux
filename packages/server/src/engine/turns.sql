@@ -1,0 +1,24 @@
+CREATE UNIQUE INDEX IF NOT EXISTS personal_names ON spaces(lower(name)) WHERE directory IS NULL;
+CREATE TABLE IF NOT EXISTS profile (
+ singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+ server_id TEXT NOT NULL, generation TEXT NOT NULL,
+ main INTEGER NOT NULL REFERENCES spaces(id), model TEXT NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS turns (
+ run INTEGER PRIMARY KEY REFERENCES runs(id),
+ boundary INTEGER NOT NULL,
+ opening TEXT UNIQUE REFERENCES parts(id) DEFERRABLE INITIALLY DEFERRED
+) STRICT;
+CREATE INDEX IF NOT EXISTS queued_turns ON runs(state,id) WHERE state='queued';
+
+CREATE TABLE IF NOT EXISTS project_links (
+ space INTEGER NOT NULL REFERENCES spaces(id), project INTEGER NOT NULL REFERENCES spaces(id),
+ grant_id TEXT NOT NULL UNIQUE, PRIMARY KEY(space,project)
+) STRICT;
+CREATE TABLE IF NOT EXISTS proposals (
+ id TEXT PRIMARY KEY, run INTEGER NOT NULL REFERENCES turns(run),
+ detail TEXT NOT NULL, expires INTEGER NOT NULL, state TEXT NOT NULL,
+ grant_id TEXT, progress TEXT NOT NULL DEFAULT 'waiting', result TEXT
+) STRICT;
+CREATE INDEX IF NOT EXISTS proposal_runs ON proposals(run);
+CREATE INDEX IF NOT EXISTS pending_proposals ON proposals(expires) WHERE state='pending';

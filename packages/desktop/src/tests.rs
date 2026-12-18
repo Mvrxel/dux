@@ -471,3 +471,41 @@ fn draft_focus_tracks_the_visible_conversation_when_an_older_run_replies_last() 
     DraftFocus::VisibleRuns.update(&mut attention, Some(&snapshot), true);
     assert_eq!(attention, None);
 }
+
+#[test]
+fn personal_approval_uses_the_action_on_screen_and_an_explicit_click() {
+    let approval = Uuid::new_v4();
+    let (mut ui, queue) = review(approval);
+    ui.update(|s, _| {
+        s.personal = true;
+        let run = &mut s.page.entries.first_mut().expect("pending action").run;
+        run.workflow = "chat".into();
+        run.draft = "Read notes.txt".into();
+        run.chat = Some(dux_protocol::Chat {
+            attempt_id: Uuid::new_v4(),
+            model: "test".into(),
+            skills: vec![],
+            messages: vec![],
+            error: None,
+            usage: None,
+        });
+    });
+    ui.frame(0.1);
+    assert!(ui.find("draft-7").is_some());
+    ui.click(&format!("allow-once-7-{approval}"));
+    assert!(
+        matches!(queue.try_recv(),Ok(Command::Decide(RunId(7),choice)) if choice.approval==approval && choice.allow)
+    );
+}
+
+#[test]
+fn receiving_a_receipt_does_not_clear_new_typing() {
+    let (mut state, _queue) = connected();
+    state.personal = true;
+    let mut tx = Tx::default();
+    state.input = TextEdit::new("Compare quotes");
+    state.send(&mut tx);
+    state.input = TextEdit::new("And check the tax");
+    state.receive(Event::Done(Ok(None)), &mut tx);
+    assert_eq!(state.input.text, "And check the tax");
+}

@@ -32,6 +32,9 @@ pub enum Update {
 
 impl Client {
     pub fn workspace(self, space: i64) -> Result<Workspace> {
+        if let Err(error) = self.recover_turns() {
+            eprintln!("Could not restore pending messages: {error}");
+        }
         let live = self.subscribe(space, None, true)?;
         let state = State::load(&self, live.view(), None, None)?;
         Ok(Workspace {
@@ -86,6 +89,9 @@ impl Workspace {
 
     fn reconnect(&mut self, home: &Path) -> Result<Option<Update>> {
         let client = Client::discover(home)?;
+        if let Err(error) = client.recover_turns() {
+            eprintln!("Could not restore pending messages: {error}");
+        }
         let space = self.page().space.id;
         let cached = (space == self.live.view().focus).then(|| self.live.view().clone());
         self.live = client.subscribe(space, cached, true)?;

@@ -40,7 +40,8 @@
       return { id, steer: text => steer(id, text), result: () => result(id) }
     }
   }
-  if (bindings.tasks) {
+  if (bindings.tasks?.propose) bindings.tasks.propose = step => ({ $propose: step })
+  if (bindings.tasks && bindings.chat) {
     for (const kind of ["wait", "complete", "fail", "block"]) {
       bindings.tasks[kind] = options => ({ $dux: { ...options, kind } })
     }

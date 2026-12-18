@@ -90,6 +90,13 @@ impl State {
     }
 
     pub fn choose_model(&mut self, slug: Option<String>, tx: &mut Tx) {
+        if self.personal {
+            let Some(name) = &slug else {
+                self.error = Some("Open a project to use local tasks.".into());
+                return;
+            };
+            self.post(crate::Command::Model(name.clone()));
+        }
         self.model = slug;
         self.error = None;
         self.close_menu(tx);
