@@ -1,223 +1,225 @@
-use super::{State, activity, bubble};
-use dux_protocol::Status;
-use opentui::prelude::{
-    Align, AnimationTick, App, Custom, Easing, Input, Markdown, ScrollBox, Stylize, Text, Theme,
-    Timeline, Tween, View, Widget,
-};
-use std::time::Duration;
+//! The chat screen's parts, rendered together from the shared state.
 
-/// A message in the conversation. It brightens as it appears, and is readable from its first frame.
-pub(super) struct Part {
-    pub(super) view: View,
-    pub(super) fade: Timeline,
-}
+mod activity;
+mod bubble;
+mod composer;
+mod conversation;
+mod handoff;
+mod header;
+mod keys;
+mod updates;
+mod welcome;
 
-impl Part {
-    pub(super) fn new(app: &App, view: View) -> Self {
-        let target = view.clone();
-        let tween = Tween::new(0.3_f32, 1.0)
-            .duration(Duration::from_millis(220))
-            .ease(Easing::OutQuad)
-            .on_update(move |_, opacity| {
-                target.opacity(opacity);
-            });
-        let fade = Timeline::new(app)
-            .autoplay(false)
-            .add(Duration::ZERO, tween);
-        Self { view, fade }
-    }
+use crate::{art, commands, dev_tools, outbox, settings, state, theme};
+use activity::Activity;
+use composer::Composer;
+use conversation::Conversation;
+use header::Header;
+use opentui::prelude::{Align, App, Container, Justify, Length, Theme, View, Widget};
+use outbox::Outbox;
+use state::{Command, State};
+use std::{cell::RefCell, rc::Rc, sync::mpsc};
+use theme::{Profile, Styles};
+#[cfg(test)]
+pub(crate) use welcome::EXAMPLE;
+use welcome::Welcome;
 
-    pub(super) fn show(&self, visible: bool) {
-        if visible && !self.view.is_visible() {
-            self.fade.restart();
-        }
-        self.view.visible(visible);
-    }
-}
-
-pub(super) struct Chat {
-    pub(super) title: Text,
-    pub(super) welcome: View,
-    pub(super) example: View,
-    pub(super) body: ScrollBox,
-    pub(super) task: Text,
-    pub(super) answer: Text,
-    pub(super) updates_toggle: Text,
-    pub(super) activity: activity::Activity,
-    pub(super) earlier: activity::Transcript,
-    pub(super) context: Text,
-    pub(super) target: Text,
-    pub(super) handoff: Part,
-    pub(super) handoff_text: Text,
-    pub(super) card: Custom<bubble::Shape>,
-    pub(super) card_title: Text,
-    pub(super) card_body: Markdown,
-    pub(super) operation: Text,
-    pub(super) choices: View,
-    pub(super) decision: Text,
-    pub(super) decision_row: Part,
-    pub(super) result: Part,
-    pub(super) result_text: Text,
-    pub(super) typing: Part,
-    /// Ends the typing animation when dropped.
-    pub(super) _pulse: AnimationTick,
-    pub(super) input: Input,
+struct Chat {
+    header: Header,
+    welcome: Welcome,
+    conversation: Conversation,
+    composer: Composer,
+    activity: Activity,
 }
 
 impl Chat {
-    pub(super) fn render_history(&self, state: &State, theme: Theme) {
+    /// Renders the parts that color their text spans from the theme.
+    fn render_history(&self, state: &State, theme: Theme) {
         self.activity.render(state, theme);
-        self.earlier.render(state, theme);
+        self.conversation.earlier.render(state, theme);
     }
 
-    pub(super) fn render(&self, state: &State, theme: Theme) {
-        let page = state.snapshot.as_deref();
-        let name = page.map_or("default", |p| p.space.name.as_str());
-        let pinned = page.is_some_and(|p| p.focus.is_some());
-        self.context.set_text(if pinned {
-            format!("{name} · Ctrl+L latest")
-        } else {
-            name.to_string()
-        });
-        self.target
-            .visible(state.reply.is_some() || state.quote.is_some());
-        if let Some(id) = state.quote {
-            let text = page
-                .and_then(|p| p.messages.iter().find(|m| m.message.id == id))
-                .map_or_else(
-                    || "Earlier message".into(),
-                    |m| m.message.text.chars().take(48).collect::<String>(),
-                );
-            self.target.set_text(format!("↳ {text}  ·  Esc to cancel"));
-        }
-        if let Some(id) = state.reply {
-            self.target
-                .set_text(format!("↳ Steering #{}  ·  Esc to cancel", id));
-        }
+    fn render(&self, state: &State, theme: Theme) {
+        self.header.render(state);
+        self.composer.render(state);
         self.render_history(state, theme);
-        let entry = state.current();
-        let run = entry.map(|entry| &entry.run);
-        self.welcome.visible(page.is_some() && run.is_none());
-        self.example.visible(page.is_some() && run.is_none());
-        self.body.visible(run.is_some());
-        let pending = state.pending().is_some();
-        self.input
-            .placeholder(placeholder(self.input.rect().width, state));
-        let Some(run) = run else {
-            self.title.set_text("");
-            return;
-        };
-        let decided = match run.status {
-            Status::Approved => Some(true),
-            Status::Rejected => Some(false),
-            _ => None,
-        };
-        self.title.set_text(format!(
-            "#{}  {}  ·  {}",
-            run.id,
-            run.workflow,
-            run.status.label()
-        ));
-        let follow_ups = entry.map_or_else(String::new, activity::follow_ups);
-        self.task.set_text(format!("{}{follow_ups}", run.task));
+        self.welcome.render(state);
+        self.conversation.render(state);
+    }
 
-        let count = entry.map_or(run.history.len(), |e| {
-            e.activity.len().max(run.history.len())
-        });
-        self.updates_toggle.set_text(format!(
-            "{}  {count} {}    Ctrl+T",
-            if state.updates_open { "▾" } else { "▸" },
-            if count == 1 { "update" } else { "updates" },
-        ));
-
-        self.handoff.show(!run.draft.is_empty());
-        let effect = pending && run.chat.is_some();
-        let expanded = state.draft_open;
-        self.handoff_text.set_text(if effect {
-            "Inspect the requested operation before approving."
-        } else if pending {
-            "The handoff is ready. Approve it?"
-        } else if decided.is_some() {
-            "The handoff is ready."
-        } else {
-            "Here is the draft so far."
-        });
-        self.card_title.set_text(vec![
-            if state.draft_open { "▾  " } else { "▸  " }.into(),
-            if effect { "Operation" } else { "handoff.md" }.bold(),
-            format!("  {} lines    Ctrl+O", run.draft.lines().count()).into(),
-        ]);
-        self.card.align_self(if state.draft_open {
-            Align::Stretch
-        } else {
-            Align::Start
-        });
-
-        self.operation.visible(expanded && effect);
-        self.card_body.visible(expanded && !effect);
-        if effect {
-            self.operation.set_text(run.draft.as_str());
-        } else if self
-            .card_body
-            .with_markdown(|shown| shown != run.draft.as_str())
-        {
-            self.card_body.set_markdown(run.draft.as_str());
-        }
-        self.choices.visible(pending);
-
-        self.decision_row.show(decided.is_some());
-        self.result.show(decided.is_some());
-        match decided {
-            Some(true) => {
-                self.decision.set_text("Approve");
-                self.result_text.set_text(vec![
-                    "Approved.".bold(),
-                    " The handoff is released for export.".into(),
-                ]);
-            }
-            Some(false) => {
-                self.decision.set_text("Reject");
-                self.result_text.set_text(vec![
-                    "Rejected.".bold(),
-                    " The handoff will not be exported.".into(),
-                ]);
-            }
-            None => (),
-        }
-        let answer = run.chat.as_ref().map_or_else(String::new, |chat| {
-            let mut answer = state.answer(chat);
-            if let Some(reason) = &chat.error {
-                if !answer.is_empty() {
-                    answer.push_str("\n\n");
-                }
-                answer.push_str(reason);
-            }
-            answer
-        });
-        self.answer.visible(!answer.is_empty()).set_text(answer);
-        self.typing.show(if run.chat.is_some() {
-            run.status == Status::Generating
-        } else {
-            !pending && decided.is_none()
-        });
+    /// Opens or closes a panel, such as the activity or the draft, and shows the change.
+    fn toggle(&self, app: &App, state: &RefCell<State>, open: fn(&mut State) -> &mut bool) {
+        let mut state = state.borrow_mut();
+        let open = open(&mut state);
+        *open = !*open;
+        self.render(&state, app.theme());
     }
 }
 
-pub(super) fn placeholder(width: f32, state: &State) -> &'static str {
-    if state.reply.is_some() {
-        return if state
-            .current()
-            .is_some_and(|entry| entry.run.chat.is_some())
-        {
-            "Update this task"
-        } else {
-            "Add a step to this task"
-        };
+pub(super) fn mount_with_profile(
+    app: &App,
+    commands: mpsc::SyncSender<Command>,
+    workflow: String,
+    space: i64,
+    profile: Profile,
+) -> mpsc::Receiver<commands::Command> {
+    let colors = profile.colors(app, profile.current());
+    app.set_theme(colors.ui);
+    let styles = Rc::new(Styles::default());
+    let state = Rc::new(RefCell::new(State {
+        space,
+        ..State::default()
+    }));
+    let composer = Composer::new(app, &styles, &state);
+    let outbox = Rc::new(composer.outbox(Rc::clone(&state), commands, workflow));
+    let header = Header::new(app, &styles, &outbox);
+    let status = styles.muted(app, "").shrink(0.0).align_self(Align::Center);
+    let welcome = Welcome::new(app, &styles, colors, &composer.input);
+    let activity = Activity::new(app, &styles);
+    let conversation = Conversation::new(app, &styles, colors.ui, &outbox);
+
+    let chat = Rc::new(Chat {
+        header,
+        welcome,
+        conversation,
+        composer,
+        activity,
+    });
+    let (screen, chat_body, column) = chat.layout(app, &status);
+    let header = &chat.header;
+    let composer = &chat.composer;
+    let welcome = &chat.welcome;
+    let open_settings = settings::mount(
+        app,
+        &chat_body,
+        &header.settings,
+        &composer.input,
+        &outbox.workflow,
+        settings::Appearance {
+            profile,
+            styles: Rc::clone(&styles),
+            apply: Box::new({
+                let brand = header.brand.clone();
+                let prompt = composer.prompt.clone();
+                let banner = welcome.banner.clone();
+                move |prefs, colors| {
+                    let accent = colors.ui.accent;
+                    brand.fg(accent);
+                    prompt.fg(accent);
+                    column.max_width(if prefs.full_width {
+                        Length::Percent(100.0)
+                    } else {
+                        88.into()
+                    });
+                    banner.update(|art| {
+                        art.palette = colors;
+                        art.landscape = !prefs.minimal;
+                    });
+                }
+            }),
+        },
+    );
+    dev_tools::mount(app, &screen, status, &styles);
+    let accounts = commands::mount(
+        app,
+        &screen,
+        &chat_body,
+        &composer.input,
+        open_settings,
+        &styles,
+        Rc::clone(&outbox),
+    );
+    styles.apply(app, colors.ui);
+    app.focus(&composer.input);
+
+    bind(app, &styles, Rc::clone(&chat), &outbox);
+    updates::listen(app, Rc::clone(&chat), Rc::clone(&outbox));
+    keys::listen(app, chat_body, chat, outbox);
+    accounts
+}
+
+impl Chat {
+    fn layout(&self, app: &App, status: &opentui::prelude::Text) -> (View, View, View) {
+        let Self {
+            header,
+            composer,
+            welcome,
+            activity,
+            conversation,
+        } = self;
+        let column = View::new(app)
+            .width(Length::Percent(100.0))
+            .align_self(Align::Center)
+            .justify(Justify::Center)
+            .grow(1.0)
+            .min_height(0)
+            .child(&welcome.view)
+            .child(&conversation.view)
+            .child(&composer.mode)
+            .child(&composer.notice)
+            .child(&composer.target)
+            .child(&composer.view)
+            .child(&welcome.example);
+        let chat_frame = View::new(app)
+            .grow(1.0)
+            .min_width(0)
+            .min_height(0)
+            .child(&column);
+        let area = View::new(app)
+            .grow(1.0)
+            .min_height(0)
+            .gap(1)
+            .child(&chat_frame)
+            .child(&activity.view);
+        activity.layout(&area);
+        let chat_body = View::new(app)
+            .grow(1.0)
+            .min_height(0)
+            .child(&header.view)
+            .child(&header.connection)
+            .child(&area);
+        let screen = View::new(app)
+            .padding_x(2)
+            .grow(1.0)
+            .min_height(0)
+            .min_width(0)
+            .child(status)
+            .child(&chat_body);
+        header.layout(&chat_body);
+        composer.layout(&chat_frame);
+        welcome.layout(&chat_frame);
+
+        (screen, chat_body, column)
     }
-    match (state.pending().is_some(), width < 38.0) {
-        (true, true) => "y approve n reject",
-        (true, false) => "Reply y to approve or n to reject",
-        (false, true) => "Task · / commands",
-        (false, false) => "Describe a task or type / for commands",
-    }
+}
+fn bind(app: &App, styles: &Styles, chat: Rc<Chat>, outbox: &Rc<Outbox>) {
+    let state = &outbox.state;
+    styles.bind(&chat, {
+        let state = Rc::clone(state);
+        move |chat, t| chat.render_history(&state.borrow(), t)
+    });
+    chat.composer.send.on_click({
+        let outbox = Rc::clone(outbox);
+        let chat = Rc::clone(&chat);
+        move |cx, _| {
+            outbox.send(cx);
+            outbox.input.focus();
+            chat.render(&outbox.state.borrow(), cx.theme());
+        }
+    });
+    chat.render(&state.borrow(), app.theme());
+    chat.conversation.updates_toggle.on_click({
+        let (chat, state) = (Rc::clone(&chat), Rc::clone(state));
+        move |cx, _| {
+            chat.toggle(cx, &state, |state| &mut state.updates_open);
+            chat.composer.input.focus();
+        }
+    });
+    chat.conversation.handoff.card.on_click({
+        let (chat, state) = (Rc::clone(&chat), Rc::clone(state));
+        move |cx, _| {
+            chat.toggle(cx, &state, |state| &mut state.draft_open);
+            chat.composer.input.focus();
+        }
+    });
 }

@@ -1,5 +1,9 @@
-use super::{ActivityKind, Command, Entry, Outbox, State, Styles};
-use dux_protocol::SPACE_PAGE;
+use super::{
+    outbox::Outbox,
+    state::{Command, State},
+    theme::Styles,
+};
+use dux_protocol::{ActivityKind, Entry, SPACE_PAGE};
 use opentui::prelude::{
     App, Container, Length, MousePointer, ScrollBox, Stylize, Text, Theme, View, Widget, WrapMode,
 };

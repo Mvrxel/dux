@@ -1,4 +1,4 @@
-use super::{Command, State};
+use super::state::{Command, State};
 use dux_protocol::{Decision, Prompt, Start, Steer};
 use opentui::prelude::{App, Input, Text, Theme, Widget};
 use std::{cell::RefCell, rc::Rc, sync::mpsc};
