@@ -413,6 +413,19 @@ fn mount_with_profile(
         let outbox = Rc::clone(&outbox);
         let scroll = body.clone();
         app.on_message(move |cx, update: &Update| match update {
+            Update::Text(updates) => {
+                let mut state = state.borrow_mut();
+                if let Some(page) = state.snapshot.as_mut() {
+                    let page = Arc::make_mut(page);
+                    let current = page.entries.last().map(|e| e.run.id);
+                    let mut earlier = false;
+                    for update in updates {
+                        earlier |= Some(update.run()) != current;
+                        update.apply(page);
+                    }
+                    chat.render_stream(&state, cx.theme(), earlier);
+                }
+            }
             Update::Offline => {
                 connection.set_text("Reconnecting…").visible(true);
             }

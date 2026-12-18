@@ -1,5 +1,8 @@
 use crate::Result;
-use dux_client::Client;
+use dux_client::{
+    Client,
+    workspace::{Selection, Text, Update, Workspace},
+};
 use dux_protocol::{
     Account, Attention, Control, Decision, Model, Prompt, RunId, Scheduled, SpaceSnapshot, Start,
     Steer, Task, Topic,
@@ -9,7 +12,6 @@ use std::{
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, SyncSender},
     thread,
-    time::Duration,
 };
 use uuid::Uuid;
 
@@ -32,7 +34,7 @@ pub enum Command {
 }
 
 impl Command {
-    fn perform(self, client: &Client) -> Result<Option<SpaceSnapshot>> {
+    fn perform(self, client: &Client, select: &SyncSender<Selection>) -> Result<()> {
         match self {
             Self::Send(message, request_id) => {
                 let Message {
@@ -75,14 +77,15 @@ impl Command {
             Self::Resume(space, id, control) => {
                 client.chat(space).resume(id, &control)?;
             }
-            Self::Browse(space, focus) => return Ok(Some(client.space(space, focus)?)),
+            Self::Browse(space, focus) => select.try_send(Selection { space, focus })?,
         }
-        Ok(None)
+        Ok(())
     }
 }
 
 pub enum Event {
     Live(SpaceSnapshot),
+    Text(Vec<Text>),
     Offline,
     Models(Result<Vec<Model>>),
     Inspected(Query, Result<Inspection>),
@@ -123,14 +126,12 @@ pub struct Session {
     pub events: Receiver<Event>,
 }
 
-type Selection = (i64, Option<RunId>);
-
-pub fn selection(page: &SpaceSnapshot) -> Selection {
+pub fn selection(page: &SpaceSnapshot) -> (i64, Option<RunId>) {
     (page.space.id, page.focus)
 }
 
 impl Session {
-    pub fn start(home: PathBuf, initial: Selection, wake: Waker) -> Self {
+    pub fn start(home: PathBuf, stream: Workspace, wake: Waker) -> Self {
         let (commands, queue) = mpsc::sync_channel::<Command>(1);
         let (models, requests) = mpsc::sync_channel(1);
         let (inspect, reads) = mpsc::sync_channel::<Query>(1);
@@ -143,12 +144,22 @@ impl Session {
         };
         let listen = emit.clone();
         let profile = home.clone();
-        thread::spawn(move || follow(&profile, initial, changes, listen));
+        let space = stream.page().space.id;
+        thread::spawn(move || {
+            stream.follow(&profile, changes, |update| {
+                listen(match update {
+                    Update::Page(page) => Event::Live(page),
+                    Update::Text(text) => Event::Text(text),
+                    Update::Offline => Event::Offline,
+                    Update::Selected(result) => Event::Done(result.map(Some)),
+                })
+            });
+        });
         let panel = emit.clone();
         let profile = home.clone();
         thread::spawn(move || {
             for query in reads {
-                let result = Client::discover(&profile).and_then(|c| query.load(&c, initial.0));
+                let result = Client::discover(&profile).and_then(|c| query.load(&c, space));
                 if panel(Event::Inspected(query, result)).is_err() {
                     break;
                 }
@@ -166,14 +177,14 @@ impl Session {
         });
         thread::spawn(move || {
             for command in queue {
-                let result = Client::discover(&home).and_then(|client| command.perform(&client));
-                let next = result.as_ref().ok().and_then(Option::as_ref).map(selection);
-                if emit(Event::Done(result)).is_err() {
-                    break;
+                let browsing = matches!(command, Command::Browse(..));
+                let result =
+                    Client::discover(&home).and_then(|client| command.perform(&client, &select));
+                // The subscription completes navigation after installing the new page.
+                if browsing && result.is_ok() {
+                    continue;
                 }
-                if let Some(next) = next
-                    && select.send(next).is_err()
-                {
+                if emit(Event::Done(result.map(|()| None))).is_err() {
                     break;
                 }
             }
@@ -193,38 +204,4 @@ fn load_models(home: &Path) -> Result<Vec<Model>> {
         return Err("Run dux login to add ChatGPT models.".into());
     }
     client.models()
-}
-
-fn follow(
-    home: &Path,
-    mut view: Selection,
-    changes: Receiver<Selection>,
-    emit: impl Fn(Event) -> Result<()>,
-) {
-    loop {
-        let mut next = None;
-        let result = Client::discover(home).and_then(|client| {
-            client.follow_space(
-                view.0,
-                view.1,
-                |page| emit(Event::Live(page)),
-                || {
-                    next = changes.try_recv().ok();
-                    next.is_some()
-                },
-            )
-        });
-        if let Some(selected) = next {
-            view = selected;
-        } else if result.is_err() {
-            if emit(Event::Offline).is_err() {
-                return;
-            }
-            match changes.recv_timeout(Duration::from_secs(1)) {
-                Ok(selected) => view = selected,
-                Err(mpsc::RecvTimeoutError::Disconnected) => return,
-                Err(mpsc::RecvTimeoutError::Timeout) => (),
-            }
-        }
-    }
 }

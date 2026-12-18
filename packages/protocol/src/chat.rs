@@ -54,7 +54,7 @@ pub struct Message {
     pub text: String,
 }
 
-#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Chat {
     #[serde(default)]
     pub skills: Vec<String>,

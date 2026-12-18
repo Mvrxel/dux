@@ -201,18 +201,20 @@ pub(super) fn insert(
     Ok(task)
 }
 
+pub(super) fn list(db: &Connection, space: i64, detail: bool) -> Result<Vec<Task>> {
+    let mut stmt = db.prepare("SELECT id FROM tasks WHERE space=?1 ORDER BY id DESC LIMIT 32")?;
+    stmt.query_map([space], |r| r.get(0))?
+        .map(|id| view(db, space, id?, detail))
+        .collect()
+}
+
 impl Engine {
     pub(crate) fn tasks(&self, space: i64) -> Result<Vec<Task>> {
         self.task_list(space, false)
     }
     pub(crate) fn task_list(&self, space: i64, detail: bool) -> Result<Vec<Task>> {
         spaces::directory(&self.db, space)?;
-        let mut stmt = self
-            .db
-            .prepare("SELECT id FROM tasks WHERE space=?1 ORDER BY id DESC LIMIT 32")?;
-        stmt.query_map([space], |r| r.get(0))?
-            .map(|id| view(&self.db, space, id?, detail))
-            .collect()
+        list(&self.db, space, detail)
     }
     pub(crate) fn task(&self, space: i64, id: i64) -> Result<Task> {
         view(&self.db, space, id, true)

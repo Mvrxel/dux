@@ -63,6 +63,7 @@ fn activity(app: &App, styles: &Styles) -> View {
                 || "No runs".into(),
                 |entry| format!("#{}  {}", entry.run.id, entry.run.status.label()),
             ),
+            Update::Text(_) => return,
             Update::Offline => "Reconnecting".into(),
             Update::Failed { .. } => "Not sent".into(),
         };
