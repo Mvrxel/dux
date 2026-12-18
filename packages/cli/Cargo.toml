@@ -8,6 +8,10 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+uuid = { workspace = true, features = ["v4"] }
+dux-codemode.workspace = true
+dux-protocol.workspace = true
+serde_json.workspace = true
 clap.workspace = true
 dux-client.workspace = true
 dux-local.workspace = true
@@ -18,13 +22,10 @@ dux-tui.workspace = true
 rustix.workspace = true
 
 [dev-dependencies]
-dux-protocol.workspace = true
 form_urlencoded.workspace = true
 rusqlite.workspace = true
-serde_json.workspace = true
 tempfile.workspace = true
 ureq.workspace = true
-uuid = { workspace = true, features = ["v4"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 rustix = { workspace = true, features = ["pty", "termios"] }

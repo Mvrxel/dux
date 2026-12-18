@@ -2,6 +2,7 @@ mod activity;
 mod art;
 mod bubble;
 mod chatgpt;
+mod code;
 mod dev_tools;
 mod session;
 mod settings;
@@ -134,6 +135,7 @@ struct Chat {
     card: Custom<bubble::Shape>,
     card_title: Text,
     card_body: Markdown,
+    operation: Text,
     choices: View,
     decision: Text,
     decision_row: Part,
@@ -192,7 +194,9 @@ impl Chat {
         let follow_ups = entry.map_or_else(String::new, activity::follow_ups);
         self.task.set_text(format!("{}{follow_ups}", run.task));
 
-        let count = run.history.len();
+        let count = entry.map_or(run.history.len(), |e| {
+            e.activity.len().max(run.history.len())
+        });
         self.updates_toggle.set_text(format!(
             "{}  {count} {}    Ctrl+T",
             if state.updates_open { "▾" } else { "▸" },
@@ -200,7 +204,11 @@ impl Chat {
         ));
 
         self.handoff.show(!run.draft.is_empty());
-        self.handoff_text.set_text(if pending {
+        let effect = pending && run.chat.is_some();
+        let expanded = state.draft_open;
+        self.handoff_text.set_text(if effect {
+            "Inspect the requested operation before approving."
+        } else if pending {
             "The handoff is ready. Approve it?"
         } else if decided.is_some() {
             "The handoff is ready."
@@ -209,7 +217,7 @@ impl Chat {
         });
         self.card_title.set_text(vec![
             if state.draft_open { "▾  " } else { "▸  " }.into(),
-            "handoff.md".bold(),
+            if effect { "Operation" } else { "handoff.md" }.bold(),
             format!("  {} lines    Ctrl+O", run.draft.lines().count()).into(),
         ]);
         self.card.align_self(if state.draft_open {
@@ -217,8 +225,12 @@ impl Chat {
         } else {
             Align::Start
         });
-        self.card_body.visible(state.draft_open);
-        if self
+
+        self.operation.visible(expanded && effect);
+        self.card_body.visible(expanded && !effect);
+        if effect {
+            self.operation.set_text(run.draft.as_str());
+        } else if self
             .card_body
             .with_markdown(|shown| shown != run.draft.as_str())
         {
@@ -662,13 +674,15 @@ fn mount_with_profile(
             ..MarkdownColors::from_theme(&t)
         });
     });
+    let operation = styles.text(app, "").wrap(WrapMode::Char);
     let card = shape(app, &styles, |t| t.surface)
         .padding_y(1)
         .margin_edge(Edge::Top, 1)
         .align_self(Align::Start)
         .mouse_pointer(MousePointer::POINTER)
         .child(&card_title)
-        .child(&card_body);
+        .child(&card_body)
+        .child(&operation);
     let decide = |allow| {
         let outbox = Rc::clone(&outbox);
         move || outbox.decide(allow)
@@ -888,6 +902,7 @@ fn mount_with_profile(
         card: card.clone(),
         card_title,
         card_body,
+        operation,
         choices,
         decision,
         decision_row: Part::new(app, decision_row),
@@ -991,6 +1006,13 @@ fn mount_with_profile(
                     state.reply = None;
                     state.draft_open = false;
                     notice.visible(false);
+                }
+                if let Some(entry) = page.entries.last()
+                    && entry.run.chat.is_some()
+                    && let Status::AwaitingApproval { approval } = entry.run.status
+                    && state.pending() != Some((entry.run.id, approval))
+                {
+                    state.draft_open = true;
                 }
                 state.space = page.space.id;
                 state.snapshot = Some(Arc::clone(page));

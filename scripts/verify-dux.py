@@ -217,6 +217,41 @@ def spaces(session):
         raise SystemExit("A follow-up leaked into another space")
 
 
+def code_mode(session):
+    session.send("/space automation")
+    session.capture("code-space", "automation", "What should we work on?")
+    space = json.loads(session.api("spaces", {"directory": str(ROOT), "name": "automation"}))
+    route = f"spaces/{space['id']}/code"
+
+    def execute(source):
+        return json.loads(session.api(route, {
+            "op": "eval", "request_id": str(uuid.uuid4()), "source": source, "input": {},
+        }))["id"]
+
+    run = execute('const file = await fs.read("README.md"); return { project: file.path }')
+    session.capture("code-result", f"#{run}", "README.md", "Completed")
+    session.press("C-t")
+    session.capture("code-activity", "Activity", "fs.read", "Call completed")
+    session.press("Escape")
+    session.capture("code-closed", "README.md", "Ctrl+T", absent="Activity")
+    session.send("/calls")
+    session.capture("code-calls", "fs.read", "CALL_ID")
+    session.press("Escape")
+    session.capture("code-inspected", "README.md", "Ctrl+T", absent="Activity")
+    session.send("/save readme")
+    session.capture("code-save", "Saved readme@1")
+    session.press("Escape")
+    session.capture("code-saved", "README.md", "Ctrl+T", absent="Activity")
+    session.send("/run readme@1")
+    session.capture("code-start", "Started #")
+    session.press("Escape")
+    session.capture("code-rerun", "Run readme@1", "README.md", "Completed")
+    command = execute('return (await shell.exec("printf verified")).stdout')
+    session.capture("code-approval", f"#{command}", "shell.exec", "printf verified", "Approve")
+    session.send("y")
+    session.capture("code-approved", "Completed", "verified", absent="printf verified")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--text-only", action="store_true", help="skip PNGs and X11")
@@ -273,6 +308,8 @@ def main():
                 workflow(session, "reviewed", "Keep tasks alive; Save work locally", True, run_id=1)
                 workflow(session, "solo", "Skip this change; Remove a shortcut", False)
                 spaces(session)
+                if sys.platform == "linux":
+                    code_mode(session)
             session.press("C-c")
             wait_for(lambda: not session.running(), "Ctrl+C to close dux")
         finally:

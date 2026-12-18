@@ -3,6 +3,13 @@ mod context;
 pub use context::{Context, ModelRequest, Skill};
 use std::fmt;
 
+pub const CODE: &str = include_str!("prompt/code.md");
+
+pub struct CodeCall {
+    pub id: String,
+    pub source: String,
+}
+
 pub trait Agent: Send + Sync {
     fn next(&self, input: Input<'_>) -> Result<Action, Error>;
 }
@@ -10,10 +17,13 @@ pub trait Agent: Send + Sync {
 pub enum Input<'a> {
     Prompt(Context<'a>),
     Generated(&'a str),
+    Code(CodeCall),
+    Executed(ModelRequest),
 }
 
 pub enum Action {
     Generate(ModelRequest),
+    ExecuteCode(CodeCall),
     Finish,
 }
 
@@ -34,6 +44,8 @@ impl Agent for Dux {
     fn next(&self, input: Input<'_>) -> Result<Action, Error> {
         match input {
             Input::Prompt(context) => context::build(context).map(Action::Generate),
+            Input::Code(call) => Ok(Action::ExecuteCode(call)),
+            Input::Executed(request) => Ok(Action::Generate(request)),
             Input::Generated(text) if text.trim().is_empty() => {
                 Err(Error("The model returned no text."))
             }

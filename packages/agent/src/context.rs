@@ -19,6 +19,7 @@ pub struct Context<'a> {
 pub struct ModelRequest {
     pub instructions: String,
     pub messages: Vec<Message>,
+    pub continuation: Vec<serde_json::Value>,
 }
 
 fn cost(messages: &[Message]) -> usize {
@@ -64,6 +65,7 @@ pub(super) fn build(ctx: Context<'_>) -> Result<ModelRequest, Error> {
     Ok(ModelRequest {
         instructions,
         messages,
+        continuation: Vec::new(),
     })
 }
 

@@ -124,7 +124,7 @@ fn description(path: &Path) -> Result<String> {
         .collect())
 }
 
-fn catalog(directory: &Path) -> Result<Vec<SkillInfo>> {
+pub(crate) fn catalog(directory: &Path) -> Result<Vec<SkillInfo>> {
     let mut found = BTreeMap::new();
     for root in roots(directory) {
         let folder = root.join(".agents/skills");

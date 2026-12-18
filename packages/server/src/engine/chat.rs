@@ -1,4 +1,4 @@
-use super::{Engine, Fault, Result, spaces};
+use super::{Engine, Fault, Result, code, spaces};
 use dux_protocol::{
     ActivityKind, Chat, Control, Message, Prompt, Role, Run, RunId, Status, Steer, Usage,
 };
@@ -40,6 +40,8 @@ impl Command {
 }
 
 pub(crate) struct Generation {
+    pub space: i64,
+    pub execute: Option<dux_protocol::Execute>,
     pub id: RunId,
     pub attempt: Uuid,
     pub model: String,
@@ -57,7 +59,7 @@ pub(crate) enum Progress {
     Interrupted,
 }
 
-fn save(db: &Connection, run: &Run) -> Result<()> {
+pub(super) fn save(db: &Connection, run: &Run) -> Result<()> {
     db.execute(
         "UPDATE runs SET snapshot=?1 WHERE id=?2",
         params![serde_json::to_string(run)?, run.id.0],
@@ -65,16 +67,15 @@ fn save(db: &Connection, run: &Run) -> Result<()> {
     Ok(())
 }
 
-fn generation(db: &Connection, space: i64, run: &Run) -> Result<Generation> {
-    let chat = run.chat.as_ref().ok_or(Fault::Missing)?;
+fn history(db: &Connection, space: i64, id: RunId) -> Result<Vec<Vec<Message>>> {
     let mut statement = db.prepare(
         "SELECT snapshot FROM runs JOIN space_runs ON runs.id=space_runs.run_id
-         WHERE space_id=?1 AND runs.id<?2 AND state='completed'
+         WHERE space_id=?1 AND runs.id<?2 AND state='completed' AND workflow='chat'
          ORDER BY runs.id DESC LIMIT 16",
     )?;
     let mut history = Vec::new();
     let mut size = 0;
-    for row in statement.query_map(params![space, run.id.0], |row| row.get::<_, String>(0))? {
+    for row in statement.query_map(params![space, id.0], |row| row.get::<_, String>(0))? {
         let prior: Run = serde_json::from_str(&row?)?;
         if let Some(previous) = prior.chat {
             size += previous
@@ -89,6 +90,16 @@ fn generation(db: &Connection, space: i64, run: &Run) -> Result<Generation> {
         }
     }
     history.reverse();
+    Ok(history)
+}
+
+fn generation(db: &Connection, space: i64, run: &Run) -> Result<Generation> {
+    let chat = run.chat.as_ref().ok_or(Fault::Missing)?;
+    let history = if run.workflow == "chat" {
+        history(db, space, run.id)?
+    } else {
+        Vec::new()
+    };
     let current = chat
         .messages
         .iter()
@@ -96,6 +107,8 @@ fn generation(db: &Connection, space: i64, run: &Run) -> Result<Generation> {
         .cloned()
         .collect();
     Ok(Generation {
+        space,
+        execute: code::program(db, run.id)?,
         id: run.id,
         attempt: chat.attempt_id,
         model: chat.model.clone(),
@@ -116,6 +129,16 @@ impl Engine {
         space: i64,
         input: Prompt,
     ) -> Result<(Run, Option<Generation>)> {
+        self.admit(space, input, None)
+    }
+
+    pub(crate) fn admit(
+        &mut self,
+        space: i64,
+        input: Prompt,
+        origin: Option<code::Admission>,
+    ) -> Result<(Run, Option<Generation>)> {
+        let script = origin.as_ref().and_then(|o| o.execute.as_ref());
         spaces::directory(&self.db, space)?;
         super::validate_task(&input.text)?;
         if input.skills.len() > 8
@@ -134,7 +157,8 @@ impl Engine {
                 "Select up to eight distinct skills by name.",
             ));
         }
-        if input.model.is_empty()
+        if (input.model == "external:codex" && origin.is_none())
+            || (input.model.is_empty() && script.is_none())
             || input.model.len() > 128
             || !input
                 .model
@@ -154,7 +178,8 @@ impl Engine {
             .optional()?;
         if let Some(json) = prior {
             let run: Run = serde_json::from_str(&json)?;
-            if spaces::owner(&self.db, run.id)? != Some(space)
+            if code::program(&self.db, run.id)?.as_ref() != script
+                || spaces::owner(&self.db, run.id)? != Some(space)
                 || run.task != input.text
                 || !run
                     .chat
@@ -195,11 +220,25 @@ impl Engine {
         };
         let run = Run {
             id,
-            workflow: "chat".into(),
+            workflow: if script.is_some() {
+                "script"
+            } else if origin.is_some() {
+                "agent"
+            } else {
+                "chat"
+            }
+            .into(),
             task: input.text,
             draft: String::new(),
             status: Status::Generating,
-            history: vec!["Task accepted".into(), format!("Using {}", input.model)],
+            history: vec![
+                "Task accepted".into(),
+                if script.is_some() {
+                    "Running script".into()
+                } else {
+                    format!("Using {}", input.model)
+                },
+            ],
             chat: Some(Chat {
                 attempt_id: Uuid::new_v4(),
                 model: input.model,
@@ -209,7 +248,7 @@ impl Engine {
                 usage: None,
             }),
         };
-        let job = generation(&tx, space, &run)?;
+
         tx.execute(
             "INSERT INTO runs(id,request_id,snapshot,active) VALUES(?1,?2,?3,0)",
             params![id.0, key, serde_json::to_string(&run)?],
@@ -218,13 +257,17 @@ impl Engine {
             "INSERT INTO space_runs(run_id,space_id) VALUES(?1,?2)",
             params![id.0, space],
         )?;
+        if let Some(origin) = &origin {
+            code::install(&tx, &run, origin)?;
+        }
+        let job = generation(&tx, space, &run)?;
         spaces::record(&tx, &run, ActivityKind::Started, "You", &run.task, None)?;
         spaces::record(
             &tx,
             &run,
             ActivityKind::Generating,
             "dux",
-            &format!("Using {}", job.model),
+            run.history.last().ok_or(Fault::Missing)?,
             None,
         )?;
         tx.commit()?;
@@ -234,7 +277,11 @@ impl Engine {
     pub(crate) fn progress(&mut self, id: RunId, attempt: Uuid, update: Progress) -> Result<()> {
         let mut run = self.get(Some(id))?.ok_or(Fault::Missing)?;
         let chat = run.chat.as_mut().ok_or(Fault::Missing)?;
-        if run.status != Status::Generating || chat.attempt_id != attempt {
+        if (run.status != Status::Generating
+            && !(matches!(run.status, Status::AwaitingApproval { .. })
+                && matches!(update, Progress::Interrupted | Progress::Failed(_))))
+            || chat.attempt_id != attempt
+        {
             return Err(Fault::Conflict("This generation is no longer active"));
         }
         let tx = self.db.transaction()?;
@@ -281,13 +328,17 @@ impl Engine {
             )),
         };
         if let Some((status, kind, label)) = transition {
+            code::abandon(&tx, attempt)?;
+            run.draft.clear();
             run.status = status;
+            super::schedule::settle(&tx, &run)?;
             spaces::record(&tx, &run, kind, "dux", &label, None)?;
             run.history.push(label);
         }
         save(&tx, &run)?;
         tx.commit()?;
         if run.status != Status::Generating {
+            self.approvals.remove(&id);
             self.streams.remove(&id);
         }
         Ok(())
@@ -296,7 +347,7 @@ impl Engine {
     pub(super) fn interrupt_chat(&mut self) -> Result<()> {
         let pending = self
             .db
-            .prepare("SELECT snapshot FROM runs WHERE state='generating'")?
+            .prepare("SELECT snapshot FROM runs WHERE state='generating' OR (state='awaiting_approval' AND json_extract(snapshot,'$.chat') IS NOT NULL)")?
             .query_map([], |r| r.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         for json in pending {
@@ -355,10 +406,14 @@ impl Engine {
             ));
         }
         let chat = run.chat.as_ref().ok_or(Fault::Missing)?;
+        let waiting = matches!(run.status, Status::AwaitingApproval { .. });
+        if run.workflow == "script" && !matches!(command, Command::Cancel(_)) {
+            return Err(Fault::Conflict("Run the script again with new input"));
+        }
         match &command {
             Command::Steer(input) => {
                 super::validate_task(&input.text)?;
-                if run.status != Status::Generating {
+                if run.status != Status::Generating && !waiting {
                     return Err(Fault::Conflict("This task is no longer generating"));
                 }
             }
@@ -367,7 +422,7 @@ impl Engine {
             {
                 return Err(Fault::Conflict("This attempt has already been replaced"));
             }
-            Command::Cancel(_) if run.status != Status::Generating => {
+            Command::Cancel(_) if run.status != Status::Generating && !waiting => {
                 return Err(Fault::Conflict("This response is not active"));
             }
             Command::Resume(_) if !run.status.can_resume() => {
@@ -381,6 +436,11 @@ impl Engine {
             "INSERT INTO chat_commands (request_id,run_id,command) VALUES(?1,?2,?3)",
             params![key, id.0, data],
         )?;
+        code::abandon(&tx, chat.attempt_id)?;
+        run.draft.clear();
+        if waiting {
+            run.status = Status::Generating;
+        }
         let next = if matches!(command, Command::Cancel(_)) {
             run.status = Status::Cancelled;
             run.history.push("Response cancelled".into());
@@ -399,6 +459,7 @@ impl Engine {
         };
         save(&tx, &run)?;
         tx.commit()?;
+        self.approvals.remove(&id);
         if run.status == Status::Cancelled
             && let Some(old) = self.streams.remove(&run.id)
         {

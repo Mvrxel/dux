@@ -66,6 +66,22 @@ pub(super) fn record(
          SELECT run_id,json_extract(?2,'$'),?3,?4,?5 FROM space_runs WHERE run_id=?1",
         params![run.id.0, serde_json::to_string(&kind)?, actor, message, key],
     )?;
+    if run.workflow == "agent"
+        && matches!(
+            kind,
+            ActivityKind::Steered
+                | ActivityKind::Cancelled
+                | ActivityKind::Failed
+                | ActivityKind::Completed
+                | ActivityKind::Interrupted
+        )
+    {
+        db.execute(
+            "INSERT INTO activity(run_id,kind,actor,message)
+            SELECT parent,'delegated',?2,?3 FROM code_runs WHERE run_id=?1 AND parent IS NOT NULL",
+            params![run.id.0, format!("Agent #{}", run.id), message],
+        )?;
+    }
     Ok(())
 }
 
@@ -138,12 +154,13 @@ impl Engine {
         let end = focus.map_or(i64::MAX, |r| r.0);
         let mut page = db.prepare(
             "SELECT r.snapshot FROM space_runs s JOIN runs r ON r.id=s.run_id
-             WHERE s.space_id=?1 AND s.run_id<=?2 ORDER BY s.run_id DESC LIMIT ?3",
+             LEFT JOIN code_runs c ON c.run_id=r.id
+             WHERE s.space_id=?1 AND s.run_id<=?2 AND (COALESCE(c.visible,1)=1 OR s.run_id=?2 OR r.state='awaiting_approval') ORDER BY s.run_id DESC LIMIT ?3",
         )?;
         let limit = i64::try_from(SPACE_PAGE + 1).map_err(|e| Fault::Storage(e.into()))?;
         let mut rows = page.query(params![id, end, limit])?;
         let mut events = db.prepare(
-            "SELECT id,at,json_quote(kind),actor,message FROM activity WHERE run_id=?1 ORDER BY id",
+            "SELECT id,at,json_quote(kind),actor,message FROM (SELECT * FROM activity WHERE run_id=?1 ORDER BY id DESC LIMIT 96) ORDER BY id",
         )?;
         let mut entries = Vec::new();
         let mut previous = None;
@@ -171,7 +188,8 @@ impl Engine {
         }
         entries.reverse();
         let next = db.query_row(
-            "SELECT run_id FROM space_runs WHERE space_id=?1 AND run_id>?2 ORDER BY run_id LIMIT 1",
+            "SELECT run_id FROM space_runs JOIN runs ON runs.id=run_id LEFT JOIN code_runs USING(run_id)
+             WHERE space_id=?1 AND run_id>?2 AND (COALESCE(visible,1)=1 OR state='awaiting_approval') ORDER BY run_id LIMIT 1",
             params![id,end], |row| Ok(RunId(row.get(0)?))
         ).optional()?;
         Ok(SpaceSnapshot {

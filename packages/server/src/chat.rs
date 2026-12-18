@@ -6,11 +6,18 @@ use axum::{
     Json,
     extract::{Path, State},
 };
-use dux_agent::{Action, Context, Input, ModelRequest};
+use dux_agent::{Action, CodeCall, Context, Input, ModelRequest};
 use dux_protocol::{Control, Prompt, Run, RunId, Steer, Usage};
 use futures_util::future::BoxFuture;
+use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::sync::mpsc;
+
+pub(crate) struct Completion {
+    pub usage: Option<Usage>,
+    pub items: Vec<Value>,
+    pub calls: Vec<CodeCall>,
+}
 
 pub(crate) trait ModelProvider: Send + Sync {
     fn stream<'a>(
@@ -18,7 +25,7 @@ pub(crate) trait ModelProvider: Send + Sync {
         model: &'a str,
         request: &'a ModelRequest,
         output: mpsc::Sender<String>,
-    ) -> BoxFuture<'a, Result<Option<Usage>>>;
+    ) -> BoxFuture<'a, Result<Completion>>;
 }
 
 pub(super) async fn send(
@@ -57,24 +64,59 @@ pub(super) async fn resume(
 }
 
 impl Host {
-    async fn submit(
+    pub(crate) async fn submit(
         &self,
         command: impl FnOnce(&mut Engine) -> Result<(Run, Option<Generation>)> + Send + 'static,
     ) -> Result<Json<Run>> {
-        let runtime = tokio::runtime::Handle::current();
-        let host = self.clone();
-        // Dispatch in the same worker job as admission, even if the submitting client is gone.
+        let dispatch = self.dispatcher();
         self.change(move |engine| {
             let (run, next) = command(engine)?;
-            if let Some(job) = next {
-                let handle = runtime.spawn(host.generate(job));
-                if let Some(old) = engine.streams.insert(run.id, handle.abort_handle()) {
-                    old.abort();
-                }
-            }
+            dispatch(engine, next);
             Ok(run)
         })
         .await
+    }
+
+    fn dispatcher(&self) -> impl FnOnce(&mut Engine, Option<Generation>) + Send + use<> {
+        let runtime = tokio::runtime::Handle::current();
+        let host = self.clone();
+        move |engine, next| {
+            if let Some(job) = next {
+                let id = job.id;
+                let handle = runtime.spawn(host.generate(job));
+                if let Some(old) = engine.streams.insert(id, handle.abort_handle()) {
+                    old.abort();
+                }
+            }
+        }
+    }
+
+    pub(crate) async fn schedule_loop(self) {
+        let mut stop = self.shutdown.subscribe();
+        let mut interval = tokio::time::interval(Duration::from_secs(1));
+        loop {
+            tokio::select! {
+                _=stop.wait_for(|done|*done)=>break,
+                _=interval.tick()=>{}
+            }
+            let dispatch = self.dispatcher();
+            let changed = self.changed.clone();
+            let result = self
+                .engine
+                .call(move |e| {
+                    if let Some((_, job)) = e.due(jiff::Timestamp::now())? {
+                        dispatch(e, job);
+                        changed.send_replace(());
+                    }
+                    Ok(())
+                })
+                .await;
+            if let Err(e) = result
+                && !matches!(e, Fault::Busy)
+            {
+                eprintln!("Cannot start schedule: {e:?}")
+            }
+        }
     }
 
     async fn prepare(&self, job: &Generation) -> Result<ModelRequest> {
@@ -112,13 +154,36 @@ impl Host {
         Ok(request)
     }
 
-    async fn generate(self, job: Generation) {
-        let mut shutdown = self.shutdown.subscribe();
-        let work = async {
-            let request = self.prepare(&job).await?;
+    async fn respond(&self, job: &Generation) -> Result<Option<Usage>> {
+        if job.execute.is_some() {
+            let result = self.run_code(job, None).await?;
+            self.persist(job, Progress::Text(result.to_string()))
+                .await?;
+            return Ok(None);
+        }
+        if job.model == "external:codex" {
+            let task = job
+                .current
+                .iter()
+                .map(|m| m.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            let reply = crate::code::process::codex(&job.directory, &task)
+                .await
+                .map_err(|error| {
+                    eprintln!("Agent process failed: {error}");
+                    Fault::Provider("Could not run the external agent")
+                })?;
+            self.persist(job, Progress::Text(reply)).await?;
+            return Ok(None);
+        }
+        let mut request = self.prepare(job).await?;
+        let mut usage = None;
+        let mut ids = std::collections::BTreeSet::new();
+        for _ in 0..12 {
             let (tx, mut rx) = mpsc::channel::<String>(32);
-            let host = &self;
-            let active = &job;
+            let host = self;
+            let active = job;
             let flush = async move {
                 let mut answer = String::new();
                 while let Some(mut text) = rx.recv().await {
@@ -138,16 +203,60 @@ impl Host {
             let (result, saved) =
                 tokio::join!(self.provider.stream(&job.model, &request, tx), flush);
             let answer = saved?;
-            let usage = result?;
-            match self
-                .agent
-                .next(Input::Generated(&answer))
-                .map_err(|e| Fault::Invalid(e.0))?
-            {
-                Action::Finish => Ok(usage),
-                Action::Generate(_) => Err(Fault::Invalid("Unexpected second model call.")),
+            let completion = result?;
+            if let Some(count) = completion.usage {
+                let total = usage.get_or_insert(Usage {
+                    input_tokens: 0,
+                    output_tokens: 0,
+                });
+                total.input_tokens = total.input_tokens.saturating_add(count.input_tokens);
+                total.output_tokens = total.output_tokens.saturating_add(count.output_tokens);
             }
-        };
+            if completion.calls.is_empty() {
+                return match self
+                    .agent
+                    .next(Input::Generated(&answer))
+                    .map_err(|e| Fault::Invalid(e.0))?
+                {
+                    Action::Finish => Ok(usage),
+                    _ => Err(Fault::Invalid("Unexpected agent transition")),
+                };
+            }
+            if completion.calls.iter().any(|c| !ids.insert(c.id.clone())) || ids.len() > 16 {
+                return Err(Fault::Provider("Duplicate or excessive code calls"));
+            }
+            request.continuation.extend(completion.items);
+            for call in completion.calls {
+                let Action::ExecuteCode(call) = self
+                    .agent
+                    .next(Input::Code(call))
+                    .map_err(|e| Fault::Invalid(e.0))?
+                else {
+                    return Err(Fault::Invalid("Unexpected agent transition"));
+                };
+                let output = self
+                    .run_code(job, Some((call.id.clone(), call.source)))
+                    .await?;
+                request.continuation.push(json!({"type":"custom_tool_call_output","call_id":call.id,"output":output.to_string()}));
+            }
+            if serde_json::to_vec(&request.continuation)?.len() > 512 * 1024 {
+                return Err(Fault::Provider("Tool context limit exceeded"));
+            }
+            let Action::Generate(next) = self
+                .agent
+                .next(Input::Executed(request))
+                .map_err(|e| Fault::Invalid(e.0))?
+            else {
+                return Err(Fault::Invalid("Unexpected agent transition"));
+            };
+            request = next;
+        }
+        Err(Fault::Provider("Model step limit reached"))
+    }
+
+    async fn generate(self, job: Generation) {
+        let mut shutdown = self.shutdown.subscribe();
+        let work = self.respond(&job);
         let result = tokio::select! {
             biased;
             _ = shutdown.wait_for(|stop| *stop) => return,
@@ -168,7 +277,7 @@ impl Host {
         }
     }
 
-    async fn persist(&self, job: &Generation, update: Progress) -> Result<()> {
+    pub(crate) async fn persist(&self, job: &Generation, update: Progress) -> Result<()> {
         let (id, attempt) = (job.id, job.attempt);
         let changed = self.changed.clone();
         let (send, receive) = tokio::sync::oneshot::channel();
