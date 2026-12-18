@@ -69,7 +69,7 @@ impl State {
     }
 
     pub fn open_models(&mut self) {
-        self.work = Some(Work::Details);
+        self.open_work(Work::Details);
         self.menu = Some(Menu::Models);
         if matches!(self.catalog, Catalog::Loading) {
             return;
@@ -170,7 +170,7 @@ impl State {
         }
         match action {
             Action::Model => self.open_models(),
-            Action::Work => self.work = Some(Work::Tasks),
+            Action::Work => self.open_work(Work::Tasks),
             Action::Focus => self.input = TextEdit::new("/focus "),
             Action::Latest => self.post(Command::Browse(self.page.space.id, None)),
         }
