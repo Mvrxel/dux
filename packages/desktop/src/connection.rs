@@ -3,7 +3,7 @@ use dux_client::{
     connection::{self, Pairing},
     workspace::Workspace,
 };
-use dux_protocol::{AccountState, Profile, Space, SpaceSnapshot, device::Access};
+use dux_protocol::{AccountState, Profile, Space, SpaceSnapshot};
 use rune::{TextEdit, Waker};
 use std::{
     path::PathBuf,
@@ -101,11 +101,8 @@ impl State {
         };
         let host = self.connection.host.text.trim().to_owned();
         let install = self.connection.install;
-        let resume = self
-            .connection
-            .saved
-            .clone()
-            .filter(|s| s.host == host && !self.connection.revoked);
+        let saved = self.connection.saved.clone();
+        let revoked = self.connection.revoked;
         self.connection.error = None;
         let home = self.home.clone();
         let (send, receive) = mpsc::sync_channel(1);
@@ -121,15 +118,17 @@ impl State {
                         return Err("Couldn’t open dux on this computer.".into());
                     }
                     Client::local(&home)?
-                } else if let Some(pairing) = resume {
-                    connection::resume(&home, pairing, install)?
                 } else {
-                    let name = if cfg!(target_os = "macos") {
-                        "My Mac"
-                    } else {
-                        "My computer"
-                    };
-                    connection::pair(&home, &host, name, Access::Approve, install)?
+                    match saved {
+                        Some(pairing) if pairing.host == host && !revoked => {
+                            connection::resume(&home, pairing, install)?
+                        }
+                        previous => {
+                            let (name, access) =
+                                connection::device_defaults(previous.as_ref(), &host);
+                            connection::pair(&home, &host, name, access, install)?
+                        }
+                    }
                 };
                 let pairing = if local {
                     connection::saved(&home)?.filter(|s| !s.connected)

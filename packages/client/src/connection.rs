@@ -45,6 +45,18 @@ pub struct Pairing {
     pub connected: bool,
 }
 
+pub fn device_defaults<'a>(saved: Option<&'a Pairing>, host: &str) -> (&'a str, Access) {
+    if let Some(p) = saved.filter(|p| p.host == host) {
+        return (&p.device.name, p.device.access);
+    }
+    let name = if cfg!(target_os = "macos") {
+        "My Mac"
+    } else {
+        "My computer"
+    };
+    (name, Access::Approve)
+}
+
 pub fn saved(home: &Path) -> Result<Option<Pairing>> {
     match fs::read(home.join("connection.json")) {
         Ok(data) => Ok(Some(serde_json::from_slice(&data)?)),
@@ -110,6 +122,9 @@ pub fn pair(home: &Path, host: &str, name: &str, access: Access, install: bool) 
 pub fn resume(home: &Path, mut pairing: Pairing, install: bool) -> Result<Client> {
     if install {
         ssh::helper::<bool>(&pairing.host, "install", &[])?;
+    }
+    if pairing.connected {
+        return Target::new(home, Some(pairing)).open(None);
     }
     pairing.connected = true;
     let client = Target::new(home, Some(pairing.clone())).open(None)?;
@@ -254,5 +269,39 @@ impl Client {
 
     pub fn address(&self) -> Result<Address> {
         self.get_json("devices/address")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn re_pairing_preserves_the_saved_access_and_device_name_for_that_host() {
+        let saved = Pairing {
+            host: "devbox".into(),
+            device: Device {
+                id: Uuid::new_v4(),
+                name: "Family laptop".into(),
+                access: Access::Read,
+                pending: false,
+            },
+            server: Server {
+                server_id: Uuid::new_v4(),
+                generation: Uuid::new_v4(),
+                certificate: vec![],
+            },
+            key: Uuid::new_v4(),
+            certificate: vec![],
+            connected: false,
+        };
+        assert_eq!(
+            device_defaults(Some(&saved), "devbox"),
+            ("Family laptop", Access::Read)
+        );
+        assert_eq!(
+            device_defaults(Some(&saved), "other"),
+            device_defaults(None, "other")
+        );
     }
 }

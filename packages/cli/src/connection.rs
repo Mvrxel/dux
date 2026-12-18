@@ -50,35 +50,42 @@ pub(super) fn run(home: &Path, name: &str, options: &ArgMatches) -> Result<()> {
                 return crate::login::run(&daemon::connect(home)?, options.get_flag("no-browser"));
             };
             let saved = connection::saved(home)?;
-            if let Some(pairing) = saved.filter(|p| p.host == *host && !options.get_flag("pair")) {
-                if options.contains_id("access") || options.contains_id("name") {
-                    return Err("Use --pair to register this computer with new permissions.".into());
+            match saved {
+                Some(pairing) if pairing.host == *host && !options.get_flag("pair") => {
+                    if options.contains_id("access") || options.contains_id("name") {
+                        return Err(
+                            "Use --pair to register this computer with new permissions.".into()
+                        );
+                    }
+                    connection::resume(home, pairing, options.get_flag("install")).map_err(
+                        |error| -> crate::Error {
+                            if error.is::<connection::Revoked>() {
+                                return format!("{error} Run dux connect {host} --pair.").into();
+                            }
+                            error
+                        },
+                    )?;
                 }
-                connection::resume(home, pairing, options.get_flag("install")).map_err(
-                    |error| -> crate::Error {
-                        if error.is::<connection::Revoked>() {
-                            return format!("{error} Run dux connect {host} --pair.").into();
-                        }
-                        error
-                    },
-                )?;
-            } else {
-                let access = match options.get_one::<String>("access").map(String::as_str) {
-                    Some("read") => Access::Read,
-                    Some("work") => Access::Work,
-                    _ => Access::Approve,
-                };
-                let name = options
-                    .get_one::<String>("name")
-                    .map_or("My computer", String::as_str);
-                connection::pair(home, host, name, access, options.get_flag("install")).map_err(
-                    |error| -> crate::Error {
-                        if error.is::<connection::InstallRequired>() {
-                            return format!("{error} Run dux connect {host} --install.").into();
-                        }
-                        error
-                    },
-                )?;
+                previous => {
+                    let (default_name, default_access) =
+                        connection::device_defaults(previous.as_ref(), host);
+                    let access = match options.get_one::<String>("access").map(String::as_str) {
+                        Some("read") => Access::Read,
+                        Some("work") => Access::Work,
+                        Some("approve") => Access::Approve,
+                        _ => default_access,
+                    };
+                    let name = options
+                        .get_one::<String>("name")
+                        .map_or(default_name, String::as_str);
+                    connection::pair(home, host, name, access, options.get_flag("install"))
+                        .map_err(|error| -> crate::Error {
+                            if error.is::<connection::InstallRequired>() {
+                                return format!("{error} Run dux connect {host} --install.").into();
+                            }
+                            error
+                        })?;
+                }
             }
             println!("Connected to {host}. Open dux to continue in Main.");
         }

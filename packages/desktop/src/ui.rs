@@ -68,7 +68,7 @@ impl Palette {
                     .max_h(height - 32.0)
                     .py(20.0)
                     .gap(16.0)
-                    .child(icon(&LOGO, 32.0))
+                    .child(row().pl(17.0).child(icon(&LOGO, 32.0)))
                     .child(self.connection(s)),
             );
         }

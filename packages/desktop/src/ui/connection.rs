@@ -106,6 +106,7 @@ impl Palette {
                         .h(40.0)
                         .radius(20.0)
                         .fill(self.ink)
+                        .hover(self.ink.alpha(0.9))
                         .child(self.label(action).color(self.background))
                         .on_press(State::connect),
                 );
@@ -131,6 +132,16 @@ impl Palette {
                 .child(self.note("Choose a saved computer or enter its address. Your conversations and work stay there.").wrap_anywhere());
             let host = state.host.text.trim();
             let resume = state.saved.as_ref().is_some_and(|p| p.host == host) && !state.revoked;
+            let (_, access) = dux_client::connection::device_defaults(state.saved.as_ref(), host);
+            let permissions = match access {
+                Access::Read => "Uses your SSH access. This device can only read conversations.",
+                Access::Work => {
+                    "Uses your SSH access. This device can send messages and request work."
+                }
+                Access::Approve => {
+                    "Uses your SSH access. This device can send messages and approve actions."
+                }
+            };
             card = card.child(
                 row()
                     .w_full()
@@ -202,7 +213,7 @@ impl Palette {
             };
             if state.install {
                 card = card.child(
-                    self.note("This enables the dux background service at startup on the server.")
+                    self.note("Set up dux to start automatically and keep working when you close your laptop.")
                         .wrap_anywhere(),
                 );
             }
@@ -213,17 +224,13 @@ impl Palette {
                         .h(40.0)
                         .radius(20.0)
                         .fill(self.ink)
+                        .hover(self.ink.alpha(0.9))
                         .child(self.label(action).color(self.background))
                         .disabled(host.is_empty())
                         .opacity(if host.is_empty() { 0.45 } else { 1.0 })
                         .on_press(State::connect),
                 )
-                .child(
-                    self.note(
-                        "Uses your SSH access. This device can send messages and approve actions.",
-                    )
-                    .wrap_anywhere(),
-                );
+                .child(self.note(permissions).wrap_anywhere());
         }
         if state.revoked && s.has_drafts() {
             card = card
@@ -241,7 +248,9 @@ impl Palette {
                         }),
                 );
         }
-        if let Some(error) = &state.error {
+        if let Some(error) = &state.error
+            && !state.install
+        {
             card = card.child(self.warning(error));
         }
         card

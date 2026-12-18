@@ -65,6 +65,8 @@ first.
 Run `dux devices list` and `dux devices revoke <id>` on the **server**.
 Revocation closes the device's live connections. Reconnecting requires
 explicit pairing with **Pair again** or `dux connect devbox --pair`.
+Pairing again with the same saved address keeps the previous device name
+and permissions unless you explicitly change them in the CLI.
 
 If a laptop is lost, also remove its SSH access and close any existing SSH
 sessions. A person with shell access to the owner's account can enroll a new
