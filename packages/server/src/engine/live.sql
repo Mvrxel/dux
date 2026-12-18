@@ -39,3 +39,34 @@ END;
 CREATE TEMP TRIGGER trim_live AFTER INSERT ON live_changes BEGIN
     DELETE FROM live_changes WHERE space=NEW.space AND seq<=NEW.seq-128;
 END;
+
+-- Local interfaces follow activity and task changes separately. Text appends
+-- never invalidate the work page, and the public journal stays unchanged.
+CREATE TABLE IF NOT EXISTS work_heads(
+    space INTEGER PRIMARY KEY REFERENCES spaces(id),
+    revision INTEGER NOT NULL DEFAULT 0,
+    tasks INTEGER NOT NULL DEFAULT 0
+) STRICT;
+INSERT OR IGNORE INTO work_heads(space) SELECT id FROM spaces;
+CREATE TEMP TRIGGER work_space AFTER INSERT ON spaces BEGIN
+    INSERT INTO work_heads(space) VALUES(NEW.id);
+END;
+CREATE TEMP TRIGGER work_activity AFTER INSERT ON activity BEGIN
+    UPDATE work_heads SET revision=revision+1
+        WHERE space=(SELECT space_id FROM space_runs WHERE run_id=NEW.run_id);
+END;
+CREATE TEMP TRIGGER work_state AFTER UPDATE OF snapshot ON runs
+WHEN OLD.state!=NEW.state BEGIN
+    UPDATE work_heads SET revision=revision+1
+        WHERE space=(SELECT space_id FROM space_runs WHERE run_id=NEW.id);
+END;
+CREATE TEMP TRIGGER work_task AFTER UPDATE ON tasks BEGIN
+    UPDATE work_heads SET revision=revision+1,tasks=tasks+1 WHERE space=NEW.space;
+END;
+CREATE TEMP TRIGGER work_event AFTER INSERT ON task_events BEGIN
+    UPDATE work_heads SET revision=revision+1,tasks=tasks+1
+        WHERE space=(SELECT space FROM tasks WHERE id=NEW.task);
+END;
+CREATE TEMP TRIGGER work_part AFTER INSERT ON parts BEGIN
+    UPDATE work_heads SET revision=revision+1 WHERE space=NEW.space;
+END;

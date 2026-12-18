@@ -6,7 +6,7 @@ use flate2::read::GzDecoder;
 use std::{
     io::Read,
     net::{Ipv4Addr, Shutdown, TcpStream},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tungstenite::{
     Message, WebSocket,
@@ -20,6 +20,8 @@ pub struct Live {
     view: View,
     pending: usize,
     bytes: usize,
+    pub(crate) revision: Option<i64>,
+    last_read: Instant,
 }
 
 impl Client {
@@ -31,9 +33,17 @@ impl Client {
         self.get_json(&format!("spaces/{space}/timeline?before={before}"))
     }
 
-    fn socket(&self, focus: i64, cursor: Option<Cursor>) -> Result<WebSocket<TcpStream>> {
+    fn socket(
+        &self,
+        focus: i64,
+        cursor: Option<Cursor>,
+        work: bool,
+    ) -> Result<WebSocket<TcpStream>> {
         let port = self.endpoint.port;
         let mut url = format!("ws://127.0.0.1:{port}/v1/live?focus={focus}&gzip=true");
+        if work {
+            url.push_str("&work=true");
+        }
         if let Some(after) = cursor {
             url.push_str(&format!("&epoch={}&after={}", after.epoch, after.seq));
         }
@@ -64,22 +74,27 @@ impl Client {
     }
 
     pub fn live(&self, focus: i64) -> Result<Live> {
-        self.subscribe(focus, None)
+        self.subscribe(focus, None, false)
     }
 
     pub fn resume_live(&self, view: &View) -> Result<Live> {
-        self.subscribe(view.focus, Some(view.clone()))
+        self.subscribe(view.focus, Some(view.clone()), false)
     }
 
-    fn subscribe(&self, focus: i64, cached: Option<View>) -> Result<Live> {
-        let mut socket = self.socket(focus, cached.as_ref().map(|view| view.cursor))?;
-        let (first, size) = receive(&mut socket)?;
+    pub(crate) fn subscribe(&self, focus: i64, cached: Option<View>, work: bool) -> Result<Live> {
+        let mut socket = self.socket(focus, cached.as_ref().map(|view| view.cursor), work)?;
+        let mut last_read = Instant::now();
+        let mut revision = None;
+        let (first, size) = receive(&mut socket, &mut last_read, &mut revision)?;
+        if work != revision.is_some() {
+            return Err("Expected the requested live projection".into());
+        }
         let view = match (first, cached) {
             (Frame::Snapshot(view), _) if view.focus == focus => view,
             (Frame::Ready(cursor), Some(view)) if cursor == view.cursor => view,
             (Frame::Delta(delta), Some(mut view)) if delta.seq > view.cursor.seq => {
                 if apply::delta(&mut view, &delta).is_err() {
-                    return self.live(focus);
+                    return self.subscribe(focus, None, work);
                 }
                 view
             }
@@ -90,15 +105,28 @@ impl Client {
             view,
             pending: 0,
             bytes: 0,
+            revision,
+            last_read,
         };
+        if work {
+            live.read_timeout(Duration::from_millis(120))?;
+        }
         live.ack(size)?;
         Ok(live)
     }
 }
 
-fn receive(socket: &mut WebSocket<TcpStream>) -> Result<(Frame, usize)> {
+fn receive(
+    socket: &mut WebSocket<TcpStream>,
+    last_read: &mut Instant,
+    revision: &mut Option<i64>,
+) -> Result<(Frame, usize)> {
     loop {
-        let packet = socket.read()?;
+        let packet = match socket.read() {
+            Err(tungstenite::Error::Io(source)) => return Err(source.into()),
+            result => result?,
+        };
+        *last_read = Instant::now();
         let size = packet.len();
         let frame: Frame = match packet {
             Message::Text(json) => serde_json::from_str(&json)?,
@@ -118,6 +146,16 @@ fn receive(socket: &mut WebSocket<TcpStream>) -> Result<(Frame, usize)> {
             }
             Message::Pong(_) => continue,
             _ => return Err("Live connection closed".into()),
+        };
+        let frame = match frame {
+            Frame::Work {
+                revision: current,
+                feed,
+            } => {
+                *revision = Some(current);
+                *feed
+            }
+            other => other,
         };
         return Ok((frame.expanded(), size));
     }
@@ -144,12 +182,37 @@ impl Live {
         self.snapshot(focus)
     }
 
+    fn read_timeout(&self, timeout: Duration) -> Result<()> {
+        self.socket.get_ref().set_read_timeout(Some(timeout))?;
+        Ok(())
+    }
+
+    pub(crate) fn poll_work(&mut self) -> Result<Option<Frame>> {
+        match self.next_frame() {
+            Ok(frame) => Ok(Some(frame)),
+            Err(error)
+                if self.last_read.elapsed() < Duration::from_secs(60)
+                    && matches!(error.downcast_ref::<std::io::Error>(), Some(e)
+                    if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     fn snapshot(&mut self, focus: i64) -> Result<&View> {
+        if self.revision.is_some() {
+            self.read_timeout(Duration::from_secs(10))?;
+        }
         loop {
-            let (frame, _) = receive(&mut self.socket)?;
+            let (frame, _) = receive(&mut self.socket, &mut self.last_read, &mut self.revision)?;
             if let Frame::Snapshot(view) = frame
                 && view.focus == focus
             {
+                if self.revision.is_some() {
+                    self.read_timeout(Duration::from_millis(120))?;
+                }
                 self.view = view;
                 self.pending = 0;
                 self.bytes = 0;
@@ -166,9 +229,10 @@ impl Live {
 
     pub fn next_frame(&mut self) -> Result<Frame> {
         loop {
-            let (frame, size) = receive(&mut self.socket)?;
+            let (frame, size) = receive(&mut self.socket, &mut self.last_read, &mut self.revision)?;
             match &frame {
                 Frame::Snapshot(view) if view.focus == self.view.focus => self.view = view.clone(),
+                Frame::Ready(cursor) if self.revision.is_some() && self.view.cursor == *cursor => {}
                 Frame::Delta(delta) if delta.seq <= self.view.cursor.seq => continue,
                 Frame::Delta(delta) => {
                     if apply::delta(&mut self.view, delta).is_err() {

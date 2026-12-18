@@ -4,20 +4,16 @@ use super::{
     state::{Command, Retry, Update},
     theme::Profile,
 };
-use dux_client::Client;
-use dux_protocol::RunId;
+use dux_client::{
+    Client,
+    workspace::{Selection, Update as Live},
+};
 use opentui::prelude::{App, AppOptions, AppProxy};
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, mpsc},
     thread,
-    time::Duration,
 };
-
-struct Selection {
-    space: i64,
-    focus: Option<RunId>,
-}
 
 pub fn watch(
     client: Client,
@@ -26,67 +22,35 @@ pub fn watch(
     space: i64,
     workflow: String,
 ) -> opentui::Result<()> {
+    let stream = client.workspace(space).map_err(std::io::Error::other)?;
     let app = App::new(AppOptions::default())?;
     let (commands, queue) = mpsc::sync_channel(8);
     let (select, changes) = mpsc::sync_channel(1);
     let accounts = mount_with_profile(&app, commands, workflow, space, Profile::load(&home));
     commands::run(app.proxy(), home.clone(), accounts);
     let (proxy, following) = (app.proxy(), home.clone());
+    proxy
+        .send(Update::Snapshot(Arc::new(stream.page().clone()), false))
+        .map_err(std::io::Error::other)?;
     thread::spawn(move || {
-        listen(
-            client,
-            &following,
-            Selection { space, focus: None },
-            changes,
-            &proxy,
-        )
+        stream.follow(&following, changes, |update| {
+            proxy.send(match update {
+                Live::Page(page) => Update::Snapshot(Arc::new(page), false),
+                Live::Text(text) => Update::Text(text),
+                Live::Offline => Update::Offline,
+                Live::Selected(Ok(page)) => Update::Snapshot(Arc::new(page), true),
+                Live::Selected(Err(error)) => Update::Failed {
+                    navigation: true,
+                    retry: None,
+                    error: error.to_string(),
+                },
+            })?;
+            Ok(())
+        });
     });
     let proxy = app.proxy();
     thread::spawn(move || deliver(&home, &directory, queue, select, &proxy));
     app.run()
-}
-
-fn listen(
-    mut client: Client,
-    home: &Path,
-    mut view: Selection,
-    changes: mpsc::Receiver<Selection>,
-    proxy: &AppProxy,
-) {
-    let mut switched = false;
-    loop {
-        let mut next = None;
-        let result = client.follow_space(
-            view.space,
-            view.focus,
-            |snapshot| {
-                proxy.send(Update::Snapshot(
-                    Arc::new(snapshot),
-                    std::mem::take(&mut switched),
-                ))?;
-                Ok(())
-            },
-            || {
-                next = changes.try_recv().ok();
-                next.is_some()
-            },
-        );
-        if let Some(selected) = next {
-            view = selected;
-            switched = true;
-            continue;
-        }
-        if result.is_err() && proxy.send(Update::Offline).is_err() {
-            return;
-        }
-        loop {
-            thread::sleep(Duration::from_secs(1));
-            if let Ok(server) = Client::discover(home) {
-                client = server;
-                break;
-            }
-        }
-    }
 }
 
 fn deliver(

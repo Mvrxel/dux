@@ -1,4 +1,5 @@
 mod live;
+mod workspace;
 use axum::{Json, Router, body::Body, http::HeaderMap, routing::post};
 use dux_client::Client;
 use dux_protocol::{Control, Prompt, Run, RunId, Status, Steer};

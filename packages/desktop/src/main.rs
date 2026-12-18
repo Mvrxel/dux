@@ -32,6 +32,7 @@ struct State {
     theme_error: Option<String>,
     show_activity: bool,
     home: PathBuf,
+    stream: Option<dux_client::workspace::Workspace>,
     session: Option<Session>,
     input: TextEdit,
     menu: Option<Menu>,
@@ -60,6 +61,7 @@ impl State {
             theme_error: None,
             show_activity: false,
             page,
+            stream: None,
             session: None,
             input: TextEdit::default(),
             menu: None,
@@ -82,11 +84,9 @@ impl State {
     }
 
     fn setup(&mut self, wake: Waker) {
-        self.session = Some(Session::start(
-            self.home.clone(),
-            selection(&self.page),
-            wake,
-        ));
+        if let Some(stream) = self.stream.take() {
+            self.session = Some(Session::start(self.home.clone(), stream, wake));
+        }
     }
 
     fn poll(&mut self, _: f64, tx: &mut Tx) -> bool {
@@ -157,6 +157,11 @@ impl State {
                 if selection(&page) == selection(&self.page) {
                     self.offline = false;
                     self.page = page;
+                }
+            }
+            Event::Text(updates) => {
+                for update in updates {
+                    update.apply(&mut self.page);
                 }
             }
             Event::Offline => self.offline = true,
@@ -311,7 +316,7 @@ fn main() -> Result<()> {
     let client = Client::discover(&home)?;
     let name = env::var("_DUX_DESKTOP_SPACE")?;
     let space = client.open_space(&directory, &name)?;
-    let page = client.space(space.id, None)?;
+    let stream = client.workspace(space.id)?;
     let app = AppSpec {
         min_size: Some((360.0, 400.0)),
         setup: Some(State::setup),
@@ -319,7 +324,8 @@ fn main() -> Result<()> {
         on_key: Some(State::key),
         ..AppSpec::without_init("dux", (1120.0, 760.0), ui::view)
     };
-    let mut state = State::new(home, page);
+    let mut state = State::new(home, stream.page().clone());
+    state.stream = Some(stream);
     match appearance::load(&state.home) {
         Ok(scheme) => state.scheme = scheme,
         Err(err) => state.theme_error = Some(format!("Could not load theme. {err}")),

@@ -3,6 +3,7 @@ pub mod chatgpt;
 pub mod code;
 pub mod live;
 pub mod tasks;
+pub mod workspace;
 
 use dux_local::{Endpoint, try_server_lock};
 use dux_protocol::{Decision, OpenSpace, Run, RunId, Space, SpaceSnapshot, Start, Status, Steer};
@@ -74,7 +75,8 @@ impl Client {
                 .timeout_recv_response(Some(response_timeout(route)))
                 .build()
                 .header("Authorization", self.authorization())
-                .send_json(data)?,
+                .header("Content-Type", "application/json")
+                .send(serde_json::to_vec(&data)?)?,
         )
     }
 

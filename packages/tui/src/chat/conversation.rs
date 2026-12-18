@@ -138,6 +138,28 @@ impl Conversation {
         }
     }
 
+    pub(super) fn render_stream(&self, state: &State, theme: Theme, earlier: bool) {
+        if earlier {
+            self.earlier.render(state, theme);
+        }
+        self.render_answer(state);
+    }
+
+    fn render_answer(&self, state: &State) {
+        let Some(entry) = state.current() else { return };
+        let answer = entry.run.chat.as_ref().map_or_else(String::new, |chat| {
+            let mut answer = state.answer(chat);
+            if let Some(reason) = &chat.error {
+                if !answer.is_empty() {
+                    answer.push_str("\n\n");
+                }
+                answer.push_str(reason);
+            }
+            answer
+        });
+        self.answer.visible(!answer.is_empty()).set_text(answer);
+    }
+
     pub(super) fn render(&self, state: &State) {
         let entry = state.current();
         self.view.visible(entry.is_some());
@@ -183,17 +205,7 @@ impl Conversation {
             }
             None => (),
         }
-        let answer = run.chat.as_ref().map_or_else(String::new, |chat| {
-            let mut answer = state.answer(chat);
-            if let Some(reason) = &chat.error {
-                if !answer.is_empty() {
-                    answer.push_str("\n\n");
-                }
-                answer.push_str(reason);
-            }
-            answer
-        });
-        self.answer.visible(!answer.is_empty()).set_text(answer);
+        self.render_answer(state);
         self.typing.show(if run.chat.is_some() {
             run.status == Status::Generating
         } else {

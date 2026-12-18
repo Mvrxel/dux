@@ -11,6 +11,19 @@ use std::{rc::Rc, sync::Arc};
 
 pub(super) fn listen(app: &App, chat: Rc<Chat>, outbox: Rc<Outbox>) {
     app.on_message(move |cx, update: &Update| match update {
+        Update::Text(updates) => {
+            let mut state = outbox.state.borrow_mut();
+            if let Some(page) = state.snapshot.as_mut() {
+                let page = Arc::make_mut(page);
+                let current = page.entries.last().map(|e| e.run.id);
+                let mut earlier = false;
+                for update in updates {
+                    earlier |= Some(update.run()) != current;
+                    update.apply(page);
+                }
+                chat.conversation.render_stream(&state, cx.theme(), earlier);
+            }
+        }
         Update::Offline => {
             chat.header
                 .connection
