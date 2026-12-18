@@ -1,0 +1,41 @@
+CREATE TABLE IF NOT EXISTS live_heads(
+    space INTEGER PRIMARY KEY REFERENCES spaces(id),
+    epoch TEXT NOT NULL DEFAULT (lower(hex(randomblob(16)))),
+    seq INTEGER NOT NULL DEFAULT 0
+) STRICT;
+INSERT OR IGNORE INTO live_heads(space) SELECT id FROM spaces;
+CREATE TABLE IF NOT EXISTS live_changes(
+    space INTEGER NOT NULL REFERENCES live_heads(space),
+    seq INTEGER NOT NULL,
+    body TEXT NOT NULL,
+    PRIMARY KEY(space,seq)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS live_previews(
+    run INTEGER PRIMARY KEY REFERENCES runs(id),
+    space INTEGER NOT NULL REFERENCES spaces(id),
+    key INTEGER NOT NULL,
+    message TEXT NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS previews_by_space ON live_previews(space,key);
+CREATE INDEX IF NOT EXISTS approvals ON runs(id) WHERE state='awaiting_approval';
+CREATE TEMP TRIGGER live_space AFTER INSERT ON spaces BEGIN
+    INSERT INTO live_heads(space) VALUES(NEW.id);
+    UPDATE live_heads SET seq=seq+1
+        WHERE space IN (SELECT id FROM spaces WHERE directory=NEW.directory);
+    INSERT INTO live_changes
+        SELECT space,seq,json_object('space',json_object('id',NEW.id,'name',NEW.name))
+        FROM live_heads WHERE space IN (SELECT id FROM spaces WHERE directory=NEW.directory);
+END;
+CREATE TEMP TRIGGER live_decision AFTER UPDATE OF snapshot ON runs
+WHEN (OLD.state='awaiting_approval') != (NEW.state='awaiting_approval')
+BEGIN
+    UPDATE live_heads SET seq=seq+1 WHERE space=(SELECT space_id FROM space_runs WHERE run_id=NEW.id);
+    INSERT INTO live_changes
+        SELECT space,seq,json_object('needs_input',(
+            SELECT count(*) FROM runs r INDEXED BY approvals CROSS JOIN space_runs s
+            WHERE r.state='awaiting_approval' AND r.id=s.run_id AND s.space_id=space))
+        FROM live_heads WHERE space=(SELECT space_id FROM space_runs WHERE run_id=NEW.id);
+END;
+CREATE TEMP TRIGGER trim_live AFTER INSERT ON live_changes BEGIN
+    DELETE FROM live_changes WHERE space=NEW.space AND seq<=NEW.seq-128;
+END;

@@ -9,6 +9,9 @@ use uuid::Uuid;
 pub(super) fn commands() -> Vec<Command> {
     let input = arg!(--input <JSON> "Script input as JSON").default_value("{}");
     vec![
+        Command::new("live")
+            .about("Read the public conversation in a Space")
+            .arg(arg!(--follow "Stream changes as newline-delimited JSON")),
         Command::new("message")
             .about("Send a Space message or reply to a public part")
             .arg(arg!(<text>))
@@ -115,6 +118,16 @@ pub(super) fn run(client: &Client, command: &str, args: &ArgMatches) -> Result<(
     let code = client.code(space.id);
     let tasks = client.tasks(space.id);
     match command {
+        "live" => {
+            if args.get_flag("follow") {
+                let mut live = client.live(space.id)?;
+                println!("{}", json!({"snapshot": live.view()}));
+                loop {
+                    println!("{}", serde_json::to_string(&live.next_frame()?)?);
+                }
+            }
+            println!("{}", serde_json::to_string(&client.home(space.id)?)?);
+        }
         "message" => {
             let mut input = dux_protocol::Prompt::new(get("model")?, get("text")?);
             input.reply_to = args

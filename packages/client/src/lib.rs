@@ -1,6 +1,7 @@
 pub mod chat;
 pub mod chatgpt;
 pub mod code;
+pub mod live;
 pub mod tasks;
 
 use dux_local::{Endpoint, try_server_lock};

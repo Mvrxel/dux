@@ -535,6 +535,47 @@ Clients can skip snapshots and reconnect to the current page. Reuse a request
 ID for retries of the same operation. Tasks and follow-ups are single lines
 of up to 512 UTF-8 bytes each.
 
+### Live conversation
+
+Run `dux live --space notes` for one public view, or add `--follow` for a
+snapshot followed by newline-delimited changes. The CLI expands compact
+appends to deltas. The desktop and terminal still use the full activity feed.
+
+The loopback server requires its usual bearer header on every read and
+WebSocket upgrade. Commands still use HTTP and their original request IDs.
+The first public message carries the originating chat request ID so a client
+can reconcile an update that arrives before the HTTP response.
+
+| Route under `/v1` | Result |
+| --- | --- |
+| `GET /home?focus=17` | A consistent view of space 17, its cursor, names in the directory, pending approval count and public conversation. |
+| `GET /spaces/17/timeline?before=42` | Up to eight complete public messages with positions below 42, in chronological order. |
+| `GET /live?focus=17&gzip=true` | Upgrade with subprotocol `dux.live.v1`. The first frame supplies the view. With gzip enabled, a snapshot can arrive as one binary gzip member. Other frames are JSON text. |
+
+Keep the view and cursor together for the same profile and space. Pass
+`&epoch=UUID&after=SEQ` to reconnect. The server returns `ready` for a current
+cursor, a delta for a recent cursor, or a fresh snapshot when the epoch,
+position or replay budget requires it. Replay covers at most 128 journal
+entries and 32 KiB of JSON. A snapshot fits in 16 KiB before compression,
+with at most eight history items and eight active replies. A positive
+`offset` counts omitted UTF-8 bytes. Get a complete saved message using
+`before=position+1`. If `older` is true, use the first position for the next page.
+
+Apply a delta only when `prev` matches the local sequence. A single append
+uses `{"append":[41,43,9,10,"more"]}` for previous sequence, new sequence,
+reply key, UTF-8 byte offset and text. A batched delta carries `prev`, `seq`
+and an ordered list of `changes`. Check the key and offset before appending.
+A finish confirms the final byte length and position. Save the new cursor
+only after applying the entire frame.
+
+Send `{"ack":{"epoch":"UUID","seq":43}}` cumulatively. A connection can have
+up to 128 outstanding frames or 64 KiB of unacknowledged payload across
+space changes. Send `{"focus":18}` to switch spaces or `"resync"` to recover
+from a mismatch, then wait for the requested snapshot. The Rust client
+handles these checks in `Client::live`, `Live::select` and `Client::resume_live`.
+Use `Live::interrupt_handle` to stop a reader while it waits on an idle socket.
+Disconnecting leaves execution on the server.
+
 ### Run protocol
 
 Existing tasks without a directory and new submissions to `POST /runs` remain

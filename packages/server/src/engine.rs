@@ -3,6 +3,7 @@ pub(crate) mod code;
 pub(crate) mod connectors;
 mod events;
 mod hooks;
+pub(crate) mod live;
 mod schedule;
 mod spaces;
 pub(crate) mod tasks;
@@ -92,6 +93,7 @@ impl Engine {
         code::schema(&db)?;
         db.execute_batch(include_str!("engine/orchestration.sql"))?;
         topics::schema(&db)?;
+        db.execute_batch(include_str!("engine/live.sql"))?;
         let mut engine = Self {
             db,
             approvals: Default::default(),

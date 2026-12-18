@@ -1,3 +1,4 @@
+mod live;
 use axum::{Json, Router, body::Body, http::HeaderMap, routing::post};
 use dux_client::Client;
 use dux_protocol::{Control, Prompt, Run, RunId, Status, Steer};
@@ -551,6 +552,11 @@ async fn steering_during_code_approval_retires_the_worker_and_its_decision() {
         let project = tempfile::tempdir().expect("project");
         let client = Client::discover(home).expect("client");
         let space = client.open_space(project.path(), "work").expect("space").id;
+        let other = client
+            .open_space(project.path(), "other")
+            .expect("second space")
+            .id;
+        let mut live = client.live(space).expect("approval updates");
         let run = client
             .chat(space)
             .send(&Prompt::new("test", "Check status"))
@@ -567,9 +573,19 @@ async fn steering_during_code_approval_retires_the_worker_and_its_decision() {
             _ => None,
         }
         .expect("a pending operation");
+        live::catch_up(&mut live, &client);
+        assert_eq!(live.view().needs_input, 1);
+        assert_eq!(client.home(other).expect("other space").needs_input, 0);
+        assert!(
+            !serde_json::to_string(live.view())
+                .expect("public JSON")
+                .contains("unwanted")
+        );
         let next = client
             .steer(space, run.id, Steer::new("Only read the report"))
             .expect("replace");
+        live::catch_up(&mut live, &client);
+        assert_eq!(live.view().needs_input, 0);
         assert!(next.draft.is_empty());
         assert!(
             client
@@ -696,6 +712,8 @@ async fn private_success_stays_out_of_public_messages_and_replay() {
     fixture(|home, requests| {
         let client = Client::discover(home).expect("client");
         let space = client.open_space(home, "qa").expect("space").id;
+        let mut live = client.live(space).expect("public stream");
+        let before = live.view().clone();
         let run = client
             .chat(space)
             .send(&Prompt::new("test", "Check settings"))
@@ -707,6 +725,16 @@ async fn private_success_stays_out_of_public_messages_and_replay() {
             .blocking_send(SILENT)
             .expect("complete");
         wait(&client, run.id, |r| r.status == Status::Completed);
+        let after = client.home(space).expect("public history");
+        while live.view().cursor.seq < after.cursor.seq {
+            let frame = live.next_frame().expect("public change");
+            let body = serde_json::to_string(&frame).expect("public JSON");
+            assert!(!body.contains("Private evidence") && !body.contains("Optional reply"));
+        }
+        assert_eq!(live.view(), &after);
+        assert_eq!(client.resume_live(&before).expect("replay").view(), &after);
+        assert_eq!(after.history.len(), 1);
+        assert!(after.active.is_empty());
         let page = client.space(space, None).expect("page");
         assert_eq!(page.messages.len(), 1);
         assert_eq!(

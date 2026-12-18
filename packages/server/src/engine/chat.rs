@@ -5,7 +5,7 @@ use dux_protocol::{
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
-pub(crate) const MAX_ANSWER: usize = 32 * 1024;
+pub(crate) const MAX_ANSWER: usize = dux_protocol::live::MAX_TEXT;
 const MAX_STREAMS: usize = 8;
 const MAX_ATTEMPTS: i64 = 32;
 
@@ -290,6 +290,9 @@ impl Engine {
                 .and_then(|c| c.messages.first())
                 .ok_or(Fault::Missing)?;
             topics::part(&tx, space, first, first.id)?;
+            if deferred.is_none() {
+                super::live::start(&tx, space, &run)?;
+            }
         }
         let job = generation(&tx, space, &run)?;
         spaces::record(&tx, &run, ActivityKind::Started, "You", &run.task, None)?;
@@ -332,6 +335,7 @@ impl Engine {
             )?;
         } else {
             tx.execute("UPDATE anchors SET deferred=NULL WHERE run=?1", [id.0])?;
+            super::live::start(&tx, space, &run)?;
         }
         let job = generation(&tx, space, &run)?;
         tx.commit()?;
@@ -374,6 +378,7 @@ impl Engine {
                 if message.text.len().saturating_add(text.len()) > MAX_ANSWER {
                     return Err(Fault::Provider("The reply exceeded the local size limit."));
                 }
+                super::live::append(&tx, id, message.text.len(), &text)?;
                 message.text.push_str(&text);
                 None
             }
@@ -439,6 +444,7 @@ impl Engine {
                     }
                 }
             }
+            super::live::remove(&tx, id)?;
             if run.status != Status::Queued {
                 events::finished(&tx, &run)?;
             }
@@ -631,10 +637,14 @@ impl Engine {
             }
         }
         if run.workflow == dux_protocol::workflow::CHAT {
+            super::live::remove(&tx, id)?;
             for m in &run.chat.as_ref().ok_or(Fault::Missing)?.messages {
                 if m.role == Role::User {
                     topics::part(&tx, space, m, m.id)?
                 }
+            }
+            if next.is_some() {
+                super::live::start(&tx, space, &run)?;
             }
         }
         tx.commit()?;

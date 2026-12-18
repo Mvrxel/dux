@@ -368,12 +368,20 @@ impl Host {
 
     pub(crate) async fn persist(&self, job: &Generation, update: Progress) -> Result<()> {
         let (id, attempt) = (job.id, job.attempt);
+        let partial = matches!(update, Progress::Text(_));
+        let (text, space) = (self.text.clone(), job.space);
         let changed = self.changed.clone();
         let (send, receive) = tokio::sync::oneshot::channel();
         let mut job: crate::Job<Engine> = Box::new(move |engine| {
             let result = engine.progress(id, attempt, update);
             if result.is_ok() {
-                changed.send_replace(());
+                if partial {
+                    match text.send(space) {
+                        Ok(_) | Err(tokio::sync::broadcast::error::SendError(_)) => {}
+                    }
+                } else {
+                    changed.send_replace(());
+                }
             }
             if send.send(result).is_err() {
                 eprintln!("Generation stopped during a write");

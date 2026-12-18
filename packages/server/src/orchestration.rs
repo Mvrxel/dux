@@ -16,7 +16,7 @@ pub(super) fn routes() -> Router<Host> {
         .route("/tasks/{id}", get(task))
         .route(
             "/tasks/{id}/events",
-            get(|State(h), Path((space, id))| events(h, move |e| e.task(space, id))),
+            get(|State(h), Path((space, id))| events(h, Some(space), move |e| e.task(space, id))),
         )
         .route("/tasks/{id}/history", get(history))
         .route("/tasks/{id}/{action}", post(control))
