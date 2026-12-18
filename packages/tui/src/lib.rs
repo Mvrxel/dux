@@ -43,6 +43,7 @@ enum Update {
 
 #[derive(Clone)]
 struct Retry {
+    skill: Option<String>,
     space: i64,
     target: Option<RunId>,
     request: Uuid,
@@ -61,6 +62,7 @@ enum Command {
 #[derive(Default)]
 struct State {
     model: Option<String>,
+    skill: Option<String>,
     space: i64,
     snapshot: Option<Arc<SpaceSnapshot>>,
     navigating: bool,
@@ -303,10 +305,26 @@ fn style_arrow(theme: Theme, arrow: &Text, value: &str) {
 impl Outbox {
     fn select_model(&self, name: &str) {
         let model = (name != "off").then(|| name.to_owned());
-        self.mode
-            .visible(model.is_some())
-            .set_text(format!("ChatGPT · {name}   /model off to disconnect chat"));
-        self.state.borrow_mut().model = model;
+        let mut state = self.state.borrow_mut();
+        if model.is_none() {
+            state.skill = None;
+        }
+        state.model = model;
+        self.show_mode(&state);
+    }
+
+    fn show_mode(&self, state: &State) {
+        if let Some(model) = &state.model {
+            let skill = state
+                .skill
+                .as_ref()
+                .map_or_else(String::new, |s| format!(" · {s}"));
+            self.mode.visible(true).set_text(format!(
+                "ChatGPT · {model}{skill}   /model off for local tasks"
+            ));
+        } else {
+            self.mode.visible(false);
+        }
     }
 
     fn set_input(&self, app: &App, value: &str) {
@@ -400,6 +418,7 @@ impl Outbox {
                 Prompt {
                     request_id,
                     model: model.clone(),
+                    skills: state.skill.iter().cloned().collect(),
                     text: text.to_owned(),
                 },
             ),
@@ -412,6 +431,7 @@ impl Outbox {
                 },
             ),
         };
+        let uses_skill = matches!(command, Command::Prompt(..));
         let latest = matches!(command, Command::Start(..) | Command::Prompt(..))
             && state.snapshot.as_ref().is_some_and(|p| p.focus.is_some());
         drop(state);
@@ -419,6 +439,10 @@ impl Outbox {
             self.set_input(app, "");
             let mut state = self.state.borrow_mut();
             state.retry = None;
+            if uses_skill {
+                state.skill = None;
+                self.show_mode(&state);
+            }
             state.reply = None;
             drop(state);
             if latest {
@@ -932,6 +956,10 @@ fn mount_with_profile(
                     if outbox.input.value().is_empty() {
                         outbox.set_input(cx, &retry.text);
                         state.reply = retry.target;
+                        if state.model.is_some() && state.skill.is_none() {
+                            state.skill.clone_from(&retry.skill);
+                            outbox.show_mode(&state);
+                        }
                     }
                     state.retry = Some(retry.clone());
                 }
@@ -946,6 +974,8 @@ fn mount_with_profile(
                 if *switched {
                     if state.space != page.space.id {
                         state.updates_open = false;
+                        state.skill = None;
+                        outbox.show_mode(&state);
                         state.retry = None;
                     }
                     state.navigating = false;
@@ -1082,6 +1112,24 @@ mod tests {
     }
 
     #[test]
+    fn a_skill_only_applies_to_the_selected_task() {
+        let (app, sent) = chat(8);
+        show(&app, snapshot(None));
+        for command in ["/model example", "/skill verify-dux"] {
+            app.paste(command);
+            app.press("enter");
+        }
+        assert!(app.text().contains("verify-dux"), "{}", app.text());
+        for selected in [true, false] {
+            app.type_text("Check");
+            app.press("enter");
+            assert!(
+                matches!(sent.try_recv(),Ok(Command::Prompt(1,p)) if p.skills.iter().any(|name|name=="verify-dux")==selected)
+            );
+        }
+    }
+
+    #[test]
     fn model_selection_is_explicit_and_can_be_turned_off() {
         let (app, sent) = chat(8);
         show(&app, snapshot(None));
@@ -1163,6 +1211,7 @@ mod tests {
             &app,
             Update::Failed {
                 retry: Some(super::Retry {
+                    skill: None,
                     space: 1,
                     target: None,
                     request: start.request_id,

@@ -1,5 +1,5 @@
 use super::{Client, Result};
-use dux_protocol::{Prompt, Run, RunId, Steer};
+use dux_protocol::{Prompt, Run, RunId, SkillInfo, Steer};
 
 pub struct Chat<'a> {
     client: &'a Client,
@@ -21,6 +21,13 @@ impl Chat<'_> {
         Ok(self
             .client
             .post(&format!("spaces/{}/messages", self.space), input)?
+            .read_json()?)
+    }
+
+    pub fn skills(&self) -> Result<Vec<SkillInfo>> {
+        Ok(self
+            .client
+            .get(&format!("spaces/{}/skills", self.space))?
             .read_json()?)
     }
 

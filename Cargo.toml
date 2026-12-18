@@ -8,6 +8,7 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
+dux-agent = { version = "0.1.0", path = "packages/agent" }
 dux-client = { version = "0.1.0", path = "packages/client" }
 dux-local = { version = "0.1.0", path = "packages/local" }
 dux-protocol = { version = "0.1.0", path = "packages/protocol" }

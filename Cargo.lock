@@ -345,6 +345,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "dux-agent"
+version = "0.1.0"
+dependencies = [
+ "dux-protocol",
+ "uuid",
+]
+
+[[package]]
 name = "dux-client"
 version = "0.1.0"
 dependencies = [
@@ -382,6 +390,7 @@ dependencies = [
  "aws-lc-rs",
  "axum",
  "base64",
+ "dux-agent",
  "dux-client",
  "dux-local",
  "dux-protocol",

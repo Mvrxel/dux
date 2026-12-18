@@ -6,6 +6,7 @@ use axum::{
     Json,
     extract::{Path, State},
 };
+use dux_agent::{Action, Context, Input, ModelRequest};
 use dux_protocol::{Prompt, Run};
 use futures_util::future::BoxFuture;
 use std::time::Duration;
@@ -14,7 +15,8 @@ use tokio::sync::mpsc;
 pub(crate) trait ModelProvider: Send + Sync {
     fn stream<'a>(
         &'a self,
-        request: &'a Generation,
+        model: &'a str,
+        request: &'a ModelRequest,
         output: mpsc::Sender<String>,
     ) -> BoxFuture<'a, Result<()>>;
 }
@@ -48,10 +50,47 @@ impl Host {
         .await
     }
 
+    async fn prepare(&self, job: &Generation) -> Result<ModelRequest> {
+        let directory = job.directory.clone();
+        let names = job.skills.clone();
+        let project = tokio::task::spawn_blocking(move || crate::project::load(&directory, &names))
+            .await
+            .map_err(|e| Fault::Storage(e.into()))??;
+        let input = Context {
+            project: project.instructions.as_deref(),
+            skills: &project.skills,
+            history: &job.history,
+            current: &job.current,
+            budget_bytes: 64 * 1024,
+        };
+        let Action::Generate(request) = self
+            .agent
+            .next(Input::Prompt(input))
+            .map_err(|e| Fault::Invalid(e.0))?
+        else {
+            return Err(Fault::Invalid("Agent did not request a response."));
+        };
+        let mut sources = Vec::new();
+        if project.instructions.is_some() {
+            sources.push("AGENTS.md");
+        }
+        sources.extend(job.skills.iter().map(String::as_str));
+        if !sources.is_empty() {
+            self.persist(
+                job,
+                Progress::Context(format!("Loaded {}", sources.join(", "))),
+            )
+            .await?;
+        }
+        Ok(request)
+    }
+
     async fn generate(self, job: Generation) {
         let mut shutdown = self.shutdown.subscribe();
         let work = async {
+            let request = self.prepare(&job).await?;
             let (tx, mut rx) = mpsc::channel::<String>(32);
+            let mut answer = String::new();
             let flush = async {
                 while let Some(mut text) = rx.recv().await {
                     let until = tokio::time::Instant::now() + Duration::from_millis(40);
@@ -62,12 +101,22 @@ impl Host {
                         };
                         text.push_str(&delta);
                     }
+                    answer.push_str(&text);
                     self.persist(&job, Progress::Text(text)).await?;
                 }
                 Ok::<(), Fault>(())
             };
-            let (result, saved) = tokio::join!(self.provider.stream(&job, tx), flush);
-            saved.and(result)
+            let (result, saved) =
+                tokio::join!(self.provider.stream(&job.model, &request, tx), flush);
+            saved.and(result)?;
+            match self
+                .agent
+                .next(Input::Generated(&answer))
+                .map_err(|e| Fault::Invalid(e.0))?
+            {
+                Action::Finish => Ok(()),
+                Action::Generate(_) => Err(Fault::Invalid("Unexpected second model call.")),
+            }
         };
         let result = tokio::select! {
             biased;

@@ -1,5 +1,5 @@
 mod chat;
-pub use chat::{Chat, Message, Prompt, Role};
+pub use chat::{Chat, Message, Prompt, Role, SkillInfo};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use uuid::Uuid;
@@ -165,6 +165,7 @@ pub struct Steer {
 #[serde(rename_all = "snake_case")]
 pub enum ActivityKind {
     Started,
+    ContextLoaded,
     Generating,
     Completed,
     Failed,

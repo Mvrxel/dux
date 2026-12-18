@@ -179,6 +179,23 @@ Retry the same input with its original request ID if the connection drops.
 Use `client.follow_space` for the latest text or `client.show(task.id)` to
 look up a specific task.
 
+### Project instructions and skills
+
+The server supplies the short [system prompt](packages/agent/src/prompt/system.md)
+and the space directory's `AGENTS.md` when present. Use `/skills` to list
+available skills and `/skill NAME` to include one in your next chat task.
+`/skill off` clears the selection. The server looks for
+`.agents/skills/NAME/SKILL.md` in the project first and then in your home
+directory. Use a single-line `description` in the leading front matter for
+the picker. The directory name is the skill ID. Sources must be ordinary
+files, up to 32 KiB each. Symlinks are skipped.
+
+The agent reserves space for the current task and instructions, then adds
+recent complete turns from this space within a 64 KiB text budget. Unselected
+skills and Activity stay out of the model input. The server records source
+names in Activity and keeps the original instructions on disk. Selecting a
+skill supplies text only. It cannot run commands or grant permissions.
+
 ## Dev tools
 
 Press **F12** to toggle dev tools. Dev tools need at least 42 columns and 18
@@ -204,6 +221,7 @@ checked and tested on its own, for example with `cargo test -p dux-server`.
 
 | Directory | Package | Responsibility |
 | --- | --- | --- |
+| [packages/agent](packages/agent) | `dux-agent` | Pure agent decisions and bounded context construction |
 | [packages/cli](packages/cli) | `dux` | Commands, server startup and live integration tests |
 | [packages/client](packages/client) | `dux-client` | HTTP requests and live subscriptions |
 | [packages/local](packages/local) | `dux-local` | Profile paths, locks and server discovery files |
@@ -253,7 +271,8 @@ Local clients send authenticated HTTP requests under `/v1`.
 | `POST /spaces` | Send an absolute `directory` and `name`. Returns a stable `id` and `name` and ensures the folder has a default space. |
 | `GET /spaces/{space}` | Read the space, names in this directory and the latest eight tasks with their activity. |
 | `GET /spaces/{space}/events` | Subscribe to the same snapshot over server-sent events. |
-| `POST /spaces/{space}/messages` | Send a UUID `request_id`, model slug `model` and `text`. Returns the saved run with its chat messages and attempt ID. |
+| `GET /spaces/{space}/skills` | List skill names and descriptions. |
+| `POST /spaces/{space}/messages` | Send up to eight optional `skills` by name, a UUID `request_id`, model slug `model` and `text`. Returns the saved run with its chat messages and attempt ID. |
 | `POST /spaces/{space}/runs` | Send `task`, `workflow` and a UUID `request_id`. Returns the run. |
 | `POST /spaces/{space}/runs/{id}/steer` | Send `text` and a UUID `request_id` to update an unfinished task. Returns the updated run. |
 

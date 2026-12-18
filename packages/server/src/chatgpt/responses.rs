@@ -1,9 +1,5 @@
 use super::{NOT_CONNECTED, Service};
-use crate::{
-    Fault, Result,
-    chat::ModelProvider,
-    engine::chat::{Generation, MAX_ANSWER},
-};
+use crate::{Fault, Result, chat::ModelProvider, engine::chat::MAX_ANSWER};
 use futures_util::future::BoxFuture;
 use serde::Deserialize;
 use serde_json::json;
@@ -68,7 +64,8 @@ impl Responses {
 impl ModelProvider for Responses {
     fn stream<'a>(
         &'a self,
-        request: &'a Generation,
+        model: &'a str,
+        request: &'a dux_agent::ModelRequest,
         output: mpsc::Sender<String>,
     ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
@@ -85,7 +82,7 @@ impl ModelProvider for Responses {
                 .client
                 .post(&self.url)
                 .bearer_auth(self.access().await?)
-                .json(&json!({"model":request.model, "input":input,"stream":true,"store":false}))
+                .json(&json!({"model":model, "instructions":request.instructions, "input":input,"stream":true,"store":false}))
                 .send()
                 .await
                 .map_err(network)?;

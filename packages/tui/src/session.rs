@@ -98,6 +98,7 @@ fn deliver(
         let sent = match command {
             Command::Prompt(space, prompt) => {
                 retry = Some(Retry {
+                    skill: prompt.skills.first().cloned(),
                     space,
                     target: None,
                     request: prompt.request_id,
@@ -109,6 +110,7 @@ fn deliver(
             }
             Command::Start(space, start) => {
                 retry = Some(Retry {
+                    skill: None,
                     space,
                     target: None,
                     request: start.request_id,
@@ -120,6 +122,7 @@ fn deliver(
             }
             Command::Steer { space, id, input } => {
                 retry = Some(Retry {
+                    skill: None,
                     space,
                     target: Some(id),
                     request: input.request_id,
