@@ -4,7 +4,24 @@ use dux_client::chat::apart;
 use dux_protocol::{
     ActivityKind, ChatPart, Control, Decision, Entry, Message, Role, Status, workflow,
 };
+use rune::{GrowthSpec, Spring};
 use uuid::Uuid;
+
+/// Rows take their new height at once, so the newest words are never cut off below the view.
+const ROWS: GrowthSpec = GrowthSpec {
+    spring: Spring::NONE,
+    edge: rune::edge::FEATHER,
+};
+
+/// One message with what stands right above and below it. A long list needs a key and the full
+/// height of each row.
+fn exchange(id: Uuid) -> El {
+    col()
+        .key(format!("exchange-{id}"))
+        .w_full()
+        .gap(16.0)
+        .arrives_whole()
+}
 
 impl Palette {
     pub(super) fn messages(&self, s: &State, width: f32, reduced: bool) -> El {
@@ -13,7 +30,7 @@ impl Palette {
         let id = s.page.space.id;
         if let Some(previous) = s.page.previous {
             list = list.child(
-                row().w_full().center().child(
+                row().key("earlier-tasks").w_full().center().child(
                     self.button("earlier", "Earlier tasks")
                         .px(12.0)
                         .child(self.note("Earlier tasks"))
@@ -22,7 +39,9 @@ impl Palette {
             );
         }
         if s.personal && s.page.focus.is_none() {
-            list = self.timeline(s, list.gap(16.0), room, reduced);
+            // Only messages near the view are laid out, so a long chat draws like a new one.
+            let rows = list.key("rows").gap(16.0).growth(ROWS).virtualize(120.0);
+            list = self.timeline(s, rows, room, reduced);
         } else {
             for entry in &s.page.entries {
                 list = list.child(self.conversation(s, entry, room, reduced));
@@ -51,21 +70,23 @@ impl Palette {
         let mut last: Option<&Message> = None;
         for part in shown {
             let message = &part.message;
+            let mut row = exchange(message.id);
             // A reply shows its question only when the two are apart. A second message in
             // the same turn follows the first without repeating it.
             if let (Some(id), Some(quote)) = (message.reply_to, &part.quote)
                 && apart(last, id)
             {
-                list = list.child(self.quote(message, &quote.text, width));
+                row = row.child(self.quote(message, &quote.text, width));
             }
             let text = &message.text;
-            list = list.child(self.public_message(workflow::CHAT, message, text, width));
+            row = row.child(self.public_message(workflow::CHAT, message, text, width));
             if thread.is_none() && message.role == Role::User {
                 let replies = threads::later(shown, message.id);
                 if replies > 0 {
-                    list = list.child(self.replies(message.id, replies));
+                    row = row.child(self.replies(message.id, replies));
                 }
             }
+            list = list.child(row);
             last = Some(message);
         }
         for entry in &s.page.entries {
@@ -77,22 +98,22 @@ impl Palette {
             {
                 continue;
             }
-            let answer = run.chat.as_ref().and_then(|chat| chat.messages.last());
-            if let Some(answer) = answer
-                && matches!(run.status, Status::Generating | Status::Queued)
-                && let Some(id) = answer.reply_to
-                && let Some(question) = shown.iter().find(|p| p.message.id == id)
+            if let Some(live) = self.live(entry, width, reduced)
+                && let Some(answer) = run.chat.as_ref().and_then(|chat| chat.messages.last())
             {
-                if apart(last, id) {
-                    list = list.child(self.quote(answer, &question.message.text, width));
+                let mut row = exchange(answer.id);
+                if let Some(id) = answer.reply_to
+                    && let Some(question) = shown.iter().find(|p| p.message.id == id)
+                {
+                    if apart(last, id) {
+                        row = row.child(self.quote(answer, &question.message.text, width));
+                    }
+                    last = Some(answer);
                 }
-                last = Some(answer);
-            }
-            if let Some(live) = self.live(entry, width, reduced) {
-                list = list.child(live);
+                list = list.child(row.child(live));
             }
             if let Some(reason) = run.chat.as_ref().and_then(|chat| chat.error.as_ref()) {
-                list = list.child(self.warning(reason));
+                list = list.child(self.warning(reason).key(format!("error-{}", run.id)));
             }
             if !run.draft.is_empty() {
                 list = list.child(self.draft(entry, width).key(format!("draft-{}", run.id)));

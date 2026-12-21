@@ -382,6 +382,8 @@ Offline handoffs stay local.
 
 The server stores the conversation in SQLite, sends `store: false` and
 `stream: true`, and commits text in batches before publishing snapshots.
+A batch survives a server crash. A power loss can drop the end of a reply that
+was still arriving, because only the next step waits for the disk.
 Up to eight responses can run concurrently in a profile. Requests beyond
 that in project mode return a busy error. Main queues new messages. A reply is limited to 32 KiB. A failed or interrupted
 reply keeps its partial text. Only a completion event marks a reply complete.
@@ -396,7 +398,7 @@ let task = chat.send(&input)?;
 ```
 
 Retry the same input with its original request ID if the connection drops.
-Use `client.follow_space` for the latest text or `client.show(task.id)` to
+Use `client.live(space.id)` for the latest text or `client.show(task.id)` to
 look up a specific task.
 
 ### Steer, cancel and resume

@@ -16,7 +16,19 @@ use uuid::Uuid;
 const BREAK: &str = "\n\n";
 
 impl Engine {
+    /// Streamed text is committed without waiting for the disk. Every other step waits, and
+    /// that also secures the text before it.
     pub(crate) fn progress(&mut self, id: RunId, attempt: Uuid, update: Progress) -> Result<()> {
+        if !matches!(update, Progress::Text(_)) {
+            return self.apply(id, attempt, update);
+        }
+        self.db.execute_batch("PRAGMA synchronous=NORMAL")?;
+        let result = self.apply(id, attempt, update);
+        self.db.execute_batch("PRAGMA synchronous=FULL")?;
+        result
+    }
+
+    fn apply(&mut self, id: RunId, attempt: Uuid, update: Progress) -> Result<()> {
         let mut run = self.get(Some(id))?.ok_or(Fault::Missing)?;
         let chat = run.chat.as_mut().ok_or(Fault::Missing)?;
         if (run.status != Status::Generating

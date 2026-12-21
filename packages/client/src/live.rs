@@ -17,6 +17,10 @@ use tungstenite::{
     protocol::WebSocketConfig,
 };
 
+/// How long a read waits before the reader looks for local navigation or shutdown. Opening
+/// another Space waits this long at worst.
+const NAVIGATION_WAIT: Duration = Duration::from_millis(20);
+
 pub struct Live {
     socket: WebSocket<Channel>,
     view: View,
@@ -113,7 +117,7 @@ impl Client {
             last_read,
         };
         if work {
-            live.read_timeout(Duration::from_millis(120))?;
+            live.read_timeout(NAVIGATION_WAIT)?;
         }
         live.ack(size)?;
         Ok(live)
@@ -215,7 +219,7 @@ impl Live {
                 && view.focus == focus
             {
                 if self.revision.is_some() {
-                    self.read_timeout(Duration::from_millis(120))?;
+                    self.read_timeout(NAVIGATION_WAIT)?;
                 }
                 self.view = view;
                 self.pending = 0;

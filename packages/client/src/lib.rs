@@ -11,7 +11,6 @@ pub mod workspace;
 use dux_local::{Endpoint, try_server_lock};
 use dux_protocol::{Decision, OpenSpace, Run, RunId, Space, SpaceSnapshot, Start, Status, Steer};
 use std::{
-    io::{self, BufRead, BufReader, Read},
     path::Path,
     thread,
     time::{Duration, Instant},
@@ -193,54 +192,6 @@ impl Client {
 
     pub fn steer(&self, space: i64, id: RunId, steer: Steer) -> Result<Run> {
         self.chat(space).steer(id, &steer)
-    }
-
-    pub fn follow_space(
-        &self,
-        id: i64,
-        focus: Option<RunId>,
-        update: impl FnMut(SpaceSnapshot) -> Result<()>,
-        stop: impl FnMut() -> bool,
-    ) -> Result<()> {
-        self.stream(
-            &format!("spaces/{id}/events{}", focus_query(focus)),
-            update,
-            stop,
-        )
-    }
-
-    pub fn follow(
-        &self,
-        id: Option<RunId>,
-        update: impl FnMut(Option<Run>) -> Result<()>,
-    ) -> Result<()> {
-        let route = id.map_or_else(|| "events".to_string(), |id| format!("runs/{id}/events"));
-        self.stream(&route, update, || false)
-    }
-
-    fn stream<T: serde::de::DeserializeOwned>(
-        &self,
-        route: &str,
-        mut update: impl FnMut(T) -> Result<()>,
-        mut stop: impl FnMut() -> bool,
-    ) -> Result<()> {
-        let mut reader = BufReader::new(self.get(route)?.into_reader());
-        let mut line = String::new();
-        loop {
-            line.clear();
-            if reader.by_ref().take(2 * 1024 * 1024).read_line(&mut line)? == 0 {
-                return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
-            }
-            if stop() {
-                return Ok(());
-            }
-            if !line.ends_with('\n') {
-                return Err("Incomplete or oversized server event".into());
-            }
-            if let Some(data) = line.strip_prefix("data:") {
-                update(serde_json::from_str(data)?)?;
-            }
-        }
     }
 }
 

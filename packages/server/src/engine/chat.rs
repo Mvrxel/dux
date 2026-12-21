@@ -177,6 +177,11 @@ mod tests {
         engine
             .progress(run.id, next.attempt, Progress::Text("current".into()))
             .expect("current partial");
+        let synchronous: i64 = engine
+            .db
+            .pragma_query_value(None, "synchronous", |r| r.get(0))
+            .expect("setting");
+        assert_eq!(synchronous, 2, "every other write waits for the disk");
         let latest = engine
             .get(Some(run.id))
             .expect("lookup")

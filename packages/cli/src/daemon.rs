@@ -67,6 +67,6 @@ pub fn local(home: &Path) -> Result<Client> {
             )
             .into());
         }
-        thread::sleep(Duration::from_millis(40));
+        thread::sleep(Duration::from_millis(5));
     }
 }

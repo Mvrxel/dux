@@ -93,6 +93,24 @@ fn replay_retains_128_commits_and_falls_back_to_a_bounded_view() {
 }
 
 #[test]
+fn a_restart_during_an_answer_makes_every_client_read_the_space_again() {
+    let (dir, mut engine, mut reader, id) = fixture();
+    let restart = |engine: Engine| {
+        drop(engine);
+        Engine::open(Connection::open(dir.path().join("live.db")).expect("writer")).expect("engine")
+    };
+    let job = begin(&mut engine, id);
+    send(&mut engine, &job, "text the disk may not have yet");
+    let (seen, _) = packet(&mut reader, id, None);
+    let engine = restart(engine);
+    let (next, frame) = packet(&mut reader, id, Some(seen));
+    assert_ne!(next.epoch, seen.epoch);
+    assert!(snapshot(frame).active.is_empty());
+    restart(engine);
+    assert_eq!(packet(&mut reader, id, Some(next)).1, Frame::Ready(next));
+}
+
+#[test]
 fn a_large_reply_can_be_paged_in_full_after_a_snapshot_or_resync() {
     let (_dir, mut engine, mut reader, id) = fixture();
     let job = begin(&mut engine, id);
