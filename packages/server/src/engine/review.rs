@@ -13,7 +13,8 @@ use uuid::Uuid;
 
 /// What the user reads before deciding on an effect.
 pub(crate) struct Effect {
-    pub detail: String,
+    /// Or why it cannot be shown. That only matters when someone has to judge the effect.
+    pub detail: std::result::Result<String, &'static str>,
     /// Auto mode runs these without a check.
     pub routine: bool,
 }
@@ -115,7 +116,11 @@ impl Engine {
         if asks {
             self.has_room()?;
         }
-        let state = if asks || checks {
+        let detail = effect
+            .filter(|_| asks || checks)
+            .map(|effect| effect.detail.map_err(Fault::Invalid))
+            .transpose()?;
+        let state = if detail.is_some() {
             "checking"
         } else {
             "running"
@@ -127,14 +132,14 @@ impl Engine {
         )?;
         let id = tx.last_insert_rowid();
         record(&tx, &run, ActivityKind::Operation, label)?;
-        let admitted = match effect {
-            Some(effect) if asks => {
-                ask(&tx, &mut run, id, name, effect.detail, None)?;
+        let admitted = match detail {
+            Some(detail) if asks => {
+                ask(&tx, &mut run, id, name, detail, None)?;
                 tx.commit()?;
                 return Ok((id, Admitted::Ask(self.decision(run.id))));
             }
-            Some(effect) if checks => Admitted::Check(effect.detail),
-            _ => Admitted::Run,
+            Some(detail) => Admitted::Check(detail),
+            None => Admitted::Run,
         };
         tx.commit()?;
         Ok((id, admitted))
@@ -264,7 +269,7 @@ mod tests {
             .begin_call(scope, "return 1".into(), None, None)
             .expect("call");
         let effect = Effect {
-            detail: "shell.exec".into(),
+            detail: Ok("shell.exec".into()),
             routine,
         };
         let (op, admitted) = engine

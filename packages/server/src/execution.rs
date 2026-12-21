@@ -95,7 +95,7 @@ impl Host {
             root: root.into(),
             home: self.code.home.clone(),
         };
-        tokio::task::spawn_blocking(move || workspace.read(&path))
+        tokio::task::spawn_blocking(move || workspace.read(&path, None, None))
             .await
             .map_err(|e| Fault::Storage(e.into()))?
             .map_err(|_e| Fault::Invalid("Cannot read the approved file"))

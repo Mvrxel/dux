@@ -10,7 +10,11 @@ pub const PERSONAL: &str = include_str!("prompt/personal.md");
 pub const PROPOSALS: &str = include_str!("prompt/proposals.md");
 pub const RESPOND: &str = include_str!("prompt/respond.md");
 pub const ANNOUNCE: &str = include_str!("prompt/announce.md");
-pub const CODE: &str = include_str!("prompt/code.md");
+pub const CODE: &str = concat!(
+    include_str!("prompt/files.md"),
+    include_str!("prompt/code.md")
+);
+pub const FILES: &str = include_str!("prompt/files.md");
 
 pub struct CodeCall {
     pub id: String,
@@ -70,6 +74,7 @@ impl Agent for Dux {
         }
     }
 }
+
 /// Characters that reorder the text around them, which could disguise an operation.
 pub fn directional(c: char) -> bool {
     matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')

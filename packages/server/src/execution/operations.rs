@@ -29,7 +29,7 @@ impl Runner<'_> {
             return Err("Operation unavailable in this space".into());
         }
         let builtin = BUILTINS.iter().find(|op| op.name == name);
-        let effect = self.effect(&name, &args, builtin, readonly)?;
+        let (effect, args) = self.effect(&name, args, builtin, readonly).await?;
         let scope = self.scope;
         let label = approval::label(&name, &args);
         let operation = name.clone();

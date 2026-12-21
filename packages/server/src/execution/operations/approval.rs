@@ -21,30 +21,78 @@ const CHECK: Duration = Duration::from_secs(45);
 /// Operations remembered as evidence for later checks in the same run.
 const REMEMBERED: usize = 64;
 
+const LIMIT: usize = 32 * 1024;
+
+/// Keeps line breaks and tabs and spells out anything else a client could not show.
+fn visible(text: &str) -> String {
+    let mut result = String::with_capacity(text.len());
+    for c in text.chars() {
+        if (c.is_control() && !matches!(c, '\n' | '\t'))
+            || matches!(
+                c,
+                '\u{200b}'..='\u{200f}' | '\u{2028}' | '\u{2029}' | '\u{2060}' | '\u{feff}'
+            )
+        {
+            result.extend(c.escape_unicode());
+        } else {
+            result.push(c);
+        }
+    }
+    result
+}
+
+/// What the user reads before deciding. It must show the whole effect or refuse to ask.
+fn detail(name: &str, warning: &str, body: &str) -> Result<String, &'static str> {
+    let text = visible(body);
+    if text.len() > LIMIT || body.contains(dux_agent::directional) {
+        return Err("Operation too large or uses hidden direction controls");
+    }
+    Ok(format!("{name}{warning}\n{text}"))
+}
+
+fn body(name: &str, args: &[Value]) -> Result<String, String> {
+    if name == "shell.exec"
+        && let Some(command) = args.first().and_then(Value::as_str)
+    {
+        let mut text = format!("$ {}", command.replace('\n', "\n> "));
+        if let Some(options) = args.get(1) {
+            text.push_str(&format!("\nOptions: {options}"));
+        }
+        return Ok(text);
+    }
+    serde_json::to_string_pretty(args).map_err(|e| e.to_string())
+}
+
 impl Runner<'_> {
-    /// Describes an operation that needs admission, or nothing when it has no effect.
-    pub(super) fn effect(
+    /// Describes an operation that needs admission, or nothing when it has no effect. Also
+    /// returns the arguments to run once it is admitted.
+    pub(super) async fn effect(
         &self,
         name: &str,
-        args: &[Value],
+        args: Vec<Value>,
         spec: Option<&Spec>,
         readonly: bool,
-    ) -> Result<Option<Effect>, String> {
-        Ok(match spec.map(|op| &op.access) {
-            Some(Read) => None,
+    ) -> Result<(Option<Effect>, Vec<Value>), String> {
+        Ok(match spec {
+            Some(Spec { access: Read, .. }) => (None, args),
             _ if readonly => return Err("Plugins can only read project files".into()),
-            Some(Local) => None,
-            Some(Approval(warning)) => {
-                let text = serde_json::to_string_pretty(args).map_err(|e| e.to_string())?;
-                if text.len() > 32 * 1024 || text.chars().any(dux_agent::directional) {
-                    return Err("Operation too large or uses hidden direction controls".into());
-                }
-                Some(Effect {
-                    detail: format!("{name}{warning}\n{text}"),
-                    routine: review::routine(name, args),
-                })
+            Some(Spec { access: Local, .. }) => (None, args),
+            Some(Spec {
+                access: Approval(warning),
+                handler,
+                ..
+            }) => {
+                let (body, args) = match self.preview(*handler, &args).await? {
+                    Some(preview) => preview,
+                    None => (body(name, &args)?, args),
+                };
+                let effect = Effect {
+                    detail: detail(name, warning, &body),
+                    routine: review::routine(name, &args),
+                };
+                (Some(effect), args)
             }
-            None if self.host.code.plugins.operations.contains_key(name) => None,
+            None if self.host.code.plugins.operations.contains_key(name) => (None, args),
             None => return Err("Unknown operation".into()),
         })
     }
@@ -138,6 +186,9 @@ pub(super) fn label(name: &str, args: &[Value]) -> String {
     if matches!(
         name,
         "fs.read"
+            | "fs.list"
+            | "fs.edit"
+            | "fs.write"
             | "fs.patch"
             | "fs.glob"
             | "fs.search"
@@ -155,5 +206,25 @@ pub(super) fn label(name: &str, args: &[Value]) -> String {
         )
     } else {
         name.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_approval_cannot_hide_part_of_a_command() {
+        let show = |command: &str| {
+            body("shell.exec", &[json!(command), json!({"cwd":"src"})])
+                .and_then(|text| detail("shell.exec", "", &text).map_err(Into::into))
+        };
+        assert_eq!(
+            show("ls\r\u{1b}[2K\nrm -r x\u{200b}").as_deref(),
+            Ok("shell.exec\n$ ls\\u{d}\\u{1b}[2K\n> rm -r x\\u{200b}\nOptions: {\"cwd\":\"src\"}")
+        );
+        assert!(show("echo \u{202e}cba").is_err());
+        assert!(show(&"x".repeat(LIMIT)).is_err());
+        assert!(show(&"\u{1b}".repeat(LIMIT / 4)).is_err());
     }
 }

@@ -119,13 +119,14 @@ pub fn routine(operation: &str, input: &[Value]) -> bool {
     match operation {
         // Helpers run nothing by themselves. Each effect they ask for is checked on its own.
         "agent.spawn" | "agent.steer" => true,
-        // The host keeps patches inside the folder. Hidden files can hold hooks, CI jobs and
+        // The host keeps edits inside the folder. Hidden files can hold hooks, CI jobs and
         // shell startup files, which run later without anyone looking.
-        "fs.patch" => text.is_some_and(|path| {
-            path.split('/')
-                .all(|p| !p.is_empty() && !p.starts_with('.'))
-        }),
-        "shell.exec" => text.is_some_and(|command| command.split("&&").all(views)),
+        "fs.edit" | "fs.write" | "fs.patch" => text.is_some_and(visible),
+        "shell.exec" => {
+            let directory = input.get(1).and_then(|options| options.get("cwd"));
+            text.is_some_and(|command| command.split("&&").all(views))
+                && directory.is_none_or(|path| path.as_str().is_some_and(visible))
+        }
         _ => false,
     }
 }
@@ -158,7 +159,7 @@ impl Viewer {
     }
 }
 
-/// A name inside the folder with no hidden part, also after a revision such as `HEAD:`.
+/// A path inside the folder with no hidden part, also after a revision such as `HEAD:`.
 fn visible(word: &str) -> bool {
     word.strip_suffix('/')
         .unwrap_or(word)
@@ -327,13 +328,21 @@ mod tests {
 
     #[test]
     fn edits_and_helpers_are_routine_but_hidden_files_and_lasting_changes_are_not() {
-        for path in ["src/main.rs", "package.json"] {
-            assert!(routine("fs.patch", &[json!(path), json!("text")]));
+        for name in ["fs.edit", "fs.write", "fs.patch"] {
+            assert!(routine(name, &[json!("src/main.rs"), json!("text")]));
+            assert!(!routine(name, &[json!("src/.hidden"), json!("text")]));
+        }
+        let list = |options| routine("shell.exec", &[json!("ls"), options]);
+        assert!(list(json!({"cwd":"src","timeout":5})) && list(json!({})));
+        for cwd in [json!("../other"), json!("/etc"), json!(".github"), json!(1)] {
+            assert!(!list(json!({ "cwd": cwd })));
         }
         for path in [
             ".bashrc",
             ".github/workflows/ci.yml",
             "app/.husky/pre-commit",
+            "/home/ana/.profile",
+            "../notes.md",
             "",
         ] {
             assert!(!routine("fs.patch", &[json!(path), json!("text")]));
