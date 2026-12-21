@@ -1,6 +1,7 @@
 mod appearance;
 mod connection;
 mod folders;
+mod guide;
 mod picker;
 mod session;
 mod threads;
@@ -8,6 +9,7 @@ mod ui;
 
 use dux_client::Client;
 use dux_protocol::{Attention, RunId, SpaceSnapshot};
+use guide::{Guide, Progress};
 use picker::{Catalog, Menu};
 use rune::{AppSpec, ColorScheme, Key, KeyEvent, TextEdit, Tx, Waker};
 use session::{Command, Event, Inspection, Message, Query, Session, selection};
@@ -35,7 +37,10 @@ enum Reply {
 struct State {
     connection: connection::Connection,
     personal: bool,
-    setup_required: bool,
+    /// No ChatGPT account can answer. Conversations stay readable.
+    signed_out: bool,
+    guide: Option<Guide>,
+    progress: Progress,
     spaces_open: bool,
     /// Projects folded in the sidebar, by folder.
     collapsed: std::collections::BTreeSet<String>,
@@ -85,7 +90,9 @@ impl State {
             connection: connection::Connection::default(),
             home,
             personal: false,
-            setup_required: false,
+            signed_out: false,
+            guide: None,
+            progress: Progress::default(),
             spaces_open: false,
             collapsed: Default::default(),
             adding: None,
@@ -148,6 +155,7 @@ impl State {
         }
         self.inspect_panel();
         self.load_folders();
+        self.load_repositories();
         if std::mem::take(&mut self.focus_input) {
             tx.focus("composer", false);
             changed = true;
@@ -294,12 +302,9 @@ impl State {
                     Err(error) => self.error = Some(error.to_string()),
                 }
             }
-            Event::SignIn(Err(error)) => self.error = Some(error.to_string()),
-            Event::SignIn(Ok(())) => {
-                self.setup_required = false;
-                self.error = None;
-                self.focus_input = true;
-            }
+            Event::Link(attempt, link) => self.received_link(attempt, link),
+            Event::SignIn(attempt, result) => self.signed_in(attempt, result),
+            Event::Repositories(result) => self.suggest(result),
             Event::Offline => self.offline = true,
             Event::Revoked => {
                 self.offline = true;
@@ -328,6 +333,10 @@ impl State {
                 self.pending = false;
                 let sending = std::mem::take(&mut self.sending);
                 match result {
+                    Err(error) if error.is::<dux_client::SignInRequired>() => {
+                        self.opening = None;
+                        self.signed_out = true;
+                    }
                     Err(error) => {
                         self.opening = None;
                         self.error = Some(error.to_string());
@@ -354,6 +363,9 @@ impl State {
                         self.close_work();
                         self.panel_closed = closed;
                         self.menu = None;
+                        if self.guide.is_some() {
+                            self.finish_guide();
+                        }
                         if let Some((space, work)) = self.opening.take()
                             && space == self.page.space.id
                         {
@@ -362,6 +374,7 @@ impl State {
                         tx.scroll_to_bottom("messages");
                     }
                     Ok(None) if sending => {
+                        self.signed_out = false;
                         if self.personal
                             && self.retry.as_ref().is_some_and(|(message, _)| {
                                 let text = self.input.text.trim();
@@ -388,25 +401,31 @@ impl State {
     }
 
     fn post(&mut self, command: Command) {
+        self.request(command);
+    }
+
+    /// Hands a request to the server and reports whether the queue took it.
+    fn request(&mut self, command: Command) -> bool {
         if self.pending {
-            return;
+            return false;
         }
         if command.navigates() && self.reply.is_some() && !self.input.text.is_empty() {
             self.error = Some("Send or clear your reply before browsing other tasks.".into());
-            return;
+            return false;
         }
         let sending = matches!(command, Command::Send(..));
-        if self
+        let taken = self
             .session
             .as_ref()
-            .is_some_and(|s| s.commands.try_send(command).is_ok())
-        {
+            .is_some_and(|s| s.commands.try_send(command).is_ok());
+        if taken {
             self.error = None;
             self.pending = true;
             self.sending = sending;
         } else {
             self.error = Some("Could not send this request. Reopen dux and try again.".into());
         }
+        taken
     }
 
     fn send(&mut self, tx: &mut Tx) {
@@ -550,10 +569,8 @@ fn main() -> Result<()> {
         state.connection.load(&state.home)?;
         state.personal = personal;
         if let Some(profile) = profile {
+            state.greet(&profile);
             state.model = Some(profile.model);
-            if profile.account == dux_protocol::AccountState::SetupRequired {
-                state.setup_required = true;
-            }
         }
         state.stream = Some(stream);
         state

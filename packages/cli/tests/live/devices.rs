@@ -128,6 +128,13 @@ fn paired_devices_are_scoped_revocable_and_pinned_across_restarts() {
             .expect("browse")
             .status()
     };
+    let suggest = |agent: &ureq::Agent| {
+        agent
+            .get(url(port, "repositories"))
+            .call()
+            .expect("suggestions")
+            .status()
+    };
     let project = |agent: &ureq::Agent| {
         agent
             .post(url(port, "projects"))
@@ -154,7 +161,9 @@ fn paired_devices_are_scoped_revocable_and_pinned_across_restarts() {
         assert_eq!(browse(agent), 403);
         assert_eq!(project(agent), 403);
     }
+    assert_eq!(suggest(&worker), 403);
     assert_eq!(browse(&approver), 200);
+    assert_eq!(suggest(&approver), 200);
     assert_eq!(project(&approver), 200);
     assert_eq!(folder(&approver), 200);
     assert_eq!(ask(&approver), 200);

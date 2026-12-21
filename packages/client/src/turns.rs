@@ -1,7 +1,7 @@
 use crate::{Client, Result, check, outbox::Outbox};
 use dux_protocol::{
-    AccountState, Approvals, Entry, Listing, OpenProject, PersonalSpace, Profile, Receipt, RunId,
-    Space, Turn,
+    AccountState, Approvals, Entry, Listing, OpenProject, PersonalSpace, Profile, Receipt,
+    Repositories, RunId, Space, Turn,
 };
 use uuid::Uuid;
 
@@ -9,6 +9,17 @@ use dux_protocol::{
     Decision,
     approval::{Approval, Choice, ProjectLink, Recorded},
 };
+
+/// The server has no ChatGPT account that can answer. Nothing was sent.
+#[derive(Debug)]
+pub struct SignInRequired;
+
+impl std::fmt::Display for SignInRequired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Sign in to ChatGPT and enable your plan to send messages.")
+    }
+}
+impl std::error::Error for SignInRequired {}
 
 impl Client {
     pub fn pending_approvals(&self, space: i64) -> Result<Vec<Approval>> {
@@ -98,6 +109,11 @@ impl Client {
             }
         }
         self.get_json(&query)
+    }
+
+    /// Git repositories on the server that someone without a project may want to open.
+    pub fn repositories(&self) -> Result<Repositories> {
+        self.get_json("repositories")
     }
 
     /// One run and its recent activity, including a helper's private work.
@@ -203,10 +219,14 @@ impl Client {
                 .with_config()
                 .limit(4096)
                 .read_to_string()?;
-            if let Ok(problem) = serde_json::from_str::<serde_json::Value>(&body)
-                && let Some(message) = problem.get("message").and_then(|v| v.as_str())
-            {
-                return Err(message.to_owned().into());
+            if let Ok(problem) = serde_json::from_str::<serde_json::Value>(&body) {
+                let field = |name| problem.get(name).and_then(|v| v.as_str());
+                if field("code") == Some("setup_required") {
+                    return Err(SignInRequired.into());
+                }
+                if let Some(message) = field("message") {
+                    return Err(message.to_owned().into());
+                }
             }
             return Err(format!("{status} {body}").into());
         }

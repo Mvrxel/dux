@@ -439,22 +439,32 @@ def desktop(binary):
 
         try:
             session.log(f"Launch {binary} in a private desktop profile")
-            capture("main", "composer", "personal-spaces", "space-filter", "sign-in", personal=True)
-            capture("main-settings", "choose-folder", "appearance", "model", "connection",
-                    steps=[tap("details")], personal=True)
+            capture("welcome", "guide", "guide-scene", "sign-in", "welcome-connect", personal=True,
+                    # The preview conversation needs six seconds to arrive.
+                    steps=[{"t": 0.01, "type": "move", "x": 1, "y": 1}], at=6.6,
+                    absent=["composer", "personal-spaces"])
+            capture("welcome-small", "guide", "sign-in", "welcome-connect", personal=True, size="360x400")
             ssh = Path(home) / ".ssh"
             ssh.mkdir()
             (ssh / "config").write_text("Host personal-vm\nHost *\n")
             env["HOME"] = home
-            capture("connection", "ssh-host", "saved-host-0", "connect", personal=True,
-                    steps=[tap("welcome-connect")], absent=["saved-host-1"])
+            capture("connection", "ssh-host", "saved-host-0", "connect", "scene-server", personal=True,
+                    steps=[tap("welcome-connect")], absent=["saved-host-1", "sign-in"])
+            # With something to return to, being signed out leaves the conversations open.
+            session.api("spaces", {"request_id": str(uuid.uuid4()), "name": "Notes"})
+            capture("main", "composer", "personal-spaces", "space-filter", "signed-out", "idea-0",
+                    personal=True, absent=["guide"])
+            capture("sign-in-again", "guide", "sign-in", "guide-close", personal=True,
+                    steps=[tap("sign-in-again")])
+            capture("main-settings", "choose-folder", "appearance", "model", "connection",
+                    steps=[tap("details")], personal=True)
             capture("connection-small", "connect", "ssh-host", personal=True, size="390x620",
                     steps=[tap("details"), tap("connection", 0.45), tap("saved-host-0", 0.8)],
                     at=1.3, absent=["saved-host-0"])
             env.pop("HOME")
             if "HOME" in os.environ:
                 env["HOME"] = os.environ["HOME"]
-            capture("main-small", "composer", "switch-space", "sign-in", personal=True,
+            capture("main-small", "composer", "switch-space", "sign-in-again", personal=True,
                     size="390x700", absent=["personal-spaces"])
             capture("personal-space", "composer", "space-1", "space-filter", "add-project", personal=True,
                     steps=[tap("space-filter"), write("Ideas"), tap("create-space", 0.5)])

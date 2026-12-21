@@ -12,10 +12,13 @@ It builds both binaries, uses a disposable profile and exercises the default
 Rune interface headlessly. No display server or tmux session is needed.
 Run `./check.sh` separately. A concurrent Cargo build in the same target
 directory can replace the running server's executable before it starts a worker.
-Inspect `folder-picker.png`, `projects.png`, `conversation.png`, `commands.png`, `details.png`, `models.png`, `work.png`,
+Inspect `welcome.png`, `connection.png`, `main.png`, `folder-picker.png`, `projects.png`, `conversation.png`, `commands.png`, `details.png`, `models.png`, `work.png`,
 `narrow-work.png`, the matching JSON trees and `actions.txt` in the printed
 directory. The driver checks command filtering, keyboard selection, the
 signed-out model picker, search and closing Work with an unsent reply.
+`welcome.png` is the first run of a new profile and `main.png` the same profile
+once it has a Space. The steps after sign-in need an account, so
+`cargo test --manifest-path packages/desktop/Cargo.toml guide` covers them.
 Compare `light.png`, `dark.png` and `system.png` with their `-restored.png`
 captures. Switching themes keeps the draft intact. Restarting restores the
 theme, and System follows the desktop.
