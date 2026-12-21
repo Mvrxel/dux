@@ -78,7 +78,7 @@ async fn control(
     Path((space, id, action)): Path<(i64, i64, String)>,
     Json(input): Json<TaskControl>,
 ) -> Result<Json<Task>> {
-    host.change(move |e| e.task_control(space, id, &action, input, None))
+    host.change(move |e| e.task_control(space, id, &action, input))
         .await
 }
 

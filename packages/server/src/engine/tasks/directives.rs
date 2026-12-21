@@ -1,7 +1,7 @@
 //! Applies the directive a run returns at the end of its turn.
 
 use super::{membership, owner, terminal, view};
-use crate::engine::{Fault, Result, events, spaces, topics, validate_task};
+use crate::engine::{Fault, Result, events, reports, spaces, topics, validate_task};
 use dux_protocol::{Message, Role, Run, RunId, Status};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
@@ -32,7 +32,7 @@ pub(crate) enum Directive {
     },
 }
 
-fn parts(value: Value) -> Result<Vec<String>> {
+pub(in crate::engine) fn parts(value: Value) -> Result<Vec<String>> {
     let texts = if let Value::String(s) = value {
         vec![s]
     } else {
@@ -67,6 +67,35 @@ pub(in crate::engine) fn publish(
         messages.push(message);
     }
     Ok(messages)
+}
+
+/// Reports whether the user said something that no coordinator turn has read yet.
+pub(in crate::engine) fn unread(db: &Connection, task: i64) -> Result<bool> {
+    Ok(db
+        .prepare(
+            "SELECT 1 FROM inbox WHERE task=?1 AND target=0 AND delivered=0 AND answer IS NULL",
+        )?
+        .exists([task])?)
+}
+
+/// Sets a decision aside because the user spoke while the coordinator was making it.
+fn reconsider(db: &Connection, run: RunId, task: i64, action: &Directive) -> Result<()> {
+    let draft: String = match action {
+        Directive::Complete { summary: text, .. }
+        | Directive::Fail { reason: text, .. }
+        | Directive::Block { question: text } => text.chars().take(512).collect(),
+        Directive::Wait { .. } | Directive::Reply { .. } => String::new(),
+    };
+    super::wake(db, task)?;
+    events::emit(
+        db,
+        task,
+        "task.reconsidered",
+        "server",
+        Some(run),
+        json!({"draft":draft}),
+    )?;
+    Ok(())
 }
 
 fn wait_for_answer(db: &Connection, run: &mut Run, task: i64, question: Uuid) -> Result<()> {
@@ -178,6 +207,9 @@ pub(in crate::engine) fn directive(
         return wait_for_answer(db, run, task, *question);
     }
     let id = owner(db, run.id)?;
+    if unread(db, id)? {
+        return reconsider(db, run.id, id, &action);
+    }
     let task = view(db, space, id, false)?;
     let failed = matches!(action, Directive::Fail { .. });
     let reply = match action {
@@ -200,7 +232,7 @@ pub(in crate::engine) fn directive(
                 Some(run.id),
                 json!({"question":question}),
             )?;
-            Some(Value::String(question))
+            Some(("question", Value::String(question)))
         }
         Directive::Complete { summary, reply }
         | Directive::Fail {
@@ -218,21 +250,23 @@ pub(in crate::engine) fn directive(
                 if failed { "failed" } else { "completed" },
                 &summary,
             )?;
-            dux_workflows::orchestration::notify(task.notify, failed, reply.is_some()).then(|| {
-                reply.unwrap_or_else(|| {
-                    json!(if failed {
-                        "Task failed."
-                    } else {
-                        "Task completed."
+            dux_workflows::orchestration::notify(task.notify, failed, reply.is_some())
+                .then(|| {
+                    reply.unwrap_or_else(|| {
+                        json!(if failed {
+                            "Task failed."
+                        } else {
+                            "Task completed."
+                        })
                     })
                 })
-            })
+                .map(|reply| (if failed { "failure" } else { "result" }, reply))
         }
         Directive::Reply { .. } => return Err(Fault::Invalid("Invalid task directive")),
     };
-    if let Some(value) = reply {
+    if let Some((kind, value)) = reply {
         chat.messages
-            .extend(publish(db, space, run.id, task.origin, parts(value)?)?)
+            .extend(reports::file(db, id, run.id, kind, parts(value)?)?)
     }
     Ok(())
 }

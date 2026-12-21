@@ -1,4 +1,4 @@
-use super::{Engine, Fault, Result, code::Scope, parse_uuid, tasks};
+use super::{Engine, Fault, Result, code::Scope, parse_uuid, reports, tasks};
 use dux_protocol::{HistoryPage, Run, RunId, Status, TaskEvent};
 use dux_workflows::orchestration::{Continuation, Settlement, settle as continuation};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -151,6 +151,11 @@ pub(super) fn evaluate(db: &Connection, task: i64) -> Result<()> {
                 None,
                 json!({"reason":"Coordinator needs authorization"}),
             )?;
+            reports::stopped(
+                db,
+                task,
+                "The task used its authorized turns before finishing. It needs your go-ahead to continue.",
+            )?;
         }
         Continuation::Wake => {
             db.execute("UPDATE tasks SET wake=1 WHERE id=?1", [task])?;
@@ -183,7 +188,9 @@ pub(super) fn finished(db: &Connection, run: &Run) -> Result<()> {
         json!({}),
     )?;
     if leader {
-        if state == "active" {
+        if state == "active" && outcome == "completed" && tasks::unread(db, task)? {
+            tasks::wake(db, task)?;
+        } else if state == "active" {
             db.execute("UPDATE tasks SET state='blocked',revision=revision+1,summary='Coordinator stopped without a decision' WHERE id=?1",[task])?;
             emit(
                 db,
@@ -193,6 +200,13 @@ pub(super) fn finished(db: &Connection, run: &Run) -> Result<()> {
                 Some(run.id),
                 json!({"reason":outcome}),
             )?;
+            if outcome != "cancelled" {
+                reports::stopped(
+                    db,
+                    task,
+                    "The work stopped before it was finished. Say how to proceed to continue it.",
+                )?;
+            }
         }
         return Ok(());
     }
@@ -205,6 +219,11 @@ pub(super) fn finished(db: &Connection, run: &Run) -> Result<()> {
             "server",
             Some(run.id),
             json!({"reason":"interrupted"}),
+        )?;
+        reports::stopped(
+            db,
+            task,
+            "An agent was interrupted partway through. Resume or cancel it in Work before the task can continue.",
         )?;
         return Ok(());
     }
@@ -280,7 +299,8 @@ impl Engine {
             let entries=tx.prepare("SELECT id,sender,text,expires,answer FROM inbox WHERE task=?1 AND delivered=0
                 AND (CASE WHEN answer IS NULL THEN target ELSE sender END=?2 OR
                 (?2=(SELECT owner FROM tasks WHERE id=?1) AND (CASE WHEN answer IS NULL THEN target ELSE sender END)
-                IN (SELECT run FROM members WHERE task=?1 AND role='owner'))) ORDER BY rowid LIMIT 8")?
+                IN (SELECT run FROM members WHERE task=?1 AND role='owner'))
+                OR (target=0 AND answer IS NULL AND ?2=(SELECT owner FROM tasks WHERE id=?1))) ORDER BY rowid LIMIT 8")?
                 .query_map(params![task,scope.run.0],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?,r.get::<_,Option<i64>>(3)?,r.get::<_,Option<String>>(4)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
             for (id, sender, text, expires, answer) in entries {
                 messages.push(

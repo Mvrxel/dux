@@ -76,7 +76,7 @@ async fn plugin_grants_gate_rank_and_deferral_without_changing_normal_delivery()
 async fn a_signed_check_resumes_once_and_retries_only_the_outgoing_notification() {
     use aws_lc_rs::hmac;
     use base64::{Engine as _, engine::general_purpose::STANDARD};
-    const WATCH: &str = r#"data: {"type":"response.completed","response":{"output":[{"type":"custom_tool_call","name":"code","namespace":"dux","status":"completed","call_id":"watch","input":"await tasks.create({goal:'Wait for CI'}); await checks.watch({connector:'ci',repository:'app',revision:'head',build:'42'}); return tasks.wait()"}]}}
+    const WATCH: &str = r#"data: {"type":"response.completed","response":{"output":[{"type":"custom_tool_call","name":"code","namespace":"dux","status":"completed","call_id":"watch","input":"await checks.watch({connector:'ci',repository:'app',revision:'head',build:'42'}); return tasks.wait()"}]}}
 
 "#;
     const FINISH: &str = r#"data: {"type":"response.completed","response":{"output":[{"type":"custom_tool_call","name":"code","namespace":"dux","status":"completed","call_id":"finish","input":"return tasks.complete({summary:'Internal only'})"}]}}
@@ -110,11 +110,11 @@ async fn a_signed_check_resumes_once_and_retries_only_the_outgoing_notification(
         let config=json!({"port":port,"connectors":{"ci":{"space":space,"secret":KEY,"destination":format!("http://{address}/notify")}}});
         fs::write(home.join("connectors.json"),config.to_string()).expect("configure");
         let client=restart_with_settings(home,&first,&restart);
-        let run=client.chat(space).send(&Prompt::new("test","Monitor CI")).expect("start");
-        requests.recv_timeout(WAIT).expect("coordinator").output.blocking_send(WATCH).expect("watch");
-        wait(&client,run.id,|r|matches!(r.status,Status::AwaitingApproval{..}));
-        client.decide(run.id,true).expect("allow bounded wake");
-        wait(&client,run.id,|r|r.status==Status::Completed);
+        let (run,call)=delegate(&client,&requests,space,"Monitor CI");
+        call.output.blocking_send(WATCH).expect("watch");
+        wait(&client,run,|r|matches!(r.status,Status::AwaitingApproval{..}));
+        client.decide(run,true).expect("allow bounded wake");
+        wait(&client,run,|r|r.status==Status::Completed);
         let task=client.tasks(space).list().expect("tasks").pop().expect("task");
         assert_eq!(task.state,dux_protocol::TaskState::Waiting);
         let key=hmac::Key::new(hmac::HMAC_SHA256,KEY.as_bytes());

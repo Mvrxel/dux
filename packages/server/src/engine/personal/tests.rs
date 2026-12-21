@@ -124,3 +124,30 @@ fn an_expired_action_wakes_its_conversation_and_cannot_run() {
             .is_none()
     );
 }
+
+#[test]
+fn a_failed_main_task_keeps_the_queue_moving_without_a_separate_report() {
+    let mut e = Engine::open(Connection::open_in_memory().expect("database")).expect("engine");
+    let space = e
+        .profile(AccountState::Ready)
+        .expect("profile")
+        .main_space_id;
+    e.turn(space, Turn::new("Compare notes"), AccountState::Ready)
+        .expect("accept");
+    let job = e.ready().expect("ready").expect("turn");
+    e.create_task(
+        crate::engine::code::Scope {
+            space,
+            run: job.id,
+            attempt: job.attempt,
+        },
+        serde_json::from_value(serde_json::json!({"goal":"Compare"})).expect("task input"),
+    )
+    .expect("promote");
+    e.progress(job.id, job.attempt, Progress::Failed("Offline"))
+        .expect("fail");
+    assert!(e.ready().expect("the queue keeps moving").is_none());
+    e.turn(space, Turn::new("Next question"), AccountState::Ready)
+        .expect("accept");
+    assert!(e.ready().expect("ready").is_some());
+}

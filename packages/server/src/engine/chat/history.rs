@@ -1,16 +1,30 @@
 //! Loads prior conversation and assembles the generation job a provider runs.
 
-use super::Generation;
-use crate::engine::{Fault, Result, code, spaces, topics};
+use super::{Generation, Part};
+use crate::engine::{Fault, Result, code, reports, spaces, tasks, topics};
 use dux_protocol::{Message, Role, Run, RunId};
 use rusqlite::{Connection, params};
+
+fn part(db: &Connection, run: &Run) -> Result<Part> {
+    Ok(if reports::announces(db, run.id)? {
+        Part::Announcer
+    } else if run.workflow == dux_protocol::workflow::CHAT
+        && tasks::membership(db, run.id)?.is_none()
+    {
+        Part::Responder
+    } else {
+        Part::Worker
+    })
+}
 
 fn history(db: &Connection, space: i64, id: RunId) -> Result<Vec<Vec<Message>>> {
     let mut statement = db.prepare(
         "SELECT p.message FROM parts p JOIN runs r ON r.id=p.run WHERE p.space=?1
            AND p.rowid <= COALESCE((SELECT boundary FROM turns WHERE run=?2),
-                (SELECT MIN(rowid)-1 FROM parts WHERE run=?2), 0)
-           AND p.run!=?2 AND (r.state='completed' OR p.message->>'role'='user')
+                (SELECT MIN(rowid)-1 FROM parts WHERE run=?2),
+                (SELECT MAX(rowid) FROM parts WHERE EXISTS(SELECT 1 FROM reports WHERE run=?2)), 0)
+           AND p.run!=?2 AND (r.state='completed' OR p.message->>'role'='user'
+                OR EXISTS(SELECT 1 FROM reports WHERE run=p.run))
            AND NOT EXISTS(SELECT 1 FROM turns t WHERE t.opening=p.id)
            ORDER BY p.rowid DESC LIMIT 64",
     )?;
@@ -23,18 +37,23 @@ fn history(db: &Connection, space: i64, id: RunId) -> Result<Vec<Vec<Message>>> 
 
 pub(super) fn generation(db: &Connection, space: i64, run: &Run) -> Result<Generation> {
     let chat = run.chat.as_ref().ok_or(Fault::Missing)?;
-    let history = if run.workflow == dux_protocol::workflow::CHAT {
+    let part = part(db, run)?;
+    let history = if run.workflow == dux_protocol::workflow::CHAT || part == Part::Announcer {
         history(db, space, run.id)?
     } else {
         Vec::new()
     };
-    let current = chat
-        .messages
-        .iter()
-        .filter(|m| m.role == Role::User)
-        .cloned()
-        .collect();
+    let current = if part == Part::Announcer {
+        vec![reports::origin(db, run.id)?]
+    } else {
+        chat.messages
+            .iter()
+            .filter(|m| m.role == Role::User)
+            .cloned()
+            .collect()
+    };
     Ok(Generation {
+        part,
         board: topics::board(db, space, run)?,
         space,
         execute: code::program(db, run.id)?,

@@ -4,7 +4,7 @@ mod control;
 mod directives;
 mod queries;
 
-pub(super) use control::{insert, terminal};
+pub(super) use control::{ensure_steerable, insert, terminal, wake};
 pub(crate) use directives::Directive;
-pub(super) use directives::{directive, publish};
+pub(super) use directives::{directive, parts, publish, unread};
 pub(super) use queries::{context, list, membership, owner, view};

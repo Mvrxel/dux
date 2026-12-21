@@ -113,17 +113,9 @@ async fn steering_during_code_approval_retires_the_worker_and_its_decision() {
             .expect("second space")
             .id;
         let mut live = client.live(space).expect("approval updates");
-        let run = client
-            .chat(space)
-            .send(&Prompt::new("test", "Check status"))
-            .expect("prompt");
-        requests
-            .recv_timeout(WAIT)
-            .expect("request")
-            .output
-            .blocking_send(EFFECT)
-            .expect("code");
-        let pending = wait(&client, run.id, |r| r.status != Status::Generating);
+        let (worker, call) = delegate(&client, &requests, space, "Check status");
+        call.output.blocking_send(EFFECT).expect("code");
+        let pending = wait(&client, worker, |r| r.status != Status::Generating);
         let token = match pending.status {
             Status::AwaitingApproval { approval } => Some(approval),
             _ => None,
@@ -138,7 +130,7 @@ async fn steering_during_code_approval_retires_the_worker_and_its_decision() {
                 .contains("unwanted")
         );
         let next = client
-            .steer(space, run.id, Steer::new("Only read the report"))
+            .steer(space, worker, Steer::new("Only read the report"))
             .expect("replace");
         live::catch_up(&mut live, &client);
         assert_eq!(live.view().needs_input, 0);
@@ -146,7 +138,7 @@ async fn steering_during_code_approval_retires_the_worker_and_its_decision() {
         assert!(
             client
                 .answer(
-                    run.id,
+                    worker,
                     dux_protocol::Decision {
                         approval: token,
                         allow: true
@@ -156,8 +148,8 @@ async fn steering_during_code_approval_retires_the_worker_and_its_decision() {
         );
         let next = requests.recv_timeout(WAIT).expect("new request");
         next.output.blocking_send(DONE).expect("replacement");
-        wait(&client, run.id, |r| r.status == Status::Completed);
-        let calls = client.code(space).calls(run.id).expect("calls");
+        wait(&client, worker, |r| r.status == Status::Completed);
+        let calls = client.code(space).calls(worker).expect("calls");
         let call = calls.first().expect("interrupted call");
         assert_eq!(call.state, "interrupted");
         assert_eq!(

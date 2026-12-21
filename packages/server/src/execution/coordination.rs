@@ -1,6 +1,6 @@
 use super::{Output, Runner, message};
 use crate::{Engine, Fault, Result, engine::code::Scope};
-use dux_protocol::{Launch, SaveWorkflow, TaskControl};
+use dux_protocol::{Launch, SaveWorkflow};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -75,21 +75,13 @@ fn handle(
         "tasks.get" => view(e.task(space, first()?)?),
         "tasks.current" => e.current(scope)?.map_or(Value::Null, view),
         "tasks.create" => view(e.create_task(scope, arg(args, 0)?)?),
-        "tasks.steer" => {
-            let request_id = Uuid::new_v4();
-            e.task_control(
-                space,
-                first()?,
-                "steer",
-                TaskControl {
-                    request_id,
-                    expected_revision: field(2, "expectedRevision")
-                        .ok_or(Fault::Invalid("Supply expectedRevision"))?,
-                    text: Some(arg(args, 1)?),
-                },
-                Some(scope),
-            )?;
-            json!({"id":request_id})
+        "tasks.tell" => {
+            e.tell(scope, first()?, &arg::<String>(args, 1)?)?;
+            Value::Null
+        }
+        "tasks.report" => {
+            e.report_progress(scope, arg(args, 0)?)?;
+            Value::Null
         }
         "agent.ask" | "agent.send" | "agent.answer" => {
             json!({"id":e.communicate(scope,name,arg(args,0)?,arg(args,1)?,field(2,"timeoutSeconds").unwrap_or(300))?})

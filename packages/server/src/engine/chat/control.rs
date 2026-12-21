@@ -1,7 +1,9 @@
 //! Applies steer, cancel and resume to a response, archiving the attempt it replaces.
 
 use super::{Command, Generation, history::generation};
-use crate::engine::{Engine, Fault, Result, code, events, live, save, spaces, tasks, topics};
+use crate::engine::{
+    Engine, Fault, Result, code, events, live, reports, save, spaces, tasks, topics,
+};
 use dux_protocol::{ActivityKind, Message, Role, Run, RunId, Status};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -43,6 +45,9 @@ impl Engine {
         let data = serde_json::to_string(&command)?;
         if replayed(&self.db, id, &key, &data)? {
             return Ok((run, None));
+        }
+        if reports::announces(&self.db, id)? {
+            return Err(Fault::Conflict("This run only delivers a report"));
         }
         if run.chat.is_none() {
             if let Command::Steer(input) = command {

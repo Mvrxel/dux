@@ -24,6 +24,13 @@ CREATE TABLE IF NOT EXISTS inbox(
  target INTEGER NOT NULL, text TEXT NOT NULL, expires INTEGER, answer TEXT, delivered INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 CREATE INDEX IF NOT EXISTS recipient ON inbox(task,target);
+-- A target of 0 in the inbox addresses whichever run coordinates the task.
+CREATE TABLE IF NOT EXISTS reports(
+ id INTEGER PRIMARY KEY, task INTEGER NOT NULL REFERENCES tasks(id), kind TEXT NOT NULL, parts TEXT NOT NULL,
+ run INTEGER REFERENCES runs(id), sent INTEGER NOT NULL DEFAULT 0
+) STRICT;
+CREATE INDEX IF NOT EXISTS unsent_reports ON reports(id) WHERE sent=0;
+CREATE INDEX IF NOT EXISTS report_runs ON reports(run) WHERE run IS NOT NULL;
 CREATE TABLE IF NOT EXISTS anchors(
  run INTEGER PRIMARY KEY REFERENCES runs(id), request TEXT NOT NULL, deferred INTEGER REFERENCES runs(id)
 ) STRICT;

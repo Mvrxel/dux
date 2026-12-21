@@ -43,7 +43,19 @@ impl Command {
     }
 }
 
+/// Decides what a run may do and who reads its text.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Part {
+    /// Answers a user message and hands work to a coordinator.
+    Responder,
+    /// Words what a coordinator reported. It has no tools.
+    Announcer,
+    /// Coordinates or carries out work in private.
+    Worker,
+}
+
 pub(crate) struct Generation {
+    pub part: Part,
     pub space: i64,
     pub board: serde_json::Value,
     pub execute: Option<dux_protocol::Execute>,
