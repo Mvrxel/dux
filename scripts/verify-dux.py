@@ -272,9 +272,10 @@ def desktop(binary):
     """Drive the default UI through Rune, then check the results on the server."""
     output = Path(mkdtemp(prefix="verify-dux-desktop-", dir=ROOT / "target"))
     print(f"Evidence in {output}", flush=True)
-    with TemporaryDirectory(prefix="dux-") as home:
+    # dux runs no commands inside its own profile, so the project lives beside it.
+    with TemporaryDirectory(prefix="dux-") as home, TemporaryDirectory(prefix="dux-") as work:
         session = Session(Path(home), output, True)
-        project = Path(home) / "atlas"
+        project = Path(work) / "atlas"
         project.mkdir()
         env = dict(os.environ, DUX_HOME=home)
 
