@@ -4,6 +4,7 @@ use crate::{
     engine::chat::MAX_ANSWER,
     generation::{Completion, ModelProvider, REFUSED},
 };
+use aws_lc_rs::digest;
 use dux_protocol::Usage;
 use futures_util::future::BoxFuture;
 use serde::Deserialize;
@@ -13,6 +14,7 @@ use std::{
     time::Duration,
 };
 use tokio::sync::mpsc;
+use uuid::Uuid;
 
 pub(crate) struct Responses {
     accounts: Service,
@@ -52,7 +54,8 @@ impl Responses {
         })
     }
 
-    async fn access(&self) -> Result<String> {
+    /// The credential, and the installation it belongs to.
+    async fn access(&self) -> Result<(String, Uuid)> {
         self.accounts
             .call(|accounts| {
                 let mut profile = accounts.read()?;
@@ -65,22 +68,39 @@ impl Responses {
                         "Sign in again and allow dux to use your ChatGPT plan.",
                     ));
                 }
-                Ok(session.access.clone())
+                Ok((session.access.clone(), profile.host))
             })
             .await
     }
 }
 
+/// Names the conversation of a request. ChatGPT finds what it has already read by this name, and
+/// without one it reads every request from the beginning. Agents of one space share their rules,
+/// so they share the name too. It tells nothing about the space itself.
+fn session(host: Uuid, space: i64) -> Uuid {
+    let mut name = digest::Context::new(&digest::SHA256);
+    name.update(host.as_bytes());
+    name.update(&space.to_be_bytes());
+    let mut bytes = [0; 16];
+    for (byte, hashed) in bytes.iter_mut().zip(name.finish().as_ref()) {
+        *byte = *hashed;
+    }
+    uuid::Builder::from_random_bytes(bytes).into_uuid()
+}
+
 fn request_body(model: &str, request: &dux_agent::ModelRequest) -> Value {
-    let mut input: Vec<_> = request
-        .messages
-        .iter()
-        .map(|message| {
-            json!({
-                "role": message.role, "content": message.text
-            })
+    // OpenAI reads top-level instructions after the input and never reuses them, so the rules
+    // are a message at the start.
+    let rules = |text: &str| json!({"role":"developer","content":text});
+    let mut input = vec![rules(&request.instructions)];
+    input.extend(request.messages.iter().map(|message| {
+        json!({
+            "role": message.role, "content": message.text
         })
-        .collect();
+    }));
+    if !request.guidance.is_empty() {
+        input.push(rules(&request.guidance));
+    }
     input.extend_from_slice(&request.continuation);
     let tools = if cfg!(target_os = "linux")
         && let Some((description, code)) = request.tools.code()
@@ -94,7 +114,6 @@ fn request_body(model: &str, request: &dux_agent::ModelRequest) -> Value {
     };
     let mut body = json!({
         "model": model,
-        "instructions": request.instructions,
         "input": input,
         "tools": tools,
         "include":["reasoning.encrypted_content"],
@@ -134,10 +153,12 @@ impl ModelProvider for Responses {
         output: mpsc::Sender<String>,
     ) -> BoxFuture<'a, Result<Completion>> {
         Box::pin(async move {
+            let (token, host) = self.access().await?;
             let response = self
                 .client
                 .post(&self.url)
-                .bearer_auth(self.access().await?)
+                .bearer_auth(token)
+                .header("session-id", session(host, request.space).to_string())
                 .json(&request_body(model, request))
                 .send()
                 .await
@@ -181,8 +202,31 @@ struct Event {
 }
 
 #[derive(Deserialize)]
+struct Counts {
+    input_tokens: u64,
+    output_tokens: u64,
+    input_tokens_details: Option<InputDetails>,
+}
+
+#[derive(Deserialize)]
+struct InputDetails {
+    #[serde(default)]
+    cached_tokens: u64,
+}
+
+impl From<Counts> for Usage {
+    fn from(counts: Counts) -> Self {
+        Self {
+            input_tokens: counts.input_tokens,
+            cached_tokens: counts.input_tokens_details.map_or(0, |d| d.cached_tokens),
+            output_tokens: counts.output_tokens,
+        }
+    }
+}
+
+#[derive(Deserialize)]
 struct Summary {
-    usage: Option<Usage>,
+    usage: Option<Counts>,
     #[serde(default)]
     output: Vec<Value>,
     status: Option<String>,
@@ -304,7 +348,7 @@ fn complete(summary: Option<Summary>, size: usize) -> Result<Completion> {
         return Err(Fault::Provider("The model returned no text."));
     }
     Ok(Completion {
-        usage: summary.usage,
+        usage: summary.usage.map(Usage::from),
         items: summary.output,
         calls,
     })

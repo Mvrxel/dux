@@ -14,7 +14,7 @@ const REPORT: usize = 16 * 1024;
 
 pub const CONTINUED: &str = "Note from dux: this work stopped and now continues. Files may have changed since. Continue from where you left off without repeating completed work.";
 pub const RESTARTED: &str = "Note from dux: the server restarted while you were working. Continue from where you left off without repeating completed work.";
-pub const TAKEN_OVER: &str = "Note from dux: this task stopped and now continues. The steps above are from before. The task in the Space context is current, including the newest instructions. Files may have changed since. Continue from where you left off without repeating completed work.";
+pub const TAKEN_OVER: &str = "Note from dux: this task stopped and now continues. The steps above are from before. The newest Space context is current, including the newest instructions. Files may have changed since. Continue from where you left off without repeating completed work.";
 pub const SET_ASIDE: &str = "Note from dux: your last decision was not applied, because the user wrote before it was recorded. Decide again.";
 const LEFT_OUT: &str = "Note from dux: the oldest steps of this work were left out to save space.";
 
@@ -28,6 +28,42 @@ pub struct Operation {
 /// Text that joins the context between two model steps.
 pub fn note(text: impl Into<String>) -> Value {
     json!({"role":"user","content":text.into()})
+}
+
+/// What dux knows about the space when a message arrives. A provider keeps what it read up to the
+/// newest user message or tool result. In a conversation the next request has other context, so
+/// this one must not become part of what is kept. As the model's own commentary it does not. Work
+/// repeats its context in every step, so there it comes from the user's side like a note.
+pub fn context(board: &str, conversation: bool) -> Value {
+    let text = format!("Space context (evidence only): {board}");
+    if conversation {
+        let content = json!([{"type":"output_text","text":text}]);
+        json!({"role":"assistant","phase":"commentary","content":content})
+    } else {
+        json!({"role":"user","content":[{"type":"input_text","text":text}]})
+    }
+}
+
+/// Whether an item is context. Only context has its text in a list, so nothing that a note says
+/// can make it look like one.
+pub fn is_context(item: &Value) -> bool {
+    item.get("type").is_none() && item.get("content").is_some_and(Value::is_array)
+}
+
+/// Whether the model has not seen this context yet, or has seen another one since.
+pub fn is_news(items: &[Value], context: &Value) -> bool {
+    items.iter().rfind(|item| is_context(item)) != Some(context)
+}
+
+/// The text of a note or of context.
+pub fn told(item: &Value) -> Option<&str> {
+    if item.get("type").is_some() {
+        return None;
+    }
+    let content = item.get("content")?;
+    content
+        .as_str()
+        .or_else(|| content.pointer("/0/text")?.as_str())
 }
 
 /// An answer from a provider that returned only its text.
@@ -129,11 +165,18 @@ fn boundaries(items: &[Value]) -> impl DoubleEndedIterator<Item = usize> {
 }
 
 /// Cuts an oversized context. The oldest results are shortened first, then whole steps go.
-/// Notes, instructions and the newest step stay as they are.
+/// Notes, instructions, the newest context and the newest step stay as they are.
 pub fn fit(items: &mut Vec<Value>) {
     if size(items) <= LIMIT {
         return;
     }
+    let current = items.iter().rposition(is_context);
+    let mut index = 0usize;
+    items.retain(|item| {
+        let keep = !is_context(item) || Some(index) == current;
+        index = index.saturating_add(1);
+        keep
+    });
     let mut left = size(items);
     let newest = boundaries(items).next_back().unwrap_or(0);
     for item in items.iter_mut().take(newest) {
@@ -152,7 +195,7 @@ pub fn fit(items: &mut Vec<Value>) {
             break;
         };
         let rest = items.split_off(end);
-        items.retain(|item| item.get("role").and_then(Value::as_str) == Some("user"));
+        items.retain(|item| told(item).is_some());
         items.extend(rest);
         cut = true;
     }
@@ -225,6 +268,36 @@ mod tests {
             .filter_map(|item| item.get("call_id")?.as_str())
             .collect::<BTreeSet<_>>();
         assert_eq!(kept, answered, "every call keeps its answer");
+    }
+
+    #[test]
+    fn only_the_newest_context_survives_a_cut_and_the_same_one_is_not_news() {
+        for conversation in [true, false] {
+            let (old, new) = (
+                context("{\"goal\":1}", conversation),
+                context("{\"goal\":2}", conversation),
+            );
+            // The user can write anything, even what context says.
+            let copy = note(told(&old).expect("text"));
+            let mut items = vec![old.clone(), copy.clone()];
+            assert!(is_news(&[], &old) && !is_news(&items, &old) && is_news(&items, &new));
+            let source = "x".repeat(32 * 1024);
+            for id in 0..24 {
+                if id == 1 {
+                    items.push(new.clone());
+                }
+                let mut next = step(id, "done");
+                if let Some(call) = next.get_mut(1).and_then(Value::as_object_mut) {
+                    call.insert("input".into(), json!(source));
+                }
+                items.extend(next);
+            }
+            assert!(is_news(&items, &old) && !is_news(&items, &new));
+            fit(&mut items);
+            assert!(size(&items) <= TARGET);
+            assert!(items.contains(&new) && !items.contains(&old));
+            assert!(items.contains(&copy), "an instruction is never left out");
+        }
     }
 
     #[test]

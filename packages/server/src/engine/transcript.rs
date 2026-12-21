@@ -56,11 +56,12 @@ pub(super) fn hand_over(db: &Connection, from: RunId, run: &Run) -> Result<()> {
         "UPDATE steers SET run=?2 WHERE run=?1",
         params![from.0, run.id.0],
     )?;
-    if db.execute(
+    db.execute(
         "UPDATE transcript SET run=?2 WHERE run=?1",
         params![from.0, run.id.0],
-    )? > 0
-    {
+    )?;
+    let (kept, _) = load(db, run)?;
+    if kept.iter().any(|item| !transcript::is_context(item)) {
         append(db, run.id, attempt, &[note(TAKEN_OVER)], None)?;
     }
     Ok(())

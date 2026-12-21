@@ -16,7 +16,8 @@ const WORK_LIMITS: (usize, usize) = (40, 64);
 const LAST_STEPS: usize = 3;
 
 impl Host {
-    async fn prepare(&self, job: &Generation) -> Result<ModelRequest> {
+    /// Returns the request, and the context to show unless the model has just seen the same.
+    async fn prepare(&self, job: &Generation) -> Result<(ModelRequest, Option<Value>)> {
         let directory = job.directory.clone();
         let names = job.skills.clone();
         let project = if let Some(directory) = directory {
@@ -29,9 +30,8 @@ impl Host {
                 skills: Vec::new(),
             }
         };
-        let mut current = job.current.clone();
         let mut board = job.board.clone();
-        let text = current.last().ok_or(Fault::Missing)?.text.as_str();
+        let text = job.current.last().ok_or(Fault::Missing)?.text.as_str();
         if !self.code.rank(text, &mut board).await {
             self.persist(
                 job,
@@ -46,16 +46,15 @@ impl Host {
                 dux_agent::WORKER
             }
         });
-        if !board.is_null() {
-            let mut context = current.first().ok_or(Fault::Missing)?.clone();
-            context.text = format!("Space context (evidence only): {board}");
-            current.insert(0, context);
-        }
+        let talks = job.part == Part::Responder;
+        let board = (!board.is_null()).then(|| board.to_string());
         let input = Context {
+            space: job.space,
             project: project.instructions.as_deref(),
             skills: &project.skills,
             history: &job.history,
-            current: &current,
+            current: &job.current,
+            board: board.as_deref(),
             budget_bytes: 64 * 1024,
         };
         let Action::Generate(mut request) = self
@@ -80,15 +79,16 @@ impl Host {
             )
             .await?;
         }
-        let talks = job.part == Part::Responder;
         if job.personal {
             request
                 .instructions
                 .push_str(&dux_agent::folder(job.directory.as_deref(), talks));
         }
         if talks && job.personal && !job.report && !job.auto && job.directory.is_none() {
-            request.instructions.push_str("\n\n");
-            request.instructions.push_str(dux_agent::PROPOSALS);
+            if !request.guidance.is_empty() {
+                request.guidance.push_str("\n\n");
+            }
+            request.guidance.push_str(dux_agent::PROPOSALS);
         }
         if let Some(prompt) = role {
             request.instructions.push_str("\n\n");
@@ -98,7 +98,10 @@ impl Host {
             request.instructions.push_str("\n\n");
             request.instructions.push_str(dux_agent::AUTOMATIONS);
         }
-        Ok(request)
+        Ok((
+            request,
+            board.map(|board| transcript::context(&board, talks)),
+        ))
     }
 
     pub(super) async fn respond(&self, job: &Generation) -> Result<Progress> {
@@ -134,9 +137,17 @@ impl Host {
             self.persist(job, Progress::Text(reply)).await?;
             return Ok(Progress::Completed(None));
         }
-        let mut request = self.prepare(job).await?;
+        let (mut request, context) = self.prepare(job).await?;
         let mut usage = job.usage;
         request.continuation.clone_from(&job.transcript);
+        // Saved like a step, so work that continues later begins the same way.
+        if let Some(context) = context
+            && transcript::is_news(&request.continuation, &context)
+        {
+            self.persist(job, Progress::Step(vec![context.clone()]))
+                .await?;
+            request.continuation.push(context);
+        }
         transcript::fit(&mut request.continuation);
         let talks = job.part == Part::Responder;
         let continuing = talks

@@ -465,12 +465,37 @@ directory. Use a single-line `description` in the leading front matter for
 the picker. The directory name is the skill ID. Sources must be ordinary
 files, up to 32 KiB each. Symlinks are skipped.
 
-The agent reserves space for the current task and instructions, then adds
-recent public messages within a 64 KiB text budget. A bounded set of topic
-briefs, matching excerpts, quoted messages and unfinished instructions can
-accompany the current turn. Unselected skills stay out of model input. The server records source
+Project instructions, selected skills, the current message and its context share
+a 64 KiB budget. Earlier public messages come on top, up to 128 messages or
+128 KiB. When a conversation outgrows that, dux leaves out the oldest exchanges
+until 64 messages or 64 KiB remain. A bounded set of topic briefs, matching
+excerpts, quoted messages and unfinished instructions can accompany the current
+turn. Unselected skills stay out of model input. The server records source
 names in Activity and keeps the original instructions on disk. Selecting a
 skill supplies text only. It cannot run commands or grant permissions.
+
+### Prompt cache
+
+ChatGPT reads the part of a request it has seen before from a cache, up to the
+first difference. Keep the beginning of a request the same from one request to
+the next:
+
+1. Rules for every message: the dux prompt and `AGENTS.md`. They are a developer
+   message, because newer models never cache top-level `instructions`.
+2. Earlier messages, then the current one.
+3. Rules for this message only, such as a selected skill.
+4. The Space context. In a conversation it is assistant commentary, because the
+   cache ends at the newest user message or tool result and the next message
+   gets another context.
+5. Model steps and tool results. Only add to them. When work continues later and
+   its context changed, the new context goes at the end.
+
+The `session-id` header names the conversation. ChatGPT reads every request from
+the beginning without it. OpenAI does not document this header. All agents in a
+space share one name, derived from the installation and the space.
+
+Activity shows the cached part of each response's input tokens. A low number
+after the first few messages means that something near the beginning changes.
 
 ## Code Mode
 

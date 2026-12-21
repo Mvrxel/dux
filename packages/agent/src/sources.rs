@@ -2,6 +2,11 @@ use dux_protocol::{Message, Role};
 use std::collections::HashMap;
 
 const EXCERPT: usize = 1024;
+/// Public messages and bytes a conversation can carry into its next request.
+pub const MOST: (usize, usize) = (128, 128 * 1024);
+/// What is left once a conversation outgrows that. The gap lets it grow for a while with the same
+/// beginning, which a provider then does not have to read again for every message.
+const KEPT: (usize, usize) = (64, 64 * 1024);
 
 pub fn excerpt(message: &mut Message) {
     if message.role != Role::Assistant || message.text.len() <= EXCERPT * 2 + 128 {
@@ -35,41 +40,24 @@ pub fn exchanges(messages: impl IntoIterator<Item = Message>) -> Vec<Vec<Message
     history
 }
 
-pub(super) fn select(history: &[Vec<Message>], budget: usize) -> Vec<Message> {
-    let mut left = budget;
-    let mut count = 0;
-    for turn in history.iter().rev() {
-        let required = turn
+/// Counts the oldest exchanges to leave out for good. That is none until the history outgrows its
+/// limit. The newest exchange always stays.
+pub fn surplus(history: &[Vec<Message>]) -> usize {
+    let mut total = (0usize, 0usize);
+    let mut kept = 0usize;
+    for (index, turn) in history.iter().rev().enumerate() {
+        total.0 = total.0.saturating_add(turn.len());
+        total.1 = turn
             .iter()
-            .filter(|m| m.role == Role::User)
-            .map(|m| m.text.len())
-            .sum::<usize>();
-        let Some(next) = left.checked_sub(required) else {
-            break;
-        };
-        left = next;
-        count += 1;
-    }
-    let mut selected = Vec::new();
-    for turn in history.iter().rev().take(count) {
-        let cost = turn
-            .iter()
-            .filter(|m| m.role == Role::Assistant)
-            .map(|m| m.text.len())
-            .sum::<usize>();
-        let include = cost <= left;
-        if include {
-            left -= cost;
+            .fold(total.1, |sum, m| sum.saturating_add(m.text.len()));
+        if index == 0 || (total.0 <= KEPT.0 && total.1 <= KEPT.1) {
+            kept = index.saturating_add(1);
         }
-        selected.extend(
-            turn.iter()
-                .rev()
-                .filter(|m| include || m.role == Role::User)
-                .cloned(),
-        );
     }
-    selected.reverse();
-    selected
+    if total.0 <= MOST.0 && total.1 <= MOST.1 {
+        return 0;
+    }
+    history.len().saturating_sub(kept)
 }
 
 #[cfg(test)]
@@ -78,34 +66,66 @@ mod tests {
     use dux_protocol::RunId;
     use uuid::Uuid;
 
-    #[test]
-    fn large_replies_preserve_questions_and_the_original_source_id() {
-        let prompt = Message {
+    fn said(text: String) -> Message {
+        Message {
             id: Uuid::new_v4(),
             run_id: RunId(1),
             reply_to: None,
             role: Role::User,
-            text: "The rate is 17.3%".into(),
-        };
-        for size in [23, 24, 25, 200, 1024] {
-            let answer = Message {
-                id: Uuid::new_v4(),
-                reply_to: Some(prompt.id),
-                role: Role::Assistant,
-                text: "🌲".repeat(size * 256),
-                ..prompt.clone()
-            };
-            let history = exchanges([prompt.clone(), answer.clone()]);
-            assert_eq!(select(&history, 32), std::slice::from_ref(&prompt));
-            let selected = select(&history, 4096);
-            assert_eq!(selected.first(), Some(&prompt));
-            assert!(
-                selected
-                    .last()
-                    .expect("excerpt")
-                    .text
-                    .contains(&answer.id.to_string())
-            );
+            text,
         }
+    }
+
+    fn answered(question: &Message, text: String) -> Message {
+        Message {
+            reply_to: Some(question.id),
+            role: Role::Assistant,
+            ..said(text)
+        }
+    }
+
+    #[test]
+    fn a_long_answer_is_shortened_and_names_the_original() {
+        let prompt = said("The rate is 17.3%".into());
+        for size in [200, 1024] {
+            let answer = answered(&prompt, "🌲".repeat(size * 256));
+            let history = exchanges([prompt.clone(), answer.clone()]);
+            let turn = history.first().expect("one exchange");
+            assert_eq!(turn.first(), Some(&prompt));
+            let kept = turn.last().expect("excerpt");
+            assert!(kept.text.len() < 2200 && kept.text.contains(&answer.id.to_string()));
+        }
+    }
+
+    #[test]
+    fn a_growing_history_keeps_its_beginning_until_it_drops_many_exchanges_at_once() {
+        for (bytes, longest) in [(100, MOST.0), (4000, MOST.1 / 4000)] {
+            let mut history: Vec<Vec<Message>> = Vec::new();
+            let mut cuts = 0;
+            for _ in 0..400 {
+                let question = said("q".repeat(bytes));
+                let answer = answered(&question, "a".repeat(bytes));
+                history.push(vec![question, answer]);
+                let extra = surplus(&history);
+                if extra > 0 {
+                    cuts += 1;
+                    assert!(extra >= longest / 5, "a cut makes room: {extra}");
+                    history.drain(..extra);
+                    assert_eq!(surplus(&history), 0);
+                }
+                let count = history.iter().flatten().count();
+                assert!(count <= longest && (cuts == 0 || count >= longest / 2 - 2));
+            }
+            assert!((5..50).contains(&cuts), "{cuts} cuts in 400 exchanges");
+        }
+    }
+
+    #[test]
+    fn the_newest_exchange_stays_even_when_it_is_too_large() {
+        let old = vec![said("old".into())];
+        let huge = vec![said("x".repeat(MOST.1 + 1))];
+        assert_eq!(surplus(&[]), 0);
+        assert_eq!(surplus(std::slice::from_ref(&huge)), 0);
+        assert_eq!(surplus(&[old, huge]), 1);
     }
 }

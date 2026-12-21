@@ -32,6 +32,8 @@ const REFUSED_REASONING: &str = "expired-reasoning";
 
 struct Request {
     body: Value,
+    /// The name ChatGPT finds the conversation by.
+    session: String,
     output: channel::Sender<&'static str>,
 }
 
@@ -63,8 +65,14 @@ async fn restarting_fixture(
                     return StatusCode::BAD_REQUEST.into_response();
                 }
                 let (output, rx) = channel::channel::<&'static str>(8);
-                send.try_send(Request { body, output })
-                    .expect("request captured");
+                let session = headers.get("session-id").expect("session name");
+                let session = session.to_str().expect("text").to_owned();
+                send.try_send(Request {
+                    body,
+                    session,
+                    output,
+                })
+                .expect("request captured");
                 Body::from_stream(stream::unfold(rx, |mut rx| async move {
                     rx.recv().await.map(|s| (Ok::<_, Infallible>(s), rx))
                 }))
@@ -192,6 +200,18 @@ fn delegate(
     (task.coordinator.expect("coordinator run"), request)
 }
 
+fn input(request: &Request) -> &[Value] {
+    let input = request.body.get("input").and_then(Value::as_array);
+    input.expect("input items")
+}
+
+/// The rules at the start of a request.
+fn rules(request: &Request) -> &str {
+    let first = input(request).first().expect("rules");
+    assert_eq!(first.get("role"), Some(&json!("developer")));
+    first.get("content").and_then(Value::as_str).expect("text")
+}
+
 fn attempt(run: &Run) -> Uuid {
     run.chat.as_ref().expect("chat attempt").attempt_id
 }
@@ -204,6 +224,7 @@ fn assert_closed(request: &Request) {
     }
 }
 
+mod cache;
 mod controls;
 #[cfg(target_os = "linux")]
 mod coordinator;

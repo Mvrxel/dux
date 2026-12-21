@@ -28,15 +28,10 @@ const FINISHED: &str = r#"data: {"type":"response.completed","response":{"status
 /// Reads what the checking model was told.
 pub(super) fn brief(request: &Request) -> Value {
     assert_eq!(request.body.get("tools"), Some(&json!([])));
-    assert!(
-        request
-            .body
-            .get("instructions")
-            .is_some_and(|text| text.to_string().contains("You check one action"))
-    );
+    assert!(rules(request).contains("You check one action"));
     request
         .body
-        .pointer("/input/0/content")
+        .pointer("/input/1/content")
         .and_then(Value::as_str)
         .and_then(|text| serde_json::from_str(text).ok())
         .expect("a check request")
