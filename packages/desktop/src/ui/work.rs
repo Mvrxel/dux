@@ -90,6 +90,15 @@ pub(super) fn doing(helper: &Helper) -> String {
     }
 }
 
+/// What the coordinator did last. Its own words stay private.
+fn lead_line(lead: &Helper) -> String {
+    let live = lead.status == Status::Generating;
+    match (&lead.operation, lead.status) {
+        (Some(label), Status::Generating | Status::Completed) => describe(label, live),
+        _ => doing(lead),
+    }
+}
+
 fn progress(task: &Task) -> String {
     if !task.state.terminal()
         && let Some(step) = super::steps::current(task)
@@ -112,6 +121,7 @@ fn progress(task: &Task) -> String {
         (TaskState::Cancelled, _) => "Stopped".into(),
         (TaskState::Blocked, _) => task.summary.clone().unwrap_or_else(|| "Paused".into()),
         (TaskState::Waiting, 0) if !task.waits.is_empty() => "Waiting".into(),
+        (TaskState::Active, 0) => task.lead.as_ref().map_or_else(|| "Working".into(), doing),
         (_, 0) => "Working".into(),
         _ if done == total => "Putting the results together".into(),
         _ => format!("{done} of {total} done"),
@@ -183,7 +193,11 @@ impl Palette {
         };
         let open = s.page.tasks.iter().filter(|t| !t.state.terminal()).count();
         let parent = match work {
-            Work::Activity(id) => s.page.tasks.iter().find(|t| t.workers.contains(&id)),
+            Work::Activity(id) => s
+                .page
+                .tasks
+                .iter()
+                .find(|t| t.workers.contains(&id) || t.coordinator == Some(id)),
             _ => None,
         };
         header = header.child(match (work, parent) {
@@ -660,6 +674,20 @@ impl Palette {
         if let Some(summary) = task.summary.as_ref().filter(|text| **text != task.goal) {
             view = view.child(self.prose_line(summary).pt(12.0));
         }
+        // The coordinator plans without a trace. Its row appears once it does something itself.
+        if let Some(lead) = task.lead.as_ref().filter(|lead| lead.operation.is_some()) {
+            let id = lead.run_id;
+            view = view.child(self.note("Coordinator").pt(20.0).pb(4.0)).child(
+                self.work_row(
+                    &format!("lead-{id}"),
+                    self.mark(&format!("lead-{id}"), lead.status, reduced),
+                    self.row_title(&lead_line(lead)),
+                    None,
+                    None,
+                )
+                .on_press(move |s: &mut State| s.open_work(Work::Activity(id))),
+            );
+        }
         if !task.steps.is_empty() {
             view = view
                 .child(self.note("Steps").pt(20.0).pb(8.0))
@@ -723,7 +751,7 @@ impl Palette {
     /// One run: what it was asked, what it did and what came out.
     fn process(&self, s: &State, id: RunId, reduced: bool) -> El {
         let entry = match &s.inspection {
-            Some(Ok(Inspection::Run(entry))) if entry.run.id == id => Some(entry),
+            Some(Ok(Inspection::Run(entry))) if entry.run.id == id => Some(entry.as_ref()),
             _ => s.page.entries.iter().find(|e| e.run.id == id),
         };
         let Some(entry) = entry else {

@@ -1,4 +1,5 @@
 use super::{
+    auto::{FINISH, hand_over_from, spoken},
     checks::{CLEAR, brief},
     *,
 };
@@ -21,7 +22,9 @@ async fn a_conversation_runs_a_workflow_and_keeps_it_for_later() {
         let receipt = client
             .turn(main, &Turn::new("Check the release now and every night"))
             .expect("ask");
-        let first = requests.recv_timeout(WAIT).expect("conversation");
+        let responder = requests.recv_timeout(WAIT).expect("responder");
+        assert!(!responder.body.to_string().contains("schedules.create"));
+        let first = hand_over_from(&client, &requests, &receipt, responder);
         assert!(first.body.to_string().contains("schedules.create"));
         first.output.blocking_send(SET_UP).expect("set up");
 
@@ -55,10 +58,10 @@ async fn a_conversation_runs_a_workflow_and_keeps_it_for_later() {
         let safari = requests.recv_timeout(WAIT).expect("second step");
         assert!(safari.body.to_string().contains("Check Safari"));
         safari.output.blocking_send(DONE).expect("checked");
-        let answer = requests
-            .recv_timeout(WAIT)
-            .expect("the conversation goes on");
-        answer.output.blocking_send(DONE).expect("answer");
+        let coordinator = requests.recv_timeout(WAIT).expect("coordinator resumes");
+        coordinator.output.blocking_send(FINISH).expect("finish");
+        let report = requests.recv_timeout(WAIT).expect("report");
+        report.output.blocking_send(DONE).expect("answer");
 
         let start = Instant::now();
         loop {
@@ -69,9 +72,9 @@ async fn a_conversation_runs_a_workflow_and_keeps_it_for_later() {
             assert!(start.elapsed() < WAIT, "unfinished: {task:?}");
             thread::sleep(Duration::from_millis(10));
         }
-        let page = client.space(main, None).expect("page");
-        let last = &page.messages.last().expect("answer").message;
+        let last = spoken(&client, main, 3);
         assert_eq!(last.reply_to, Some(receipt.message_id));
+        let page = client.space(main, None).expect("page");
         assert!(page.needs_you.is_empty());
 
         let found = client.tasks(main).automations().expect("automations");

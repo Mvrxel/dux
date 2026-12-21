@@ -1,9 +1,21 @@
 use super::*;
 use dux_protocol::{Approvals, TaskState};
 
-const DELEGATE: &str = r#"data: {"type":"response.output_text.delta","delta":"I will split this up."}
+const HAND_OVER: &str = r#"data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"custom_tool_call","name":"code","namespace":"dux","status":"completed","call_id":"create","input":"await tasks.create({goal:'Fix the login'}); return chat.reply('On it.')"}]}}
+
+"#;
+const START: &str = r#"data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"custom_tool_call","name":"code","namespace":"dux","status":"completed","call_id":"create","input":"await tasks.create({goal:'Fix the login'}); return 'started'"}]}}
+
+"#;
+const DELEGATE: &str = r#"data: {"type":"response.output_text.delta","delta":"Splitting this up."}
 
 data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"custom_tool_call","name":"code","namespace":"dux","status":"completed","call_id":"split","input":"await agent.spawn({task:'Find the cause\\nRead every line.'}); await agent.spawn({task:'Check Safari'}); return tasks.wait()"}]}}
+
+"#;
+const SPAWN: &str = r#"data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"custom_tool_call","name":"code","namespace":"dux","status":"completed","call_id":"split","input":"await agent.spawn({task:'Check Safari'}); return tasks.wait()"}]}}
+
+"#;
+pub(super) const FINISH: &str = r#"data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"custom_tool_call","name":"code","namespace":"dux","status":"completed","call_id":"finish","input":"return tasks.complete({summary:'private diagnosis',reply:'Fixed the Safari login.'})"}]}}
 
 "#;
 const EFFECTS: &str = r#"data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"custom_tool_call","name":"code","namespace":"dux","status":"completed","call_id":"effect","input":"await fs.write('out/result.txt', 'todo'); await fs.edit('out/result.txt', [{oldText:'todo',newText:'done'}]); await shell.exec('cp out/result.txt result.txt'); return (await fs.read('note.txt')).text"}]}}
@@ -30,6 +42,52 @@ fn settled(client: &Client, space: i64, state: TaskState) -> dux_protocol::Task 
             return task;
         }
         assert!(start.elapsed() < WAIT, "unexpected task: {task:?}");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Sends a message that Main hands over, and returns it with its coordinator.
+pub(super) fn hand_over(
+    client: &Client,
+    requests: &mpsc::Receiver<Request>,
+    text: &str,
+) -> (dux_protocol::Receipt, Request) {
+    let receipt = client
+        .turn(main_space(client), &Turn::new(text))
+        .expect("send");
+    let responder = requests.recv_timeout(WAIT).expect("responder");
+    let coordinator = hand_over_from(client, requests, &receipt, responder);
+    (receipt, coordinator)
+}
+
+/// Lets a waiting responder hand its message over, and returns the coordinator.
+pub(super) fn hand_over_from(
+    client: &Client,
+    requests: &mpsc::Receiver<Request>,
+    receipt: &dux_protocol::Receipt,
+    responder: Request,
+) -> Request {
+    responder
+        .output
+        .blocking_send(HAND_OVER)
+        .expect("hand over");
+    wait(client, receipt.run_id, |r| r.status == Status::Completed);
+    requests.recv_timeout(WAIT).expect("coordinator")
+}
+
+/// Waits for the last public message.
+pub(super) fn spoken(client: &Client, space: i64, count: usize) -> dux_protocol::Message {
+    let start = Instant::now();
+    loop {
+        let mut page = client.space(space, None).expect("conversation");
+        if page.messages.len() == count {
+            return page.messages.pop().expect("message").message;
+        }
+        assert!(
+            start.elapsed() < WAIT,
+            "missing message: {:?}",
+            page.messages
+        );
         thread::sleep(Duration::from_millis(10));
     }
 }
@@ -72,14 +130,27 @@ async fn helpers_work_in_the_folder_where_the_request_began_and_each_effect_is_c
                 &Turn::new("Fix the Safari login.\nKeep users signed in."),
             )
             .expect("request");
-        let first = requests.recv_timeout(WAIT).expect("coordinator");
-        assert!(first.body.to_string().contains("Keep sessions alive"));
-        assert!(first.body.to_string().contains("fs.edit(path"));
-        first.output.blocking_send(DELEGATE).expect("delegate");
-        let (cause, safari) = helper(&requests, "Read every line.");
+        let responder = requests.recv_timeout(WAIT).expect("responder");
+        let body = responder.body.to_string();
+        assert!(body.contains("Keep sessions alive") && !body.contains("fs.edit(path"));
         client
             .set_folder(main, Some(later.path()))
             .expect("move new work");
+        responder
+            .output
+            .blocking_send(HAND_OVER)
+            .expect("hand over");
+        let first = requests.recv_timeout(WAIT).expect("coordinator");
+        let body = first.body.to_string();
+        assert!(
+            body.contains("Keep sessions alive")
+                && body.contains("fs.edit(path")
+                && body.contains("Keep users signed in.")
+                && body.contains(&*folder.path().to_string_lossy()),
+            "{body}"
+        );
+        first.output.blocking_send(DELEGATE).expect("delegate");
+        let (cause, safari) = helper(&requests, "Read every line.");
         cause.output.blocking_send(EFFECTS).expect("run an effect");
         let check = requests.recv_timeout(WAIT).expect("safety check");
         assert!(!folder.path().join("result.txt").exists());
@@ -146,7 +217,16 @@ async fn helpers_work_in_the_folder_where_the_request_began_and_each_effect_is_c
             "{body}"
         );
         assert!(body.contains(&*folder.path().to_string_lossy()), "{body}");
-        wake.output.blocking_send(DONE).expect("answer");
+        wake.output.blocking_send(FINISH).expect("finish");
+        let report = requests.recv_timeout(WAIT).expect("report");
+        let body = report.body.to_string();
+        assert!(
+            body.contains("Fixed the Safari login.") && !body.contains("private diagnosis"),
+            "{body}"
+        );
+        report.output.blocking_send(DONE).expect("answer");
+        let answer = spoken(&client, main, 3);
+        assert_eq!(answer.reply_to, Some(receipt.message_id));
         let done = settled(&client, main, TaskState::Completed);
         assert!(done.helpers.iter().all(|h| h.status == Status::Completed));
         let page = client.space(main, None).expect("conversation");
@@ -159,13 +239,9 @@ async fn helpers_work_in_the_folder_where_the_request_began_and_each_effect_is_c
             texts,
             [
                 "Fix the Safari login.\nKeep users signed in.",
-                "I will split this up.",
+                "On it.",
                 " world"
             ]
-        );
-        assert_eq!(
-            page.messages.last().expect("answer").message.reply_to,
-            Some(receipt.message_id)
         );
         assert_eq!(
             page.folder.as_deref(),
@@ -177,24 +253,14 @@ async fn helpers_work_in_the_folder_where_the_request_began_and_each_effect_is_c
 }
 
 #[tokio::test]
-async fn a_plain_answer_keeps_waiting_for_helpers_and_stopping_reaches_them() {
-    const SPAWN: &str = r#"data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"custom_tool_call","name":"code","namespace":"dux","status":"completed","call_id":"split","input":"return (await agent.spawn({task:'Check Safari'})).id"}]}}
-
-"#;
+async fn stopping_a_task_or_the_answer_that_started_it_reaches_everyone_at_work() {
     fixture(|home, requests| {
         let client = Client::discover(home).expect("connect");
         let main = main_space(&client);
-        client.turn(main, &Turn::new("Check login")).expect("send");
-        requests
-            .recv_timeout(WAIT)
-            .expect("coordinator")
-            .output
-            .blocking_send(SPAWN)
-            .expect("delegate");
-        let (coordinator, worker) = helper(&requests, "custom_tool_call_output");
-        coordinator.output.blocking_send(DONE).expect("interim");
+        let (_, coordinator) = hand_over(&client, &requests, "Check login");
+        coordinator.output.blocking_send(SPAWN).expect("delegate");
+        let worker = requests.recv_timeout(WAIT).expect("worker");
         let task = settled(&client, main, TaskState::Waiting);
-        assert_eq!(client.space(main, None).expect("page").messages.len(), 2);
         client
             .tasks(main)
             .cancel(
@@ -216,24 +282,26 @@ async fn a_plain_answer_keeps_waiting_for_helpers_and_stopping_reaches_them() {
         let turn = client.turn(main, &Turn::new("Again")).expect("send");
         requests
             .recv_timeout(WAIT)
-            .expect("coordinator")
+            .expect("responder")
             .output
-            .blocking_send(SPAWN)
-            .expect("delegate");
-        let (open, worker) = helper(&requests, "custom_tool_call_output");
+            .blocking_send(START)
+            .expect("hand over");
+        let (answer, coordinator) = helper(&requests, "custom_tool_call_output");
         client
             .chat(main)
             .cancel(turn.run_id, &Control::new(turn.attempt_id))
             .expect("stop the answer");
-        assert_closed(&open);
-        assert_closed(&worker);
+        assert_closed(&answer);
+        assert_closed(&coordinator);
+        let tasks = client.tasks(main).list().expect("tasks");
+        assert!(tasks.iter().all(|t| t.state == TaskState::Cancelled));
         assert!(requests.try_recv().is_err());
     })
     .await;
 }
 
 #[tokio::test]
-async fn ask_mode_stops_an_effect_in_a_conversation_until_it_is_allowed() {
+async fn ask_mode_stops_an_effect_of_a_coordinator_until_it_is_allowed() {
     fixture(|home, requests| {
         let client = asking(home);
         let main = main_space(&client);
@@ -242,45 +310,49 @@ async fn ask_mode_stops_an_effect_in_a_conversation_until_it_is_allowed() {
         client
             .set_folder(main, Some(folder.path()))
             .expect("choose a folder");
-        let turn = client.turn(main, &Turn::new("Write it")).expect("send");
-        requests
-            .recv_timeout(WAIT)
-            .expect("model")
-            .output
-            .blocking_send(WRITE)
-            .expect("effect");
-        let pending = wait(&client, turn.run_id, |r| {
+        let (_, coordinator) = hand_over(&client, &requests, "Write it");
+        coordinator.output.blocking_send(WRITE).expect("effect");
+        let lead = settled(&client, main, TaskState::Active)
+            .coordinator
+            .expect("coordinator");
+        let pending = wait(&client, lead, |r| {
             matches!(r.status, Status::AwaitingApproval { .. })
         });
         assert!(pending.draft.contains("result.txt"));
+        let page = client.space(main, None).expect("conversation");
+        assert!(
+            page.entries.iter().any(|e| e.run.id == lead),
+            "the user must be able to decide in the conversation"
+        );
         assert!(!folder.path().join("result.txt").exists());
-        client.decide(turn.run_id, true).expect("allow");
+        client.decide(lead, true).expect("allow");
+        let next = requests.recv_timeout(WAIT).expect("continue");
+        assert!(folder.path().join("result.txt").exists());
+        let task = settled(&client, main, TaskState::Active);
+        let lead = task.lead.expect("the coordinator's own work is visible");
+        assert_eq!(lead.operation.as_deref(), Some("fs.read · note.txt"));
+        next.output.blocking_send(FINISH).expect("finish");
         requests
             .recv_timeout(WAIT)
-            .expect("continue")
+            .expect("report")
             .output
             .blocking_send(DONE)
             .expect("answer");
-        wait(&client, turn.run_id, |r| r.status == Status::Completed);
-        assert!(folder.path().join("result.txt").exists());
+        assert_eq!(spoken(&client, main, 3).text, " world");
     })
     .await;
 }
 
 #[tokio::test]
-async fn a_correction_reaches_running_work_and_a_silent_stop_is_reported() {
-    const SPAWN: &str = r#"data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"custom_tool_call","name":"code","namespace":"dux","status":"completed","call_id":"split","input":"await agent.spawn({task:'Check Safari'}); return tasks.wait()"}]}}
-
-"#;
+async fn a_correction_reaches_running_work_and_its_report_answers_the_correction() {
     const TELL: &str = r#"data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"custom_tool_call","name":"code","namespace":"dux","status":"completed","call_id":"tell","input":"const [task]=await tasks.list(); await tasks.tell(task.id,'Include Firefox'); return 'passed on'"}]}}
 
 "#;
     fixture(|home, requests| {
         let client = Client::discover(home).expect("connect");
         let main = main_space(&client);
-        let first = client.turn(main, &Turn::new("Check login")).expect("send");
-        let start = requests.recv_timeout(WAIT).expect("coordinator");
-        start.output.blocking_send(SPAWN).expect("delegate");
+        let (first, coordinator) = hand_over(&client, &requests, "Check login");
+        coordinator.output.blocking_send(SPAWN).expect("delegate");
         let _worker = requests.recv_timeout(WAIT).expect("helper");
         settled(&client, main, TaskState::Waiting);
 
@@ -288,6 +360,13 @@ async fn a_correction_reaches_running_work_and_a_silent_stop_is_reported() {
             .turn(main, &Turn::new("Firefox too please"))
             .expect("correct it");
         let correction = requests.recv_timeout(WAIT).expect("second answer");
+        assert!(
+            correction
+                .body
+                .to_string()
+                .contains(&first.message_id.to_string()),
+            "the responder knows which message started the work"
+        );
         correction.output.blocking_send(TELL).expect("pass it on");
         let (answer, woken) = helper(&requests, "passed on");
         answer.output.blocking_send(DONE).expect("answer");
@@ -298,7 +377,7 @@ async fn a_correction_reaches_running_work_and_a_silent_stop_is_reported() {
             "{body}"
         );
 
-        // The coordinator's own run is private, so its failure needs a message of its own.
+        // A coordinator is private, so its failure needs a message of its own.
         drop(woken);
         settled(&client, main, TaskState::Blocked);
         let report = requests.recv_timeout(WAIT).expect("report");
@@ -309,17 +388,9 @@ async fn a_correction_reaches_running_work_and_a_silent_stop_is_reported() {
                 .contains("stopped before it was finished")
         );
         report.output.blocking_send(DONE).expect("word the report");
-        let start = Instant::now();
-        loop {
-            let page = client.space(main, None).expect("conversation");
-            let last = &page.messages.last().expect("message").message;
-            if last.reply_to == Some(first.message_id) {
-                assert_eq!(last.text, " world");
-                break;
-            }
-            assert!(start.elapsed() < WAIT, "missing report: {last:?}");
-            thread::sleep(Duration::from_millis(10));
-        }
+        let last = spoken(&client, main, 5);
+        assert_eq!(last.reply_to, Some(second.message_id));
+        assert_eq!(last.text, " world");
     })
     .await;
 }

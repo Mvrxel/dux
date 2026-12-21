@@ -66,10 +66,7 @@ pub(super) fn part(
 }
 
 pub(super) fn start(db: &Connection, space: i64, run: &Run) -> Result<()> {
-    if run.workflow != workflow::CHAT
-        || (super::tasks::membership(db, run.id)?.is_some()
-            && super::spaces::project(db, space)?.is_some())
-    {
+    if run.workflow != workflow::CHAT || super::tasks::membership(db, run.id)?.is_some() {
         return Ok(());
     }
     let chat = run.chat.as_ref().ok_or(Fault::Missing)?;

@@ -246,12 +246,10 @@ impl Transcript {
                 if last.is_some() {
                     lines.push("\n\n".into());
                 }
-                if let Some(id) = message.reply_to
-                    && last != Some(id)
-                    && let Some(origin) = page.messages.iter().find(|p| p.message.id == id)
+                if let (Some(id), Some(quote)) = (message.reply_to, &part.quote)
+                    && dux_client::chat::apart(last, id)
                 {
-                    let excerpt: String = origin
-                        .message
+                    let excerpt: String = quote
                         .text
                         .lines()
                         .next()
@@ -265,7 +263,7 @@ impl Transcript {
                     lines.push("You  ".fg(theme.accent).bold());
                 }
                 lines.push(message.text.clone().fg(theme.foreground));
-                last = Some(message.id);
+                last = Some(message);
             }
             self.timeline.set_text(lines);
         }

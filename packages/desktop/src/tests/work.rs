@@ -31,6 +31,7 @@ fn task(state: TaskState, helper: Helper) -> Task {
         coordinator: Some(RunId(1)),
         workers: vec![helper.run_id],
         helpers: vec![helper],
+        lead: None,
         started_at: Some(0),
         remaining_turns: 3,
         workflow: None,
@@ -103,7 +104,7 @@ fn report(revision: i64) -> Event {
             id: HELPER,
             revision: Some(revision),
         },
-        Ok(Inspection::Run(entry)),
+        Ok(Inspection::Run(Box::new(entry))),
     )
 }
 

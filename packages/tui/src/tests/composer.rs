@@ -165,6 +165,7 @@ fn a_new_snapshot_does_not_move_a_draft_and_a_quoted_question_is_an_independent_
                 message: message.clone(),
                 task_ids: vec![],
                 topic_ids: vec![],
+                quote: None,
             });
         }
         show(&app, update);

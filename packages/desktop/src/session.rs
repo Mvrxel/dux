@@ -184,7 +184,7 @@ pub enum Query {
 }
 
 pub enum Inspection {
-    Run(Entry),
+    Run(Box<Entry>),
     Automations(Automations),
     Details {
         mode: Option<Approvals>,
@@ -192,14 +192,14 @@ pub enum Inspection {
         projects: Vec<dux_protocol::Space>,
         topics: Vec<Topic>,
     },
-    Task(Task),
+    Task(Box<Task>),
 }
 
 impl Query {
     fn load(self, client: &Client, space: i64, personal: bool) -> Result<Inspection> {
         let tasks = client.tasks(space);
         Ok(match self {
-            Self::Run { id, .. } => Inspection::Run(client.entry(space, id)?),
+            Self::Run { id, .. } => Inspection::Run(Box::new(client.entry(space, id)?)),
             Self::Automations { .. } => Inspection::Automations(tasks.automations()?),
             Self::Details => Inspection::Details {
                 mode: if personal {
@@ -219,7 +219,7 @@ impl Query {
                 },
                 topics: tasks.topics()?,
             },
-            Self::Task { id, .. } => Inspection::Task(tasks.get(id)?),
+            Self::Task { id, .. } => Inspection::Task(Box::new(tasks.get(id)?)),
         })
     }
 }

@@ -1,5 +1,5 @@
 use super::{Engine, Fault, Result, parse_uuid, spaces, tasks};
-use dux_protocol::{ChatPart, Message, Prompt, Run, SearchHit, Topic};
+use dux_protocol::{ChatPart, Message, Prompt, Quote, Run, RunId, SearchHit, Topic};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -68,6 +68,20 @@ fn store(db: &Connection, space: i64, message: &Message, group: Uuid, quiet: boo
     Ok(())
 }
 
+/// The run whose message this one answers.
+pub(super) fn answers(db: &Connection, message: &Message) -> Result<Option<RunId>> {
+    let Some(target) = message.reply_to else {
+        return Ok(None);
+    };
+    Ok(db
+        .query_row(
+            "SELECT run FROM parts WHERE id=?1",
+            [target.to_string()],
+            |r| Ok(RunId(r.get(0)?)),
+        )
+        .optional()?)
+}
+
 pub(super) fn validate(db: &Connection, space: i64, prompt: &Prompt) -> Result<()> {
     let seq = sequence(db, space)?;
     let seen = prompt.attention.as_ref().map_or(seq, |a| a.seen_through);
@@ -104,11 +118,24 @@ pub(super) fn link(db: &Connection, task: i64, run: dux_protocol::RunId) -> Resu
 fn uuids(s: String) -> Result<Vec<Uuid>> {
     Ok(serde_json::from_str(&s)?)
 }
+/// The start of an answered message. Work that started by itself shows the name of its routine.
+fn quote(data: Option<String>, quiet: bool) -> Result<Option<Quote>> {
+    let mut quote: Option<Quote> = data.map(|text| serde_json::from_str(&text)).transpose()?;
+    if let Some(quote) = quote.as_mut().filter(|_| quiet) {
+        let name = quote.text.strip_prefix("Run ").unwrap_or(&quote.text);
+        quote.text = dux_protocol::automation::title(name);
+    }
+    Ok(quote)
+}
+
 pub(super) fn recent(db: &Connection, space: i64, after: i64) -> Result<Vec<ChatPart>> {
     let mut stmt = db.prepare(
         "SELECT message,group_id,
         (SELECT json_group_array(DISTINCT task) FROM links WHERE part=p.id AND task IS NOT NULL),
-        (SELECT json_group_array(topic) FROM links WHERE part=p.id)
+        (SELECT json_group_array(topic) FROM links WHERE part=p.id),
+        (SELECT json_object('role',o.message->>'role','text',substr(o.message->>'text',1,240))
+            FROM parts o WHERE o.id=p.message->>'reply_to'),
+        EXISTS(SELECT 1 FROM quiet WHERE part=p.message->>'reply_to')
         FROM parts p WHERE space=?1 AND rowid>?2 AND id NOT IN (SELECT part FROM quiet)
         ORDER BY rowid DESC LIMIT 32",
     )?;
@@ -126,6 +153,7 @@ pub(super) fn recent(db: &Connection, space: i64, after: i64) -> Result<Vec<Chat
             group_id: parse_uuid(&r.get::<_, String>(1)?)?,
             task_ids: serde_json::from_str(&r.get::<_, String>(2)?)?,
             topic_ids: serde_json::from_str(&r.get::<_, String>(3)?)?,
+            quote: quote(r.get(4)?, r.get(5)?)?,
         });
     }
     out.reverse();
@@ -284,14 +312,8 @@ impl Engine {
 }
 
 pub(super) fn board(db: &Connection, space: i64, run: &Run) -> Result<Value> {
-    if let Some(reports) = super::reports::board(db, run.id)? {
-        return Ok(reports);
-    }
     if let Some(task) = tasks::membership(db, run.id)? {
         return tasks::context(db, space, task, run.id);
-    }
-    if run.workflow != dux_protocol::workflow::CHAT {
-        return Ok(Value::Null);
     }
     let request: Option<String> = db
         .query_row(
@@ -300,10 +322,16 @@ pub(super) fn board(db: &Connection, space: i64, run: &Run) -> Result<Value> {
             |r| r.get(0),
         )
         .optional()?;
-    let Some(request) = request else {
-        return Ok(Value::Null);
+    // The topic of a reported task carries its private summary. The report says what to tell.
+    let reported = super::reports::task(db, run.id)?;
+    let prompt: Prompt = match request {
+        Some(request) if run.workflow == dux_protocol::workflow::CHAT => {
+            serde_json::from_str(&request)?
+        }
+        // A report has no message of its own. Its goal finds the related topics and evidence.
+        _ if reported.is_some() => Prompt::new("", run.task.clone()),
+        _ => return Ok(Value::Null),
     };
-    let prompt: Prompt = serde_json::from_str(&request)?;
     let mut data = serde_json::Map::new();
     let mut anchored_topics = Vec::new();
     if let Some(id) = prompt
@@ -329,9 +357,25 @@ pub(super) fn board(db: &Connection, space: i64, run: &Run) -> Result<Value> {
             json!({"message":message,"task_ids":ids,"topic_ids":anchored_topics}),
         );
     }
-    let mut goals=db.prepare("SELECT id,goal,state,revision FROM tasks WHERE space=?1 AND state IN ('active','waiting','blocked')
-        ORDER BY id DESC LIMIT 8")?;
-    let active=goals.query_map([space],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"goal":r.get::<_,String>(1)?,"state":r.get::<_,String>(2)?,"revision":r.get::<_,i64>(3)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut goals = db.prepare(
+        "SELECT t.id,goal,state,revision,origin,substr(p.message->>'text',1,160)
+         FROM tasks t LEFT JOIN parts p ON p.id=t.origin
+         WHERE t.space=?1 AND state IN ('active','waiting','blocked') ORDER BY t.id DESC LIMIT 8",
+    )?;
+    let active = goals
+        .query_map([space], |r| {
+            Ok(json!({
+                "id": r.get::<_, i64>(0)?,
+                "goal": r.get::<_, String>(1)?,
+                "state": r.get::<_, String>(2)?,
+                "revision": r.get::<_, i64>(3)?,
+                "message": {
+                    "id": r.get::<_, String>(4)?,
+                    "text": r.get::<_, Option<String>>(5)?,
+                },
+            }))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
     if !active.is_empty() {
         data.insert("objectives".into(), json!(active));
     }
@@ -345,6 +389,16 @@ pub(super) fn board(db: &Connection, space: i64, run: &Run) -> Result<Value> {
         data.insert("in_flight".into(), json!(pending));
     }
     let mut topics = candidates(db, space, None)?;
+    if let Some(task) = reported {
+        let mut own = db.prepare("SELECT 1 FROM links WHERE task=?1 AND topic=?2")?;
+        let mut others = Vec::new();
+        for topic in topics {
+            if !own.exists([task, topic.id])? {
+                others.push(topic);
+            }
+        }
+        topics = others;
+    }
     let mut hits = search(
         db,
         space,
@@ -363,7 +417,11 @@ pub(super) fn board(db: &Connection, space: i64, run: &Run) -> Result<Value> {
     hits.truncate(3);
     for id in anchored_topics
         .iter()
-        .chain(hits.iter().flat_map(|hit| &hit.topics))
+        .chain(
+            hits.iter()
+                .filter(|_| reported.is_none())
+                .flat_map(|hit| &hit.topics),
+        )
         .take(8)
     {
         if !topics.iter().any(|t| t.id == *id) {

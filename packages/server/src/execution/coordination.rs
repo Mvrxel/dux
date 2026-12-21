@@ -1,8 +1,5 @@
 use super::{Output, Runner, message};
-use crate::{
-    Engine, Fault, Result,
-    engine::{chat::Part, code::Scope},
-};
+use crate::{Engine, Fault, Result, engine::code::Scope};
 use dux_protocol::{Launch, SaveWorkflow};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -122,12 +119,6 @@ fn handle(
 impl Runner<'_> {
     pub(super) async fn coordinate(&self, name: &str, args: &[Value]) -> Output {
         let scope = self.scope;
-        let own_task = matches!(name, "workflows.run" | "checks.watch")
-            || (name == "hooks.on"
-                && args.first().and_then(|o| o.get("scope")) != Some(&json!("space")));
-        if own_task && self.part == Part::Conversation {
-            self.track().await?;
-        }
         let method = name.to_owned();
         let data = args.to_vec();
         let model = self.model.to_owned();
