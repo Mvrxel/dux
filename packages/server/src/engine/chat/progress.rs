@@ -1,8 +1,12 @@
 //! Records provider progress on the active attempt and settles the run when it ends.
 
-use super::{MAX_ANSWER, Progress};
+use super::{
+    MAX_ANSWER, Progress,
+    steer::{self, UNREAD},
+};
 use crate::engine::{
     Engine, Fault, Result, code, events, live, reports, save, schedule, spaces, tasks, topics,
+    transcript,
 };
 use dux_protocol::{ActivityKind, Role, Run, RunId, Status};
 use rusqlite::{Connection, params};
@@ -12,7 +16,19 @@ use uuid::Uuid;
 const BREAK: &str = "\n\n";
 
 impl Engine {
+    /// Streamed text is committed without waiting for the disk. Every other step waits, and
+    /// that also secures the text before it.
     pub(crate) fn progress(&mut self, id: RunId, attempt: Uuid, update: Progress) -> Result<()> {
+        if !matches!(update, Progress::Text(_)) {
+            return self.apply(id, attempt, update);
+        }
+        self.db.execute_batch("PRAGMA synchronous=NORMAL")?;
+        let result = self.apply(id, attempt, update);
+        self.db.execute_batch("PRAGMA synchronous=FULL")?;
+        result
+    }
+
+    fn apply(&mut self, id: RunId, attempt: Uuid, update: Progress) -> Result<()> {
         let mut run = self.get(Some(id))?.ok_or(Fault::Missing)?;
         let chat = run.chat.as_mut().ok_or(Fault::Missing)?;
         if (run.status != Status::Generating
@@ -21,6 +37,11 @@ impl Engine {
             || chat.attempt_id != attempt
         {
             return Err(Fault::Conflict("This generation is no longer active"));
+        }
+        if matches!(update, Progress::Completed(_) | Progress::Directive(..))
+            && steer::unread(&self.db, id)?
+        {
+            return Err(Fault::Conflict(UNREAD));
         }
         let tx = self.db.transaction()?;
         let transition = match update {
@@ -34,6 +55,10 @@ impl Engine {
                     &sources,
                     None,
                 )?;
+                None
+            }
+            Progress::Step(items) => {
+                transcript::append(&tx, id, attempt, &items, None)?;
                 None
             }
             Progress::Proposal(step, usage) => {
@@ -142,29 +167,6 @@ impl Engine {
         if run.status != Status::Generating {
             self.approvals.remove(&id);
             self.streams.remove(&id);
-        }
-        Ok(())
-    }
-
-    /// Marks every response a stopped server left running as interrupted.
-    pub(in crate::engine) fn interrupt_chat(&mut self) -> Result<()> {
-        self.db.execute(
-            "UPDATE proposals SET progress='uncertain' WHERE progress='running'",
-            [],
-        )?;
-        let pending = self
-            .db
-            .prepare(
-                "SELECT snapshot FROM runs WHERE state='generating' OR
-                 (state='awaiting_approval' AND json_extract(snapshot,'$.chat') IS
-                 NOT NULL AND NOT EXISTS(SELECT 1 FROM proposals p WHERE p.run=runs.id AND p.state='pending'))",
-            )?
-            .query_map([], |r| r.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        for json in pending {
-            let run: Run = serde_json::from_str(&json)?;
-            let chat = run.chat.ok_or(Fault::Missing)?;
-            self.progress(run.id, chat.attempt_id, Progress::Interrupted)?;
         }
         Ok(())
     }

@@ -1,7 +1,7 @@
 use super::*;
 
 #[tokio::test]
-async fn steering_and_stale_controls_are_isolated_to_the_selected_task() {
+async fn an_instruction_joins_the_selected_task_after_its_current_step() {
     fixture(|home, requests| {
         let first = Client::discover(home).expect("first client");
         let second = Client::discover(home).expect("second client");
@@ -33,24 +33,24 @@ async fn steering_and_stale_controls_are_isolated_to_the_selected_task() {
             .steer(login.id, &instruction)
             .expect("steered");
         assert_eq!(next.id, login.id);
-        assert_ne!(attempt(&login), attempt(&next));
-        let updated = requests.recv_timeout(WAIT).expect("replacement");
-        assert_closed(&old);
-        assert_eq!(
-            updated.body.get("input"),
-            Some(&json!([
-                {"role":"user","content":"Check login"},
-                {"role":"user","content":"Include Safari"}
-            ]))
-        );
+        assert_eq!(attempt(&login), attempt(&next), "the attempt goes on");
         assert_eq!(
             dev.steer(login.id, &instruction).expect("steer retry"),
             next
         );
-        assert!(
-            dev.cancel(login.id, &Control::new(attempt(&login)))
-                .is_err()
+        assert!(requests.try_recv().is_err(), "the answer is not cut off");
+        assert!(!old.output.is_closed());
+        old.output.blocking_send(DONE).expect("finish the answer");
+        let updated = requests.recv_timeout(WAIT).expect("next step");
+        assert_eq!(
+            updated.body.get("input"),
+            Some(&json!([
+                {"role":"user","content":"Check login"},
+                {"type":"message","role":"assistant","content":"Hello world"},
+                {"role":"user","content":"Include Safari"}
+            ]))
         );
+        assert!(requests.try_recv().is_err());
         let cancel = Control::new(attempt(&next));
         let cancelled = dev.cancel(login.id, &cancel).expect("cancel active stream");
         assert_eq!(cancelled.status, Status::Cancelled);
@@ -83,15 +83,41 @@ async fn steering_and_stale_controls_are_isolated_to_the_selected_task() {
                 .is_err()
         );
         let final_call = requests.recv_timeout(WAIT).expect("resumed call");
-        assert_eq!(final_call.body.get("input"), updated.body.get("input"));
+        let input = |call: &Request| {
+            let items = call.body.get("input").and_then(Value::as_array);
+            items.cloned().expect("input items")
+        };
+        let (mut kept, before) = (input(&final_call), input(&updated));
+        let told = kept.pop().expect("a note about continuing");
+        assert_eq!(kept, before);
+        assert!(
+            told.to_string()
+                .contains("without repeating completed work")
+        );
         final_call.output.blocking_send(DONE).expect("finish");
         let finished = wait(&first, login.id, |r| r.status == Status::Completed);
         let chat = finished.chat.expect("answer");
         assert_eq!(chat.answer(), " world");
-        assert_eq!(chat.messages.len(), 3);
+        assert_eq!(
+            chat.messages
+                .iter()
+                .map(|m| m.text.as_str())
+                .collect::<Vec<_>>(),
+            ["Check login", "Hello world", "Include Safari", " world"]
+        );
         assert_eq!(
             chat.messages.last().expect("answer").reply_to,
-            chat.messages.get(1).map(|m| m.id)
+            chat.messages.get(2).map(|m| m.id)
+        );
+        let public = first.space(space, None).expect("chat").messages;
+        let said = public
+            .iter()
+            .filter(|p| p.message.run_id == login.id)
+            .map(|p| p.message.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            said,
+            ["Check login", "Include Safari", "Hello world", " world"]
         );
         assert!(dev.steer(login.id, &Steer::new("Too late")).is_err());
         assert!(requests.try_recv().is_err());
@@ -100,7 +126,7 @@ async fn steering_and_stale_controls_are_isolated_to_the_selected_task() {
 }
 
 #[tokio::test]
-async fn restart_keeps_partial_text_and_requires_an_explicit_resume() {
+async fn a_restart_continues_an_unfinished_answer_once_without_a_new_request() {
     restarting_fixture(|home, requests, restart| {
         let first = Client::discover(home).expect("first server");
         let space = first.open_space(home, "dev").expect("space").id;
@@ -111,27 +137,24 @@ async fn restart_keeps_partial_text_and_requires_an_explicit_resume() {
         wait(&first, task.id, |r| {
             r.chat.as_ref().is_some_and(|c| c.answer() == "Hello")
         });
-        first.stop(home).expect("stop mid-stream");
-        restart.blocking_send(()).expect("start second server");
-        let start = Instant::now();
-        while !home.join("server.json").exists() {
-            assert!(start.elapsed() < WAIT, "restart timed out");
-            thread::sleep(Duration::from_millis(10));
-        }
-        let second = Client::discover(home).expect("new server");
-        let interrupted = second.chat(space).send(&prompt).expect("repeat request");
-        assert_eq!(interrupted.status, Status::Interrupted);
-        assert_eq!(interrupted.chat.as_ref().expect("chat").answer(), "Hello");
-        assert!(requests.try_recv().is_err());
-        let control = Control::new(attempt(&interrupted));
-        let replacement = second
-            .chat(space)
-            .resume(task.id, &control)
-            .expect("resume");
-        assert_ne!(attempt(&replacement), attempt(&task));
-        let new_call = requests.recv_timeout(WAIT).expect("new stream");
-        new_call.output.blocking_send(DONE).expect("finish");
-        wait(&second, task.id, |r| r.status == Status::Completed);
+        let second = rerun(&first, home, &restart);
+        let again = requests.recv_timeout(WAIT).expect("the same request");
+        assert_eq!(again.body.get("input"), call.body.get("input"));
+        let repeated = second.chat(space).send(&prompt).expect("repeat request");
+        assert_eq!(repeated.id, task.id);
+        assert_eq!(repeated.status, Status::Generating);
+        assert_ne!(attempt(&repeated), attempt(&task));
+        assert_eq!(repeated.chat.as_ref().expect("chat").answer(), "");
+        assert!(
+            second
+                .chat(space)
+                .resume(task.id, &Control::new(attempt(&repeated)))
+                .is_err(),
+            "running work has nothing to resume"
+        );
+        again.output.blocking_send(DONE).expect("finish");
+        let done = wait(&second, task.id, |r| r.status == Status::Completed);
+        assert_eq!(done.chat.expect("chat").answer(), " world");
         assert!(requests.try_recv().is_err());
     })
     .await;

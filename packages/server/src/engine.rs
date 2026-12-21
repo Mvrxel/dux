@@ -17,6 +17,7 @@ mod spaces;
 pub(crate) mod steps;
 pub(crate) mod tasks;
 mod topics;
+mod transcript;
 pub(crate) mod work;
 pub(crate) mod workflows;
 
@@ -103,6 +104,7 @@ impl Engine {
                 active INTEGER NOT NULL
             ) STRICT;
             CREATE INDEX IF NOT EXISTS pending ON runs(id) WHERE active = 1;
+            CREATE INDEX IF NOT EXISTS runs_by_state ON runs(state, id);
             CREATE VIEW IF NOT EXISTS history AS
                 SELECT runs.id AS run_id, entry.key + 1 AS step, entry.value AS message
                 FROM runs, json_each(snapshot, '$.history') AS entry;",
@@ -110,6 +112,7 @@ impl Engine {
         spaces::schema(&db)?;
         chat::schema(&db)?;
         code::schema(&db)?;
+        transcript::schema(&db)?;
         db.execute_batch(include_str!("engine/orchestration.sql"))?;
         topics::schema(&db)?;
         personal::schema(&db)?;
@@ -120,7 +123,7 @@ impl Engine {
             streams: Default::default(),
             rotation: Default::default(),
         };
-        engine.interrupt_chat()?;
+        engine.recover_chat()?;
         Ok(engine)
     }
 
@@ -131,7 +134,7 @@ impl Engine {
     }
 
     fn automation_full(&self) -> Result<bool> {
-        let active:i64=self.db.query_row("SELECT count(*) FROM runs JOIN code_runs c ON c.run_id=id
+        let active:i64=self.db.query_row("SELECT count(*) FROM runs INDEXED BY runs_by_state JOIN code_runs c ON c.run_id=id
             WHERE state='generating' AND (c.parent IS NOT NULL OR c.schedule_id IS NOT NULL OR workflow='agent' OR
               EXISTS(SELECT 1 FROM deliveries d WHERE d.run=c.run_id) OR EXISTS(SELECT 1 FROM members m WHERE m.run=c.run_id))",
             [],|r|r.get(0))?;
@@ -426,3 +429,5 @@ mod tests {
 
 #[cfg(test)]
 mod orchestration_tests;
+#[cfg(test)]
+mod recovery_tests;

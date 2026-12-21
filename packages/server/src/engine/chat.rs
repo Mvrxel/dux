@@ -4,7 +4,12 @@ mod admission;
 mod control;
 mod history;
 mod progress;
+mod restart;
+mod steer;
 mod turns;
+
+pub(crate) use steer::UNREAD;
+pub(super) use steer::instruct;
 
 use super::tasks;
 use dux_protocol::{Control, Message, RunId, Steer, Usage};
@@ -72,9 +77,19 @@ pub(crate) struct Generation {
     pub skills: Vec<String>,
     pub history: Vec<Vec<Message>>,
     pub current: Vec<Message>,
+    /// The steps of earlier attempts, or of this one before the user joined in.
+    pub transcript: Vec<serde_json::Value>,
 }
 
 impl Generation {
+    pub fn scope(&self) -> super::code::Scope {
+        super::code::Scope {
+            space: self.space,
+            run: self.id,
+            attempt: self.attempt,
+        }
+    }
+
     /// Whether this run decides for its task. Every other member of the task is a worker.
     pub fn coordinates(&self) -> bool {
         self.board
@@ -86,6 +101,8 @@ impl Generation {
 pub(crate) enum Progress {
     Context(String),
     Text(String),
+    /// Everything the model returned in one step, before any of its calls run.
+    Step(Vec<serde_json::Value>),
     Opening,
     Proposal(dux_protocol::approval::StepRequest, Option<Usage>),
     Completed(Option<Usage>),
@@ -98,7 +115,7 @@ pub(crate) enum Progress {
 mod tests {
     use super::{Command, Progress};
     use crate::engine::{Engine, Fault};
-    use dux_protocol::{Message, OpenSpace, Prompt, Steer};
+    use dux_protocol::{Control, Message, OpenSpace, Prompt};
     use rusqlite::Connection;
 
     #[test]
@@ -118,11 +135,18 @@ mod tests {
         engine
             .progress(run.id, original.attempt, Progress::Text("early".into()))
             .expect("early text");
+        engine
+            .control(
+                space.id,
+                run.id,
+                Command::Cancel(Control::new(original.attempt)),
+            )
+            .expect("stop");
         let (_, next) = engine
             .control(
                 space.id,
                 run.id,
-                Command::Steer(Steer::new("No API changes")),
+                Command::Resume(Control::new(original.attempt)),
             )
             .expect("replace");
         let next = next.expect("second job");
@@ -153,6 +177,11 @@ mod tests {
         engine
             .progress(run.id, next.attempt, Progress::Text("current".into()))
             .expect("current partial");
+        let synchronous: i64 = engine
+            .db
+            .pragma_query_value(None, "synchronous", |r| r.get(0))
+            .expect("setting");
+        assert_eq!(synchronous, 2, "every other write waits for the disk");
         let latest = engine
             .get(Some(run.id))
             .expect("lookup")

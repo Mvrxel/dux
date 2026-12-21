@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS members(
  role TEXT NOT NULL, parent INTEGER REFERENCES runs(id), outcome TEXT, question TEXT, peers TEXT NOT NULL DEFAULT '[]'
 ) STRICT;
 CREATE INDEX IF NOT EXISTS members_task ON members(task,run);
+CREATE INDEX IF NOT EXISTS members_parent ON members(parent);
 CREATE TABLE IF NOT EXISTS receipts(
  id TEXT PRIMARY KEY, intent TEXT NOT NULL, reply TEXT NOT NULL
 ) STRICT;
@@ -39,6 +40,7 @@ CREATE TABLE IF NOT EXISTS parts(
  group_id TEXT NOT NULL, message TEXT NOT NULL
 ) STRICT;
 CREATE INDEX IF NOT EXISTS parts_space ON parts(space);
+CREATE INDEX IF NOT EXISTS parts_run ON parts(run);
 CREATE TABLE IF NOT EXISTS topics(
  id INTEGER PRIMARY KEY, space INTEGER NOT NULL REFERENCES spaces(id), title TEXT NOT NULL, brief TEXT NOT NULL
 ) STRICT;
@@ -48,6 +50,7 @@ CREATE TABLE IF NOT EXISTS links(
  UNIQUE(topic,part)
 ) STRICT;
 CREATE INDEX IF NOT EXISTS links_part ON links(part);
+CREATE INDEX IF NOT EXISTS links_task ON links(task) WHERE task IS NOT NULL;
 CREATE TABLE IF NOT EXISTS definitions(
  space INTEGER NOT NULL REFERENCES spaces(id), name TEXT NOT NULL, version INTEGER NOT NULL, definition TEXT NOT NULL,
  PRIMARY KEY(space,name,version)

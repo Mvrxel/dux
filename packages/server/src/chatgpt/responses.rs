@@ -2,7 +2,7 @@ use super::{NOT_CONNECTED, Service};
 use crate::{
     Fault, Result,
     engine::chat::MAX_ANSWER,
-    generation::{Completion, ModelProvider},
+    generation::{Completion, ModelProvider, REFUSED},
 };
 use dux_protocol::Usage;
 use futures_util::future::BoxFuture;
@@ -161,7 +161,7 @@ impl ModelProvider for Responses {
                         "ChatGPT limit reached. Check https://chatgpt.com/settings/usage"
                     }
                     500..=599 => "The model is temporarily unavailable.",
-                    _ => "Request rejected. Check your model with /models.",
+                    _ => REFUSED,
                 }));
             }
             consume(response, output).await

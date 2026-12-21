@@ -177,7 +177,14 @@ fn a_queued_launch_survives_a_restart_and_starts_once() {
     let job = next(&mut e);
     drop(e);
     let mut e = open();
-    // The only thing left to do is telling the user. The interrupted step never repeats by itself.
+    let continued = next(&mut e);
+    assert_eq!(continued.id, job.id, "the same step goes on");
+    assert!(e.ready().expect("one model call").is_none());
+    e.begin_call(continued.scope(), "return 1".into(), None, None)
+        .expect("code outside the saved steps");
+    drop(e);
+    let mut e = open();
+    // The step might repeat an effect now, so the only thing left to do is telling the user.
     let announcement = next(&mut e);
     assert!(said(&announcement).contains("interrupted"));
     assert!(e.ready().expect("no repeated model call").is_none());

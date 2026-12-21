@@ -10,7 +10,6 @@ CREATE TABLE IF NOT EXISTS turns (
  boundary INTEGER NOT NULL,
  opening TEXT UNIQUE REFERENCES parts(id) DEFERRABLE INITIALLY DEFERRED
 ) STRICT;
-CREATE INDEX IF NOT EXISTS queued_turns ON runs(state,id) WHERE state='queued';
 
 CREATE TABLE IF NOT EXISTS project_links (
  space INTEGER NOT NULL REFERENCES spaces(id), project INTEGER NOT NULL REFERENCES spaces(id),

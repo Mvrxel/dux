@@ -2,7 +2,7 @@
 
 use super::view;
 use crate::engine::{
-    Engine, Fault, Result, code, events, live,
+    Engine, Fault, Result, chat, code, events, live,
     receipts::{prior, receipt},
     reports, save, spaces, topics, validate_task,
 };
@@ -244,7 +244,8 @@ pub(in crate::engine) fn cancel(db: &Connection, id: i64) -> Result<Vec<RunId>> 
     Ok(stopped)
 }
 
-/// Stops the coordinator and wakes the task for a fresh turn on resume or steer.
+/// Hands an instruction to a working coordinator. Otherwise stops it and wakes the task for a
+/// new turn, which continues from the saved steps.
 fn redirect(
     db: &Connection,
     task: &Task,
@@ -257,6 +258,14 @@ fn redirect(
         return Err(Fault::Conflict("Resume a blocked task"));
     }
     ensure_steerable(db, id)?;
+    if let Some(text) = &command.text
+        && let Some(owner) = task.coordinator
+        && chat::instruct(db, owner, text)?
+    {
+        db.execute("UPDATE tasks SET revision=revision+1 WHERE id=?1", [id])?;
+        events::emit(db, id, "task.steered", "user", None, json!({"text":text}))?;
+        return Ok(stopped);
+    }
     if let Some(owner) = task.coordinator
         && stop(db, owner)?
     {
