@@ -9,6 +9,12 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
+/// Model steps and code calls in one attempt. Editing, testing and fixing takes more turns than
+/// answering, and either way an attempt has an end.
+const ANSWER_LIMITS: (usize, usize) = (12, 16);
+const WORK_LIMITS: (usize, usize) = (40, 64);
+const LAST_STEPS: usize = 3;
+
 impl Host {
     async fn prepare(&self, job: &Generation) -> Result<ModelRequest> {
         let directory = job
@@ -122,7 +128,15 @@ impl Host {
         let continuing =
             job.directory.is_none() && self.continue_turn(job, &mut request, &mut usage).await?;
         let mut ids = std::collections::BTreeSet::new();
-        for _ in 0..12 {
+        let (steps, calls) = if job.part == Part::Worker && job.directory.is_some() {
+            WORK_LIMITS
+        } else {
+            ANSWER_LIMITS
+        };
+        for step in 0..steps {
+            if step + LAST_STEPS == steps {
+                request.continuation.push(json!({"role":"user","content":format!("Note from dux: {LAST_STEPS} model steps remain in this attempt. Finish now and report what is done and what is left.")}));
+            }
             let scope = crate::engine::code::Scope {
                 space: job.space,
                 run: job.id,
@@ -189,7 +203,7 @@ impl Host {
                     _ => Err(Fault::Invalid("Unexpected agent transition")),
                 };
             }
-            if completion.calls.iter().any(|c| !ids.insert(c.id.clone())) || ids.len() > 16 {
+            if completion.calls.iter().any(|c| !ids.insert(c.id.clone())) || ids.len() > calls {
                 return Err(Fault::Provider("Duplicate or excessive code calls"));
             }
             if job.directory.is_none() && !private && !answer.trim().is_empty() {

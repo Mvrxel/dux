@@ -2,7 +2,11 @@ use super::{
     argument,
     catalog::{Handler, WorkspaceOp},
 };
-use crate::execution::{Output, Runner, message, plugins, process};
+use crate::execution::{
+    Output, Runner,
+    fs::{Edit, matcher},
+    message, plugins, process,
+};
 use crate::{
     engine::{chat::Command, code::Admission},
     project,
@@ -22,16 +26,46 @@ struct Patch {
 }
 
 #[derive(Deserialize, Default)]
-#[serde(deny_unknown_fields)]
-struct Search {
-    glob: Option<String>,
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Write {
+    expected_hash: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
+struct Page {
+    offset: Option<usize>,
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct Glob {
+    #[serde(default)]
+    path: String,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct Search {
+    glob: Option<String>,
+    #[serde(default)]
+    path: String,
+    #[serde(default)]
+    regex: bool,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Shell {
     timeout: Option<u64>,
+    #[serde(default)]
+    cwd: String,
+    max_bytes: Option<usize>,
 }
+
+/// Both streams of a default command fit in the result of one call.
+const SHELL_OUTPUT: usize = 7 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -44,22 +78,24 @@ struct Spawn {
     input: Option<Value>,
 }
 
-fn options<T: serde::de::DeserializeOwned + Default>(args: &[Value]) -> Result<T, String> {
-    if args.len() == 1 {
+fn options<T: serde::de::DeserializeOwned + Default>(
+    args: &[Value],
+    index: usize,
+) -> Result<T, String> {
+    if args.len() <= index {
         Ok(T::default())
     } else {
-        argument(args, 1)
+        argument(args, index)
     }
 }
 
-async fn file<T: serde::Serialize + Send + 'static>(
+async fn file<T: Send + 'static>(
     f: impl FnOnce() -> std::io::Result<T> + Send + 'static,
-) -> Output {
-    let value = tokio::task::spawn_blocking(f)
+) -> Result<T, String> {
+    tokio::task::spawn_blocking(f)
         .await
         .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())?;
-    serde_json::to_value(value).map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())
 }
 
 impl Runner<'_> {
@@ -155,36 +191,109 @@ impl Runner<'_> {
         })
     }
 
+    /// Works out a file change before asking about it, so a mistaken edit fails at once and the
+    /// approval shows the resulting lines. The returned arguments pin the content it was based on.
+    pub(super) async fn preview(
+        &self,
+        handler: Handler,
+        args: &[Value],
+    ) -> Result<Option<(String, Vec<Value>)>, String> {
+        let Handler::Workspace(
+            op @ (WorkspaceOp::FsEdit | WorkspaceOp::FsWrite | WorkspaceOp::FsPatch),
+        ) = handler
+        else {
+            return Ok(None);
+        };
+        let workspace = self.workspace.clone().ok_or("No project selected")?;
+        let path = workspace.relative(argument(args, 0)?);
+        let content = args.get(1).ok_or("Missing argument")?.clone();
+        let target = path.clone();
+        let preview = if matches!(op, WorkspaceOp::FsEdit) {
+            if args.len() > 2 {
+                return Err("fs.edit takes a path and a list of edits".into());
+            }
+            let edits: Vec<Edit> = argument(args, 1)?;
+            file(move || workspace.preview_edit(&target, &edits)).await?
+        } else {
+            let text: String = argument(args, 1)?;
+            let expected = if matches!(op, WorkspaceOp::FsPatch) {
+                Some(argument::<Patch>(args, 2)?.expected_hash)
+            } else {
+                options::<Write>(args, 2)?.expected_hash
+            };
+            file(move || workspace.preview_write(&target, &text, expected.as_deref())).await?
+        };
+        let mut pinned = vec![json!(path), content];
+        if let Some(hash) = preview.hash {
+            pinned.push(json!({"expectedHash":hash}));
+        }
+        Ok(Some((format!("{path}\n{}", preview.detail), pinned)))
+    }
+
     async fn workspace_operation(&self, op: WorkspaceOp, args: &[Value]) -> Output {
         let workspace = self.workspace.clone().ok_or("No project selected")?;
         let first = || argument::<String>(args, 0);
+        let path = || first().map(|path| workspace.relative(path));
         match op {
             WorkspaceOp::FsRead => {
-                let path = first()?;
-                file(move || workspace.read(&path)).await
+                let path = path()?;
+                let page: Page = options(args, 1)?;
+                file(move || workspace.read(&path, page.offset, page.limit)).await
+            }
+            WorkspaceOp::FsList => {
+                let path = workspace.relative(options(args, 0)?);
+                file(move || workspace.list(&path)).await
             }
             WorkspaceOp::FsGlob => {
                 let pattern = first()?;
-                file(move || workspace.find(&pattern, None)).await
+                let base = workspace.relative(options::<Glob>(args, 1)?.path);
+                file(move || workspace.find(&base, &pattern, None)).await
             }
             WorkspaceOp::FsSearch => {
                 let text = first()?;
-                let search: Search = options(args)?;
-                file(move || workspace.find(search.glob.as_deref().unwrap_or("**/*"), Some(&text)))
-                    .await
+                let search: Search = options(args, 1)?;
+                let base = workspace.relative(search.path);
+                file(move || {
+                    let needle = matcher(&text, search.regex)?;
+                    let pattern = search.glob.as_deref().unwrap_or("**/*");
+                    workspace.find(&base, pattern, Some(&needle))
+                })
+                .await
+            }
+            WorkspaceOp::FsEdit => {
+                let path = path()?;
+                let edits: Vec<Edit> = argument(args, 1)?;
+                let opts: Patch = argument(args, 2)?;
+                file(move || workspace.edit(&path, &edits, &opts.expected_hash)).await
+            }
+            WorkspaceOp::FsWrite => {
+                let path = path()?;
+                let text: String = argument(args, 1)?;
+                let opts: Write = options(args, 2)?;
+                file(move || match opts.expected_hash {
+                    Some(hash) => workspace.replace(&path, &text, &hash),
+                    None => workspace.create(&path, &text),
+                })
+                .await
             }
             WorkspaceOp::FsPatch => {
-                let path = first()?;
+                let path = path()?;
                 let text: String = argument(args, 1)?;
                 let opts: Patch = argument(args, 2)?;
                 file(move || workspace.replace(&path, &text, &opts.expected_hash)).await
             }
             WorkspaceOp::ShellExec => {
-                let opts: Shell = options(args)?;
+                let opts: Shell = options(args, 1)?;
+                let command = first()?;
+                let base = workspace.relative(opts.cwd);
+                let directory = file(move || workspace.working_directory(&base)).await?;
                 process::shell(
-                    &workspace.root,
-                    &first()?,
-                    opts.timeout.unwrap_or(30).clamp(1, 120),
+                    &directory,
+                    &command,
+                    opts.timeout.unwrap_or(120).clamp(1, 600),
+                    opts.max_bytes
+                        .unwrap_or(SHELL_OUTPUT)
+                        .clamp(1024, 64 * 1024),
                 )
                 .await
                 .map_err(|e| e.to_string())
