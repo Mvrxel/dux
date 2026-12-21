@@ -14,10 +14,10 @@ async fn a_disconnected_client_can_recover_a_stream_and_reuse_its_request_id() {
         let request = requests.recv_timeout(WAIT).expect("provider request");
         let expected = json!({
             "model": "test",
-            "instructions": include_str!("../../../../agent/src/prompt/system.md").trim_end(),
+            "instructions": include_str!("../../../../agent/src/prompt/responder.md").trim_end(),
             "input": [{"role":"user","content":"Hello"}],
-            "tools": [{"type":"namespace","name":"dux","description":"Read the project and hand work over.",
-                 "tools":[{"type":"custom","name":"code","description":dux_agent::RESPOND}]}],
+            "tools": [{"type":"namespace","name":"dux","description":"Read this space and hand work over.",
+                 "tools":[{"type":"custom","name":"code","description":dux_agent::READ}]}],
             "include":["reasoning.encrypted_content"],
             "store":false,
             "stream":true

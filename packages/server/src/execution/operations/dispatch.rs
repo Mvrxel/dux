@@ -9,10 +9,7 @@ use crate::execution::{
 };
 use crate::{
     Fault,
-    engine::{
-        chat::{Command, Part},
-        code::Admission,
-    },
+    engine::{chat::Command, code::Admission},
     project,
 };
 use dux_codemode::Job;
@@ -344,19 +341,6 @@ impl Runner<'_> {
             Some(input) => format!("{} · {input}", request.task),
             None => request.task,
         };
-        if self.part == Part::Conversation {
-            // Track the work even when the model skips tasks.create, so it can be followed.
-            let axum::Json(()) = host
-                .change(move |e| {
-                    if e.current(scope)?.is_none() {
-                        let goal = e.active(scope)?.task;
-                        e.create_task(scope, crate::engine::tasks::Create::new(goal))?;
-                    }
-                    Ok(())
-                })
-                .await
-                .map_err(message)?;
-        }
         let key = Uuid::new_v4();
         let mut changes = host.changed.subscribe();
         let deadline = tokio::time::Instant::now() + SPAWN_WAIT;

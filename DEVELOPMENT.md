@@ -30,7 +30,13 @@ The server keeps working.
 Run `dux` or `dux --tui` to open **Main**. Sign in with ChatGPT in the
 desktop window, with `/login` in the terminal, or with `dux login`. Type a
 question and press **Enter**. You can ask something else while dux works.
-An answer that arrives later quotes the original request.
+The agent that talks to you stays free, because a separate coordinator does the work.
+
+An answer that arrives after something else was said names the message it answers
+above it, beside a coloured bar. Click that line, or **1 more reply** under your
+message, to see that thread alone: the request, your later corrections and every
+answer about the same work. What you write there continues the thread. Click
+**All messages** or press **Esc** to return.
 
 ### Folders and approvals
 
@@ -53,13 +59,15 @@ the folder and use the network. To decide on each one, choose **Ask** in
 
 ### Follow the work
 
-For a request with separate parts, dux starts helpers and keeps talking to you.
+For anything that edits files, runs commands or takes long, dux starts a task with
+its own coordinator and keeps talking to you. The coordinator can start helpers for
+separate parts, and decides what is worth telling you.
 **Work** shows each task with its helpers, what they are doing and what is
-waiting for you. In a wide window it stays beside the conversation. Open
+waiting for you. Open a task to see what its coordinator did itself. In a wide window it stays beside the conversation. Open
 a helper to read its instructions, progress and result, add a hint, or stop it.
 The files it changed with `fs.edit`, `fs.write` or `fs.patch` are folded at the bottom. Changes made by
-shell commands are not listed there. A task can use up to 16 helpers. Stopping the original answer
-or the task stops its helpers too.
+shell commands are not listed there. A task can use up to 16 helpers. Stopping the task,
+or the answer that is just starting it, stops everyone working on it.
 
 ### Spaces
 
@@ -408,10 +416,11 @@ deliberate resume.
 
 ### Project instructions and skills
 
-The server supplies the short [system prompt](packages/agent/src/prompt/system.md)
-and the space directory's `AGENTS.md` when present. Inside a Task it adds the
-[coordinator](packages/agent/src/prompt/coordinator.md) or
-[worker](packages/agent/src/prompt/worker.md) prompt. Use `/skills` to list
+Each agent has one role and one prompt. The [responder](packages/agent/src/prompt/responder.md)
+talks to you. Private work starts from a short [base](packages/agent/src/prompt/system.md)
+followed by the [coordinator](packages/agent/src/prompt/coordinator.md) or
+[worker](packages/agent/src/prompt/worker.md) prompt. All of them get the
+space directory's `AGENTS.md` when present. Use `/skills` to list
 available skills and `/skill NAME` to include one in your next chat task.
 `/skill off` clears the selection. The server looks for
 `.agents/skills/NAME/SKILL.md` in the project first and then in your home
@@ -505,9 +514,9 @@ The worker uses a Linux syscall allowlist, a 32 MiB JavaScript heap, a CPU
 limit and a three-second timeout between host calls. The host checks each
 operation. A single call supports up to 64 operations including nested scripts.
 Source is limited to 32 KiB and results to 16 KiB. An attempt that answers
-you is bounded to 12 model steps and 16 top-level calls. A coordinator,
-a helper or a conversation with a folder gets 40 steps and 64 calls, and is
-told when three steps remain.
+you is bounded to 12 model steps and 16 top-level calls. A coordinator or
+a helper with a folder gets 40 steps and 64 calls. Each is told when three
+steps remain.
 
 - `fs.read`, `fs.list`, `fs.glob` and `fs.search` work under the project root.
   They use Linux `openat2` and reject links, credentials and the dux profile.
@@ -517,7 +526,7 @@ told when three steps remain.
   skip hidden entries, build output and dependency directories. Pass `path`
   to start in one of them. Results are bounded to 100 matches. Use `skills.list()` and `skills.load(name)` to
   inspect the configured skill roots.
-- The agent that answers project chat can only read. It hands edits, commands,
+- The agent that answers you can only read. It hands edits, commands,
   schedules and other agents over to a separate coordinator with
   `tasks.create({goal})`. Scripts, coordinators and workers can request the
   effects below. See [Space orchestration](ORCHESTRATION.md#responder-and-coordinator).

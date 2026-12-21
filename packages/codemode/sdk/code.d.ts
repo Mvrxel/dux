@@ -53,7 +53,8 @@ declare global {
     remember(input: { id?: TopicId; title: string; brief: string; sources: MessageId[] }): Promise<Topic>
   }
   const chat: {
-    reply(parts: Reply): Directive
+    /** Responder only. After a coordinator report, `to` picks which of the user's messages it answers. */
+    reply(parts: Reply, options?: { to?: MessageId }): Directive
   }
   const projects: { list(): Promise<{ id: number, name: string }[]> }
   const tasks: {

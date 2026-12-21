@@ -191,7 +191,7 @@ pub enum Inspection {
         topics: Vec<Topic>,
         routines: Vec<Scheduled>,
     },
-    Task(Task),
+    Task(Box<Task>),
 }
 
 impl Query {
@@ -222,7 +222,7 @@ impl Query {
                     client.code(space).schedules()?
                 },
             },
-            Self::Task { id, .. } => Inspection::Task(tasks.get(id)?),
+            Self::Task { id, .. } => Inspection::Task(Box::new(tasks.get(id)?)),
         })
     }
 }

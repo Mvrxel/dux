@@ -126,7 +126,7 @@ fn an_expired_action_wakes_its_conversation_and_cannot_run() {
 }
 
 #[test]
-fn a_failed_main_task_keeps_the_queue_moving_without_a_separate_report() {
+fn work_started_in_main_outlives_a_failed_answer_and_its_own_failure_is_reported() {
     let mut e = Engine::open(Connection::open_in_memory().expect("database")).expect("engine");
     let space = e
         .profile(AccountState::Ready)
@@ -143,13 +143,23 @@ fn a_failed_main_task_keeps_the_queue_moving_without_a_separate_report() {
         },
         serde_json::from_value(serde_json::json!({"goal":"Compare"})).expect("task input"),
     )
-    .expect("promote");
+    .expect("hand over");
     e.progress(job.id, job.attempt, Progress::Failed("Offline"))
         .expect("fail");
-    assert!(e.ready().expect("the queue keeps moving").is_none());
+    let coordinator = e.ready().expect("ready").expect("a separate coordinator");
+    assert!(coordinator.coordinates() && coordinator.id != job.id);
     e.turn(space, Turn::new("Next question"), AccountState::Ready)
         .expect("accept");
-    assert!(e.ready().expect("ready").is_some());
+    let next = e.ready().expect("ready").expect("the queue keeps moving");
+    assert!(!next.report && !next.coordinates());
+    e.progress(
+        coordinator.id,
+        coordinator.attempt,
+        Progress::Failed("Offline"),
+    )
+    .expect("fail");
+    let report = e.ready().expect("ready").expect("report");
+    assert!(report.report);
 }
 
 #[test]

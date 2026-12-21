@@ -26,14 +26,14 @@ async fn astra_requests_use_medium_reasoning() {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn model_opening_survives_task_promotion_and_a_side_question_during_disconnect() {
+async fn model_opening_survives_a_side_question_during_disconnect() {
     const START: &str = r#"data: {"type":"response.reasoning_text.delta","delta":"private notes"}
 
 data: {"type":"response.output_item.added","output_index":1,"item":{"id":"public","type":"message","role":"assistant"}}
 
 data: {"type":"response.output_text.delta","output_index":1,"item_id":"public","delta":"I will compare the estimates."}
 
-data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"custom_tool_call","name":"code","namespace":"dux","status":"completed","call_id":"compare","input":"const here=await space.current(); await tasks.create({goal:'Compare estimates'}); return {ops:api(),source:await space.read({messageId:here.messageId})}"}]}}
+data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"custom_tool_call","name":"code","namespace":"dux","status":"completed","call_id":"compare","input":"const here=await space.current(); return {ops:api(),source:await space.read({messageId:here.messageId})}"}]}}
 
 "#;
     const END: &str = r#"data: {"type":"response.output_text.delta","delta":"Shipping increased by $280."}
@@ -51,7 +51,7 @@ data: {"type":"response.completed","response":{"status":"completed"}}
         let receipt = first.turn(space, &prompt).expect("admit turn");
         let call = requests.recv_timeout(WAIT).expect("first response");
         assert!(!call.body.to_string().contains("AGENTS.md"));
-        call.output.blocking_send(START).expect("delegate");
+        call.output.blocking_send(START).expect("look it up");
         let analysis = requests.recv_timeout(WAIT).expect("continue checking");
         let body = analysis.body.to_string();
         assert!(
@@ -320,7 +320,7 @@ async fn scripted_text_cannot_speak_for_the_assistant_or_gain_project_tools() {
         let value: Value = serde_json::from_str(last).expect("JSON output");
         assert_eq!(
             value.pointer("/value/access"),
-            Some(&json!(["undefined", "undefined", "undefined"]))
+            Some(&json!(["undefined", "undefined", "object"]))
         );
         final_call.output.blocking_send(DONE).expect("answer");
         wait(&client, receipt.run_id, |r| r.status == Status::Completed);

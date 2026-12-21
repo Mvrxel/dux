@@ -5,15 +5,13 @@ pub mod sources;
 pub use context::{Context, ModelRequest, Skill, Tools};
 use std::fmt;
 
-pub const PERSONAL: &str = include_str!("prompt/personal.md");
 pub const PROPOSALS: &str = include_str!("prompt/proposals.md");
-pub const RESPOND: &str = include_str!("prompt/respond.md");
-pub const ANNOUNCE: &str = include_str!("prompt/announce.md");
+pub const RESPONDER: &str = include_str!("prompt/responder.md");
+pub const READ: &str = include_str!("prompt/read.md");
 pub const CODE: &str = concat!(
     include_str!("prompt/files.md"),
     include_str!("prompt/code.md")
 );
-pub const FILES: &str = include_str!("prompt/files.md");
 
 pub struct CodeCall {
     pub id: String,
@@ -25,10 +23,10 @@ pub trait Agent: Send + Sync {
 }
 
 pub enum Input<'a> {
-    Prompt(Context<'a>),
-    Personal(Context<'a>),
+    /// Private work: a coordinator, a worker or a helper of a script.
+    Work(Context<'a>),
+    /// The agent that talks to the user.
     Respond(Context<'a>),
-    Announce(Context<'a>),
     Generated(&'a str),
     Code(CodeCall),
     Executed(ModelRequest),
@@ -56,14 +54,10 @@ pub struct Dux;
 impl Agent for Dux {
     fn next(&self, input: Input<'_>) -> Result<Action, Error> {
         match input {
-            Input::Prompt(context) => context::build(context, Tools::Project).map(Action::Generate),
-            Input::Personal(context) => {
-                context::build(context, Tools::Personal).map(Action::Generate)
-            }
+            Input::Work(context) => context::build(context, Tools::Work).map(Action::Generate),
             Input::Respond(context) => {
                 context::build(context, Tools::Respond).map(Action::Generate)
             }
-            Input::Announce(context) => context::build(context, Tools::None).map(Action::Generate),
             Input::Code(call) => Ok(Action::ExecuteCode(call)),
             Input::Executed(request) => Ok(Action::Generate(request)),
             Input::Generated(text) if text.trim().is_empty() => {
@@ -74,13 +68,18 @@ impl Agent for Dux {
     }
 }
 
-/// Tells the model where its file and shell operations act.
-pub fn folder(directory: Option<&std::path::Path>) -> String {
+/// Tells the model where its file operations act. A responder can only read there.
+pub fn folder(directory: Option<&std::path::Path>, reads: bool) -> String {
     directory.map_or_else(
         || "\n\nNo folder is selected, so you have no files or shell here. If a request needs them, ask the user to choose a folder for this Space.".into(),
         |path| {
+            let access = if reads {
+                "You can read files there"
+            } else {
+                "File and shell operations act there"
+            };
             format!(
-                "\n\nYou work in the folder {}. File and shell operations act there.",
+                "\n\nThis Space works in the folder {}. {access}.",
                 path.display()
             )
         },

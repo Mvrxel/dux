@@ -98,6 +98,15 @@ fn doing(helper: &Helper) -> String {
     }
 }
 
+/// What the coordinator did last. Its own words stay private.
+fn lead_line(lead: &Helper) -> String {
+    let live = lead.status == Status::Generating;
+    match (&lead.operation, lead.status) {
+        (Some(label), Status::Generating | Status::Completed) => describe(label, live),
+        _ => doing(lead),
+    }
+}
+
 fn progress(task: &Task) -> String {
     let total = task.helpers.len();
     let done = task
@@ -110,6 +119,7 @@ fn progress(task: &Task) -> String {
         (TaskState::Failed, _) => "Failed".into(),
         (TaskState::Cancelled, _) => "Stopped".into(),
         (TaskState::Blocked, _) => task.summary.clone().unwrap_or_else(|| "Paused".into()),
+        (TaskState::Active, 0) => task.lead.as_ref().map_or_else(|| "Working".into(), doing),
         (_, 0) => "Working".into(),
         _ if done == total => "Putting the results together".into(),
         _ => format!("{done} of {total} done"),
@@ -157,7 +167,11 @@ impl Palette {
                 .on_press(move |s: &mut State| s.open_work(to))
         };
         let parent = match work {
-            Work::Activity(id) => s.page.tasks.iter().find(|t| t.workers.contains(&id)),
+            Work::Activity(id) => s
+                .page
+                .tasks
+                .iter()
+                .find(|t| t.workers.contains(&id) || t.coordinator == Some(id)),
             _ => None,
         };
         header = header.child(match (work, parent) {
@@ -588,6 +602,20 @@ impl Palette {
         }
         if let Some(summary) = task.summary.as_ref().filter(|text| **text != task.goal) {
             view = view.child(self.prose_line(summary).pt(12.0));
+        }
+        // The coordinator plans without a trace. Its row appears once it does something itself.
+        if let Some(lead) = task.lead.as_ref().filter(|lead| lead.operation.is_some()) {
+            let id = lead.run_id;
+            view = view.child(self.note("Coordinator").pt(20.0).pb(4.0)).child(
+                self.work_row(
+                    &format!("lead-{id}"),
+                    self.mark(&format!("lead-{id}"), lead.status, reduced),
+                    self.row_title(&lead_line(lead)),
+                    None,
+                    None,
+                )
+                .on_press(move |s: &mut State| s.open_work(Work::Activity(id))),
+            );
         }
         if !task.helpers.is_empty() {
             view = view.child(self.note("Helpers").pt(20.0).pb(4.0));

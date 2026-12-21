@@ -42,7 +42,7 @@ const CREDITS: &str = " · may use model credits";
 const COORDINATOR: &str = " · may use model credits and up to three coordinator turns";
 const SHELL: &str = " · runs as your OS user with filesystem and network access";
 
-/// What a project responder can do: read, answer, and hand work to a coordinator. Plugins stay
+/// What a responder can do: read, answer, and hand work to a coordinator. Plugins stay
 /// available because they can only read project files.
 const RESPONDER: &[&str] = &[
     "space.current",
@@ -127,7 +127,7 @@ pub(super) const BUILTINS: &[Spec] = &[
     Spec {
         name: "chat.reply",
         handler: Handler::Coordinate,
-        signature: "(parts) -> return directive",
+        signature: "(parts, {to?: messageId}?) -> return directive",
         access: Local,
     },
     Spec {
@@ -370,24 +370,22 @@ impl Runner<'_> {
     pub(super) fn allowed(&self, name: &str) -> bool {
         let folder = self.workspace.is_some();
         let builtin = BUILTINS.iter().any(|op| op.name == name);
-        let talks = self.part == Part::Conversation;
+        let talks = self.part == Part::Responder;
         if matches!(name, "tasks.propose" | "projects.list") {
             // One-off requests remain for a conversation that has no folder and must ask.
-            return talks && !folder && !self.auto;
+            return talks && self.personal && !folder && !self.auto && !self.report;
         }
-        if self.part == Part::Responder {
-            return RESPONDER.contains(&name) || !builtin;
+        // Only the user's own message can start or change work.
+        let starts = matches!(name, "tasks.create" | "tasks.tell" | "space.current");
+        if talks && builtin && (!RESPONDER.contains(&name) || (self.report && starts)) {
+            return false;
         }
         let (group, _) = name.split_once('.').unwrap_or((name, ""));
         match group {
             "fs" | "shell" | "skills" | "scripts" => folder,
             // Their results post to a project timeline, which conversations do not have.
-            "schedules" | "workflows" | "hooks" | "checks" | "chat" => !self.personal,
-            // The model's own text answers a conversation, so it can only pause its work.
-            "tasks" if talks => !matches!(
-                name,
-                "tasks.complete" | "tasks.fail" | "tasks.block" | "tasks.report"
-            ),
+            "schedules" | "workflows" | "hooks" | "checks" => !self.personal,
+            "chat" => talks,
             _ => folder || builtin,
         }
     }

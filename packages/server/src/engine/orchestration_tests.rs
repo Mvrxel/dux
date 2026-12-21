@@ -169,7 +169,15 @@ fn a_finished_parent_cannot_hide_a_failed_descendant() {
     )
     .expect("mark failed");
     assert_eq!(e.task(space, id).expect("task").state, TaskState::Failed);
-    assert!(e.ready().expect("no second owner").is_none());
+    let report = e
+        .ready()
+        .expect("ready")
+        .expect("a failure is never silent");
+    assert!(report.report && said(&report).contains("failure"));
+    assert!(
+        !said(&report).contains("Tests failed"),
+        "a reason is private"
+    );
     let page = e.space(space, None).expect("space");
     assert!(page.messages.iter().all(|m| m.message.role == Role::User));
 }
@@ -290,6 +298,11 @@ fn interleaved_replies_keep_the_original_anchor_beyond_the_transcript_window() {
     }
 }
 
+/// The message that started a responder.
+fn said(job: &super::chat::Generation) -> &str {
+    &job.current.last().expect("message").text
+}
+
 fn public(e: &Engine, space: i64) -> Vec<String> {
     e.space(space, None)
         .expect("page")
@@ -307,7 +320,12 @@ fn reports_are_announced_in_order_and_published_as_filed_when_the_responder_fail
     e.report_progress(owner, json!("Found the cause."))
         .expect("progress");
     let first = e.ready().expect("ready").expect("announcement");
-    assert!(first.board.to_string().contains("Found the cause."));
+    assert!(said(&first).contains("Found the cause."));
+    let context = first.board.to_string();
+    assert!(
+        context.contains("objectives") && context.contains("Check sign-in"),
+        "the responder sees the work in progress and what the user asked: {context}"
+    );
     directive(
         &mut e,
         owner,
@@ -331,7 +349,7 @@ fn reports_are_announced_in_order_and_published_as_filed_when_the_responder_fail
         .expect("fail");
     assert_eq!(public(&e, space), ["Found the cause."]);
     let second = e.ready().expect("ready").expect("second announcement");
-    assert!(!second.board.to_string().contains("Private"));
+    assert!(!said(&second).contains("Private") && !second.board.to_string().contains("Private"));
     assert!(
         second
             .history
@@ -361,7 +379,7 @@ fn a_coordinator_that_stops_without_a_decision_tells_the_user_and_can_be_told_to
         .expect("fail");
     assert_eq!(e.task(space, id).expect("task").state, TaskState::Blocked);
     let job = e.ready().expect("ready").expect("announcement");
-    assert!(job.board.to_string().contains("blocked"));
+    assert!(said(&job).contains("blocked"));
     e.progress(job.id, job.attempt, Progress::Interrupted)
         .expect("interrupted");
     assert_eq!(public(&e, space).len(), 1);
@@ -388,4 +406,80 @@ fn a_coordinator_that_stops_without_a_decision_tells_the_user_and_can_be_told_to
         e.tell(responder, id, "Too late"),
         Err(Fault::Conflict(_))
     ));
+}
+
+#[test]
+fn a_report_answers_the_latest_word_on_its_task_or_the_message_the_responder_picks() {
+    let (mut e, space) = fixture();
+    let (owner, id) = start(&mut e, space);
+    let messages = |e: &Engine| e.space(space, None).expect("page").messages;
+    let origin = messages(&e).first().expect("request").message.id;
+    let say = |e: &mut Engine, text: &str, quote: Option<Uuid>, tell: bool| {
+        let mut prompt = Prompt::new("test", text);
+        prompt.reply_to = quote;
+        let (run, _) = e.prompt(space, prompt).expect("message");
+        let responder = scope(space, &run);
+        if tell {
+            e.tell(responder, id, "Passed on").expect("tell");
+        }
+        e.progress(run.id, responder.attempt, Progress::Completed(None))
+            .expect("answer");
+        let chat = run.chat.expect("chat");
+        chat.messages.first().expect("user message").id
+    };
+    let note = say(&mut e, "Safari too", None, true);
+    let side = say(&mut e, "What is a cookie?", Some(origin), false);
+    e.inbox(owner).expect("the coordinator reads the note");
+
+    let mut answers = Vec::new();
+    for (text, to) in [
+        ("Latest", None),
+        ("Picked", Some(origin)),
+        ("A side question is not about the task", Some(side)),
+        ("Unknown", Some(Uuid::new_v4())),
+    ] {
+        e.report_progress(owner, json!("Found the cause."))
+            .expect("progress");
+        let job = e.ready().expect("ready").expect("report");
+        let start = said(&job);
+        assert!(start.starts_with(super::reports::HEADING), "{start}");
+        assert!(start.contains(&origin.to_string()) && start.contains(&note.to_string()));
+        assert!(!start.contains(&side.to_string()));
+        let actor = Scope {
+            space,
+            run: job.id,
+            attempt: job.attempt,
+        };
+        let work = serde_json::from_value(json!({"goal":"More"})).expect("task input");
+        assert!(
+            e.create_task(actor, work).is_err() && e.tell(actor, id, "More").is_err(),
+            "a report cannot start or change work"
+        );
+        directive(&mut e, actor, json!({"kind":"reply","parts":text,"to":to})).expect("reply");
+        let part = messages(&e).pop().expect("answer");
+        assert_eq!(
+            (part.message.text.as_str(), part.task_ids),
+            (text, vec![id])
+        );
+        answers.push(part.message.reply_to);
+    }
+    assert_eq!(answers, [Some(note), Some(origin), Some(note), Some(note)]);
+    assert!(e.ready().expect("each report is announced once").is_none());
+}
+
+#[test]
+fn a_coordinator_can_finish_without_telling_the_user() {
+    let (mut e, space) = fixture();
+    let (owner, id) = start(&mut e, space);
+    directive(
+        &mut e,
+        owner,
+        json!({"kind":"complete","summary":"Nothing to change"}),
+    )
+    .expect("finish");
+    assert!(e.ready().expect("ready").is_none());
+    let task = e.task(space, id).expect("task");
+    assert_eq!(task.state, TaskState::Completed);
+    assert_eq!(task.summary.as_deref(), Some("Nothing to change"));
+    assert!(public(&e, space).is_empty());
 }

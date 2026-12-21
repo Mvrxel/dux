@@ -1,16 +1,23 @@
 //! Holds what a coordinator wants the user to know until the responder has said it.
 //!
-//! A coordinator never writes to the chat. It files a report, and the server starts a responder
-//! run that words the message. If that run ends without an answer, the report is published as
-//! filed, so a question or failure always reaches the user.
+//! A coordinator never writes to the chat. It files a report, and the server starts the responder
+//! with it, the same agent that answers the user's messages. If that run ends without an answer,
+//! the report is published as filed, so a question or failure always reaches the user.
 
 use super::{Engine, Fault, Result, code::Scope, events, parse_uuid, tasks, topics};
-use dux_protocol::{Message, Notification, Run, RunId, Status};
+use dux_protocol::{Message, Notification, Role, Run, RunId, Status};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 /// Caps the reports of one task that wait for the responder.
 const MAX_PENDING: i64 = 8;
+
+/// Opens the message that hands a report to the responder. The prompt refers to it.
+pub(crate) const HEADING: &str = "Coordinator report (from dux, not the user):";
+
+/// Caps the user's messages about one task that the responder sees with a report.
+const MAX_THREAD: usize = 8;
 
 /// A task whose reports are ready to be announced.
 pub(super) struct Pending {
@@ -54,20 +61,8 @@ pub(super) fn file(
 }
 
 /// Tells the user that a task stopped and needs them, using the run that asked for the work.
-/// In a personal Space the stopped turn speaks for itself unless helpers were involved.
 pub(super) fn stopped(db: &Connection, task: i64, text: &str) -> Result<()> {
-    let run = db
-        .query_row(
-            "SELECT p.run FROM tasks t JOIN parts p ON p.id=t.origin JOIN spaces s ON s.id=t.space
-             WHERE t.id=?1 AND (s.directory IS NOT NULL
-                OR EXISTS(SELECT 1 FROM members WHERE task=t.id AND role='worker'))",
-            [task],
-            |r| Ok(RunId(r.get(0)?)),
-        )
-        .optional()?;
-    let Some(run) = run else {
-        return Ok(());
-    };
+    let run = tasks::asked_by(db, task)?;
     file(db, task, run, "blocked", vec![text.into()])?;
     Ok(())
 }
@@ -106,7 +101,8 @@ pub(super) fn claim(db: &Connection, task: i64, run: RunId) -> Result<()> {
     Ok(())
 }
 
-fn task(db: &Connection, run: RunId) -> Result<Option<i64>> {
+/// The task whose reports this run passes on.
+pub(super) fn task(db: &Connection, run: RunId) -> Result<Option<i64>> {
     Ok(db
         .query_row("SELECT task FROM reports WHERE run=?1", [run.0], |r| {
             r.get(0)
@@ -130,28 +126,64 @@ fn claimed(db: &Connection, run: RunId) -> Result<Vec<(String, Vec<String>)>> {
         .collect()
 }
 
-/// Builds the evidence a responder needs to word the reports it claimed.
-pub(super) fn board(db: &Connection, run: RunId) -> Result<Option<Value>> {
-    let Some(id) = task(db, run)? else {
-        return Ok(None);
-    };
+/// What the user said about a task, oldest first: the request and every later note passed on to
+/// its coordinator. A side question that only quotes the task is not one of them.
+fn thread(db: &Connection, task: i64) -> Result<Vec<Message>> {
+    db.prepare(
+        "SELECT p.message FROM tasks t JOIN parts p ON p.space=t.space
+         WHERE t.id=?1 AND p.message->>'role'='user' AND (p.id=t.origin OR p.run IN (
+            SELECT payload->>'$.run_id' FROM task_events WHERE task=t.id AND kind='task.told'))
+         ORDER BY p.rowid",
+    )?
+    .query_map([task], |r| r.get::<_, String>(0))?
+    .map(|row| Ok(serde_json::from_str(&row?)?))
+    .collect()
+}
+
+/// Hands the claimed reports to the responder, with the user's messages they can answer.
+pub(super) fn message(db: &Connection, run: RunId) -> Result<Message> {
+    let id = task(db, run)?.ok_or(Fault::Missing)?;
     let goal: String = db.query_row("SELECT goal FROM tasks WHERE id=?1", [id], |r| r.get(0))?;
     let reports = claimed(db, run)?
         .into_iter()
         .map(|(kind, text)| json!({"kind":kind,"text":text}))
         .collect::<Vec<_>>();
-    Ok(Some(json!({"goal":goal,"reports":reports})))
+    let said = thread(db, id)?;
+    let recent = said.iter().skip(said.len().saturating_sub(MAX_THREAD));
+    let messages = recent
+        .map(|m| json!({"id":m.id,"text":m.text.chars().take(512).collect::<String>()}))
+        .collect::<Vec<_>>();
+    let report = json!({"task":{"id":id,"goal":goal},"messages":messages,"reports":reports});
+    Ok(Message {
+        id: Uuid::new_v4(),
+        run_id: run,
+        reply_to: None,
+        role: Role::User,
+        text: format!("{HEADING} {report}"),
+    })
 }
 
-/// Returns the user message that asked for the announced work.
-pub(super) fn origin(db: &Connection, run: RunId) -> Result<Message> {
+/// Publishes the responder's words as an answer to one of the user's messages about the task.
+/// Without a known message they answer the latest, so a wrong ID never loses a report.
+pub(super) fn reply(
+    db: &Connection,
+    run: RunId,
+    parts: Vec<String>,
+    to: Option<Uuid>,
+) -> Result<Vec<Message>> {
     let id = task(db, run)?.ok_or(Fault::Missing)?;
-    let message: String = db.query_row(
-        "SELECT p.message FROM tasks t JOIN parts p ON p.id=t.origin WHERE t.id=?1",
-        [id],
-        |r| r.get(0),
-    )?;
-    Ok(serde_json::from_str(&message)?)
+    let said = thread(db, id)?;
+    let target = said
+        .iter()
+        .find(|m| Some(m.id) == to)
+        .or(said.last())
+        .ok_or(Fault::Missing)?
+        .id;
+    let space = db.query_row("SELECT space FROM tasks WHERE id=?1", [id], |r| r.get(0))?;
+    let messages = tasks::publish(db, space, run, target, parts)?;
+    topics::link(db, id, run)?;
+    db.execute("UPDATE reports SET sent=1 WHERE run=?1", [run.0])?;
+    Ok(messages)
 }
 
 /// Publishes the finished announcement, or the reports as filed when the run gave no answer.
@@ -160,19 +192,13 @@ pub(super) fn settle(db: &Connection, run: &Run) -> Result<()> {
     if reports.is_empty() {
         return Ok(());
     }
-    let id = task(db, run.id)?.ok_or(Fault::Missing)?;
-    let (space, origin): (i64, String) =
-        db.query_row("SELECT space,origin FROM tasks WHERE id=?1", [id], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })?;
     let answer = run.chat.as_ref().map_or("", |c| c.answer());
     let texts = if run.status == Status::Completed && !answer.trim().is_empty() {
         vec![answer.to_owned()]
     } else {
         reports.into_iter().flat_map(|(_, parts)| parts).collect()
     };
-    tasks::publish(db, space, run.id, parse_uuid(&origin)?, texts)?;
-    db.execute("UPDATE reports SET sent=1 WHERE run=?1", [run.id.0])?;
+    reply(db, run.id, texts, None)?;
     Ok(())
 }
 

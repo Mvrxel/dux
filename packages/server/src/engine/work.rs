@@ -30,7 +30,17 @@ pub(crate) fn page(db: &mut Connection, space: i64, input: Read) -> Result<Page>
     } = spaces::window(&tx, space, input.focus, &input.entries)?;
     let mut messages = topics::recent(&tx, space, input.sequence.unwrap_or(0))?;
     if input.focus.is_some() || spaces::project(&tx, space)?.is_some() {
-        messages.retain(|part| order.contains(&part.message.run_id));
+        // A report comes from a hidden run. It belongs with the message it answers.
+        let mut shown = Vec::new();
+        for part in messages {
+            let message = &part.message;
+            if order.contains(&message.run_id)
+                || topics::answers(&tx, message)?.is_some_and(|run| order.contains(&run))
+            {
+                shown.push(part);
+            }
+        }
+        messages = shown;
     }
     let tasks = (input.tasks != Some(tasks_revision))
         .then(|| tasks::list(&tx, space, false))
