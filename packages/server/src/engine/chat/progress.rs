@@ -2,7 +2,7 @@
 
 use super::{MAX_ANSWER, Progress};
 use crate::engine::{
-    Engine, Fault, Result, code, events, live, save, schedule, spaces, tasks, topics,
+    Engine, Fault, Result, code, events, live, reports, save, schedule, spaces, tasks, topics,
 };
 use dux_protocol::{ActivityKind, Role, Run, RunId, Status};
 use rusqlite::{Connection, params};
@@ -187,6 +187,7 @@ fn finish(db: &Connection, run: &Run) -> Result<()> {
         }
     }
     live::remove(db, run.id)?;
+    reports::settle(db, run)?;
     if run.status != Status::Queued {
         events::finished(db, run)?;
     }

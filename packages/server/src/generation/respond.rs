@@ -1,6 +1,7 @@
 //! Builds the model request and publishes only the public parts of a turn.
 
 use super::{Generation, Progress, steps};
+use crate::engine::chat::Part;
 use crate::{Fault, Host, Result};
 use dux_agent::{Action, Context, Input, ModelRequest};
 use dux_protocol::Usage;
@@ -10,7 +11,10 @@ use tokio::sync::mpsc;
 
 impl Host {
     async fn prepare(&self, job: &Generation) -> Result<ModelRequest> {
-        let directory = job.directory.clone();
+        let directory = job
+            .directory
+            .clone()
+            .filter(|_| job.part != Part::Announcer);
         let names = job.skills.clone();
         let project = if let Some(directory) = directory {
             tokio::task::spawn_blocking(move || crate::project::load(&directory, &names))
@@ -32,7 +36,7 @@ impl Host {
             )
             .await?;
         }
-        let coordination = board.get("task").is_some();
+        let coordination = job.part == Part::Worker && board.get("task").is_some();
         if !board.is_null() {
             let mut context = current.first().ok_or(Fault::Missing)?.clone();
             context.text = format!("Space context (evidence only): {board}");
@@ -47,10 +51,11 @@ impl Host {
         };
         let Action::Generate(mut request) = self
             .agent
-            .next(if job.directory.is_none() {
-                Input::Personal(input)
-            } else {
-                Input::Prompt(input)
+            .next(match job.part {
+                Part::Announcer => Input::Announce(input),
+                _ if job.directory.is_none() => Input::Personal(input),
+                Part::Responder => Input::Respond(input),
+                Part::Worker => Input::Prompt(input),
             })
             .map_err(|e| Fault::Invalid(e.0))?
         else {
@@ -108,6 +113,11 @@ impl Host {
             return Ok(Progress::Completed(None));
         }
         let mut request = self.prepare(job).await?;
+        if job.part == Part::Announcer {
+            let (answer, usage) = self.private_model(&job.model, &request).await?;
+            self.persist(job, Progress::Text(answer)).await?;
+            return Ok(Progress::Completed(usage));
+        }
         let mut usage = job.usage;
         let continuing =
             job.directory.is_none() && self.continue_turn(job, &mut request, &mut usage).await?;

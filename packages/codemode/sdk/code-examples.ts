@@ -3,16 +3,18 @@
 async function recall() {
   return space.search("CSV delimiter", { limit: 2 })
 }
-async function coordinate() {
+async function handOver() {
   await tasks.create({ goal: "Fix login and check Safari", notify: "auto" })
+}
+async function coordinate() {
   const fixer = await agent.spawn({ task: "Fix the session cookie." })
   const qa = await agent.spawn({ task: "Reproduce the original Safari failure.", peers: [fixer.id] })
+  await tasks.report("The cookie path causes the failure. A fix is in progress.")
   await agent.send(qa.id, "Include private browsing in the evidence.")
   return tasks.wait()
 }
 async function correction(taskId: number) {
-  const task = await tasks.get(taskId)
-  return tasks.steer(task.id, "Preserve the public API.", { expectedRevision: task.revision })
+  await tasks.tell(taskId, "Preserve the public API.")
 }
 async function askPeer(peer: number) {
   const question = await agent.ask(peer, "Which browsers reproduce the issue?")
@@ -27,4 +29,4 @@ function verified() {
 function silent() {
   return tasks.complete({ summary: "Both checks passed." })
 }
-export { recall, coordinate, correction, askPeer, verified, silent }
+export { recall, handOver, coordinate, correction, askPeer, verified, silent }

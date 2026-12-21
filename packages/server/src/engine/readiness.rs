@@ -4,7 +4,7 @@ use super::{
     Engine, Fault, Result,
     chat::Generation,
     code::Admission,
-    events, save, spaces,
+    events, reports, save, spaces,
     workflows::{self, Link},
 };
 use dux_protocol::{ActivityKind, Execute, Program, Prompt, RunId, Status, Step};
@@ -38,6 +38,14 @@ impl Engine {
     }
 
     fn pending_work(&mut self) -> Result<Option<Generation>> {
+        if let Some(report) = reports::next(&self.db)? {
+            return self.admit_link(
+                report.space,
+                Prompt::new(report.model, report.goal),
+                Link::Announce(report.task),
+                None,
+            );
+        }
         let answered: Option<(i64, i64)> = self
             .db
             .query_row(

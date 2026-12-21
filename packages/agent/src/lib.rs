@@ -6,6 +6,8 @@ pub use context::{Context, ModelRequest, Skill, Tools};
 use std::fmt;
 
 pub const PERSONAL: &str = include_str!("prompt/personal.md");
+pub const RESPOND: &str = include_str!("prompt/respond.md");
+pub const ANNOUNCE: &str = include_str!("prompt/announce.md");
 pub const CODE: &str = include_str!("prompt/code.md");
 
 pub struct CodeCall {
@@ -20,6 +22,8 @@ pub trait Agent: Send + Sync {
 pub enum Input<'a> {
     Prompt(Context<'a>),
     Personal(Context<'a>),
+    Respond(Context<'a>),
+    Announce(Context<'a>),
     Generated(&'a str),
     Code(CodeCall),
     Executed(ModelRequest),
@@ -51,6 +55,10 @@ impl Agent for Dux {
             Input::Personal(context) => {
                 context::build(context, Tools::Personal).map(Action::Generate)
             }
+            Input::Respond(context) => {
+                context::build(context, Tools::Respond).map(Action::Generate)
+            }
+            Input::Announce(context) => context::build(context, Tools::None).map(Action::Generate),
             Input::Code(call) => Ok(Action::ExecuteCode(call)),
             Input::Executed(request) => Ok(Action::Generate(request)),
             Input::Generated(text) if text.trim().is_empty() => {

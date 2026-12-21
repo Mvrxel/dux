@@ -41,12 +41,10 @@
     }
   }
   if (bindings.tasks?.propose) bindings.tasks.propose = step => ({ $propose: step })
-  if (bindings.tasks && bindings.chat) {
-    for (const kind of ["wait", "complete", "fail", "block"]) {
-      bindings.tasks[kind] = options => ({ $dux: { ...options, kind } })
-    }
-    bindings.chat.reply = parts => ({ $dux: { kind: "reply", parts } })
+  for (const kind of ["wait", "complete", "fail", "block"]) {
+    if (bindings.tasks?.[kind]) bindings.tasks[kind] = options => ({ $dux: { ...options, kind } })
   }
+  if (bindings.chat?.reply) bindings.chat.reply = parts => ({ $dux: { kind: "reply", parts } })
   const run = new AsyncFunction("input", ...Object.keys(bindings), '"use strict";\n' + source)
   return JSON.stringify((await run(input, ...Object.values(bindings))) ?? null)
 })

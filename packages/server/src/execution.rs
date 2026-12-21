@@ -17,7 +17,7 @@ mod worker;
 use crate::{
     Fault, Host, Result,
     engine::{
-        chat::{Generation, Progress},
+        chat::{Generation, Part, Progress},
         code::Scope,
     },
 };
@@ -59,6 +59,7 @@ struct Runner<'a> {
     workspace: Option<fs::Workspace>,
     remaining: usize,
     model: &'a str,
+    part: Part,
 }
 
 fn message(fault: Fault) -> String {
@@ -103,6 +104,7 @@ impl Host {
             }),
             remaining: 64,
             model: &job.model,
+            part: job.part,
         };
         let (source, provider, input) = if let Some((id, source)) = source {
             (source, Some(id), json!({}))

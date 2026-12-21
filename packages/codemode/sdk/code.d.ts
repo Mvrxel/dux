@@ -44,7 +44,10 @@ declare global {
     list(): Promise<Task[]>
     get(id: TaskId): Promise<TaskView>
     current(): Promise<TaskView | null>
-    steer(id: TaskId, text: string, options: { expectedRevision: number }): Promise<Receipt>
+    /** Responder only. Passes the user's words on without stopping the current turn. */
+    tell(id: TaskId, note: string): Promise<null>
+    /** Coordinator only. The responder words it for the user while the work continues. */
+    report(parts: Reply): Promise<null>
     wait(options?: Wait): Directive
     block(options: { question: string }): Directive
     complete(options: { summary: string; reply?: Reply }): Directive

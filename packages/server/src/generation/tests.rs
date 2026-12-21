@@ -124,6 +124,39 @@ fn wait(client: &Client, id: RunId, matches: impl Fn(&Run) -> bool) -> Run {
     }
 }
 
+/// Sends a message whose responder hands the work over, and returns the coordinator's run.
+#[cfg(target_os = "linux")]
+fn delegate(
+    client: &Client,
+    requests: &mpsc::Receiver<Request>,
+    space: i64,
+    text: &str,
+) -> (RunId, Request) {
+    const HAND_OVER: &str = r#"data: {"type":"response.completed","response":{"output":[{"type":"custom_tool_call","name":"code","namespace":"dux","status":"completed","call_id":"create","input":"await tasks.create({goal:'Do the work'}); return chat.reply('On it.')"}]}}
+
+"#;
+    let run = client
+        .chat(space)
+        .send(&Prompt::new("test", text))
+        .expect("send");
+    requests
+        .recv_timeout(WAIT)
+        .expect("responder")
+        .output
+        .blocking_send(HAND_OVER)
+        .expect("hand over");
+    wait(client, run.id, |r| r.status == Status::Completed);
+    let request = requests.recv_timeout(WAIT).expect("coordinator");
+    let task = client
+        .tasks(space)
+        .list()
+        .expect("tasks")
+        .into_iter()
+        .next()
+        .expect("one task");
+    (task.coordinator.expect("coordinator run"), request)
+}
+
 fn attempt(run: &Run) -> Uuid {
     run.chat.as_ref().expect("chat attempt").attempt_id
 }
