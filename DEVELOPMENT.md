@@ -51,7 +51,7 @@ For a request with separate parts, dux starts helpers and keeps talking to you.
 **Work** shows each task with its helpers, what they are doing and what is
 waiting for you. In a wide window it stays beside the conversation. Open
 a helper to read its instructions, progress and result, add a hint, or stop it.
-The files it changed with `fs.patch` are folded at the bottom. Changes made by
+The files it changed with `fs.edit`, `fs.write` or `fs.patch` are folded at the bottom. Changes made by
 shell commands are not listed there. A task can use up to 16 helpers. Stopping the original answer
 or the task stops its helpers too.
 
@@ -495,25 +495,39 @@ dux prewarms one QuickJS process and retires it after a single invocation.
 The worker uses a Linux syscall allowlist, a 32 MiB JavaScript heap, a CPU
 limit and a three-second timeout between host calls. The host checks each
 operation. A single call supports up to 64 operations including nested scripts.
-Source is limited to 32 KiB and results to 16 KiB. Chat attempts are bounded
-to 12 model steps and 16 top-level calls.
+Source is limited to 32 KiB and results to 16 KiB. An attempt that answers
+you is bounded to 12 model steps and 16 top-level calls. A coordinator,
+a helper or a conversation with a folder gets 40 steps and 64 calls, and is
+told when three steps remain.
 
-- `fs.read`, `fs.glob` and `fs.search` work under the project root. Reads use
-  Linux `openat2` and reject links and the dux profile. Search and glob skip
-  hidden entries, build output and dependency directories. Results are
-  bounded to 100 matches. Use `skills.list()` and `skills.load(name)` to
+- `fs.read`, `fs.list`, `fs.glob` and `fs.search` work under the project root.
+  They use Linux `openat2` and reject links, credentials and the dux profile.
+  `fs.read(path, {offset, limit})` returns up to 64 KiB of whole lines from
+  a file of up to 1 MiB, and `nextOffset` when there is more. Search takes
+  literal text, or a regular expression with `{regex: true}`. Search and glob
+  skip hidden entries, build output and dependency directories. Pass `path`
+  to start in one of them. Results are bounded to 100 matches. Use `skills.list()` and `skills.load(name)` to
   inspect the configured skill roots.
 - The agent that answers project chat can only read. It hands edits, commands,
   schedules and other agents over to a separate coordinator with
   `tasks.create({goal})`. Scripts, coordinators and workers can request the
   effects below. See [Space orchestration](ORCHESTRATION.md#responder-and-coordinator).
-- `fs.patch(path, replacementText, {expectedHash: file.hash})` replaces an
-  existing text file after approval and a fresh check of the hash from
-  `fs.read`. `shell.exec(command)` starts a command in the project
-  with the server user's OS permissions and a minimal environment. A shell
+- `fs.edit(path, [{oldText, newText}])` replaces exact text and keeps the
+  file's line endings. `fs.write(path, text)` creates a file and its missing
+  directories. To replace a whole file, pass `{expectedHash: file.hash}` from
+  a complete `fs.read` to `fs.write` or `fs.patch`. In **Ask** mode the
+  approval shows the resulting lines. If the file changes while you decide,
+  nothing is written.
+- `shell.exec(command, {timeout, cwd})` runs a command in bash with
+  the server user's OS permissions. It gets the server's `PATH`, home, user,
+  locale, time zone and temporary directory. Other variables, such as provider
+  keys, are not passed on. The timeout is 120 seconds unless you set up to 600.
+  A timeout stops the command and returns its output with `timedOut`. Long
+  output keeps its beginning and end. `maxBytes` raises that limit to 64 KiB
+  for each stream. Processes left in the command's group stop when it exits. A shell
   command can access files outside the project and use the network. Inspect
   the exact command and the repository code it invokes before approving.
-- Operations requested by JavaScript that patch files, run shell commands,
+- Operations requested by JavaScript that change files, run shell commands,
   manage schedules or start or steer agents require a fresh decision in **Ask**
   mode. In **Auto**, the default, they run immediately.
   Approvals are single-use. Cancelling or steering a model attempt retires

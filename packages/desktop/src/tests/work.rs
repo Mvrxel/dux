@@ -85,7 +85,7 @@ fn report(revision: i64) -> Event {
                 usage: None,
             }),
         },
-        activity: ["fs.patch · session.rs", "shell.exec · cargo test"]
+        activity: ["fs.edit · session.rs", "shell.exec · cargo test"]
             .into_iter()
             .zip(1..)
             .map(|(text, id)| Activity {
