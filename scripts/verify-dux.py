@@ -272,9 +272,10 @@ def desktop(binary):
     """Drive the default UI through Rune, then check the results on the server."""
     output = Path(mkdtemp(prefix="verify-dux-desktop-", dir=ROOT / "target"))
     print(f"Evidence in {output}", flush=True)
-    with TemporaryDirectory(prefix="dux-") as home:
+    # dux runs no commands inside its own profile, so the project lives beside it.
+    with TemporaryDirectory(prefix="dux-") as home, TemporaryDirectory(prefix="dux-") as work:
         session = Session(Path(home), output, True)
-        project = Path(home) / "atlas"
+        project = Path(work) / "atlas"
         project.mkdir()
         env = dict(os.environ, DUX_HOME=home)
 
@@ -513,7 +514,7 @@ def desktop(binary):
             session.api("runs/2/handoff", expected=409)
             if sys.platform == "linux":
                 if json.loads(session.api("profile"))["approvals"] != "auto":
-                    raise SystemExit("A new profile should run without approvals")
+                    raise SystemExit("A new profile should start in Auto")
                 session.api("profile/approvals", {"approvals": "ask"}, method="PUT")
                 operation = json.loads(session.api(f"spaces/{space['id']}/code", {
                     "op": "eval", "request_id": str(uuid.uuid4()), "input": {},

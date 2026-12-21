@@ -3,6 +3,7 @@ mod catalog;
 mod dispatch;
 
 use super::{Output, Runner, message};
+use crate::engine::review::Admitted;
 use catalog::BUILTINS;
 use serde_json::Value;
 use uuid::Uuid;
@@ -28,17 +29,27 @@ impl Runner<'_> {
             return Err("Operation unavailable in this space".into());
         }
         let builtin = BUILTINS.iter().find(|op| op.name == name);
-        let (detail, args) = self.approval(&name, args, builtin, readonly).await?;
+        let (effect, args) = self.effect(&name, args, builtin, readonly).await?;
         let scope = self.scope;
         let label = approval::label(&name, &args);
         let operation = name.clone();
-        let (op, approval) = self
+        let (op, mut admitted) = self
             .host
-            .change(move |e| e.begin_op(scope, id, operation, label, detail))
+            .change(move |e| e.begin_op(scope, id, &operation, &label, effect))
             .await
             .map_err(message)?
             .0;
-        if let Some(approval) = approval {
+        if let Admitted::Check(detail) = admitted {
+            let concern = self.check(&name, &args).await?;
+            let operation = name.clone();
+            admitted = self
+                .host
+                .change(move |e| e.checked(scope, op, &operation, detail, concern))
+                .await
+                .map_err(message)?
+                .0;
+        }
+        if let Admitted::Ask(approval) = admitted {
             if !approval.await.map_err(|_closed| "Approval expired")? {
                 return Err("Operation denied".into());
             }
@@ -51,6 +62,7 @@ impl Runner<'_> {
         let result = self
             .invoke(id, &name, &args, depth, builtin.map(|op| op.handler))
             .await;
+        self.remember(&name, &args, &result);
         let success = result.is_ok();
         self.host
             .engine
@@ -63,4 +75,14 @@ impl Runner<'_> {
 
 pub(super) fn names() -> impl Iterator<Item = &'static str> {
     BUILTINS.iter().map(|op| op.name)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn every_operation_is_described_in_plain_words() {
+        for name in super::names() {
+            assert!(dux_protocol::operation::known(name), "describe {name}");
+        }
+    }
 }

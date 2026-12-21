@@ -15,7 +15,7 @@ data: {"type":"response.completed","response":{"status":"completed","output":[{"
 const SPAWN: &str = r#"data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"custom_tool_call","name":"code","namespace":"dux","status":"completed","call_id":"split","input":"await agent.spawn({task:'Check Safari'}); return tasks.wait()"}]}}
 
 "#;
-const FINISH: &str = r#"data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"custom_tool_call","name":"code","namespace":"dux","status":"completed","call_id":"finish","input":"return tasks.complete({summary:'private diagnosis',reply:'Fixed the Safari login.'})"}]}}
+pub(super) const FINISH: &str = r#"data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"custom_tool_call","name":"code","namespace":"dux","status":"completed","call_id":"finish","input":"return tasks.complete({summary:'private diagnosis',reply:'Fixed the Safari login.'})"}]}}
 
 "#;
 const EFFECTS: &str = r#"data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"custom_tool_call","name":"code","namespace":"dux","status":"completed","call_id":"effect","input":"await fs.write('out/result.txt', 'todo'); await fs.edit('out/result.txt', [{oldText:'todo',newText:'done'}]); await shell.exec('cp out/result.txt result.txt'); return (await fs.read('note.txt')).text"}]}}
@@ -47,7 +47,7 @@ fn settled(client: &Client, space: i64, state: TaskState) -> dux_protocol::Task 
 }
 
 /// Sends a message that Main hands over, and returns it with its coordinator.
-fn hand_over(
+pub(super) fn hand_over(
     client: &Client,
     requests: &mpsc::Receiver<Request>,
     text: &str,
@@ -56,16 +56,27 @@ fn hand_over(
         .turn(main_space(client), &Turn::new(text))
         .expect("send");
     let responder = requests.recv_timeout(WAIT).expect("responder");
+    let coordinator = hand_over_from(client, requests, &receipt, responder);
+    (receipt, coordinator)
+}
+
+/// Lets a waiting responder hand its message over, and returns the coordinator.
+pub(super) fn hand_over_from(
+    client: &Client,
+    requests: &mpsc::Receiver<Request>,
+    receipt: &dux_protocol::Receipt,
+    responder: Request,
+) -> Request {
     responder
         .output
         .blocking_send(HAND_OVER)
         .expect("hand over");
     wait(client, receipt.run_id, |r| r.status == Status::Completed);
-    (receipt, requests.recv_timeout(WAIT).expect("coordinator"))
+    requests.recv_timeout(WAIT).expect("coordinator")
 }
 
 /// Waits for the last public message.
-fn spoken(client: &Client, space: i64, count: usize) -> dux_protocol::Message {
+pub(super) fn spoken(client: &Client, space: i64, count: usize) -> dux_protocol::Message {
     let start = Instant::now();
     loop {
         let mut page = client.space(space, None).expect("conversation");
@@ -92,7 +103,7 @@ fn helper(requests: &mpsc::Receiver<Request>, first: &str) -> (Request, Request)
 }
 
 #[tokio::test]
-async fn helpers_work_without_approvals_in_the_folder_where_the_request_began() {
+async fn helpers_work_in_the_folder_where_the_request_began_and_each_effect_is_checked() {
     fixture(|home, requests| {
         let client = Client::discover(home).expect("connect");
         assert_eq!(
@@ -141,6 +152,26 @@ async fn helpers_work_without_approvals_in_the_folder_where_the_request_began() 
         first.output.blocking_send(DELEGATE).expect("delegate");
         let (cause, safari) = helper(&requests, "Read every line.");
         cause.output.blocking_send(EFFECTS).expect("run an effect");
+        let check = requests.recv_timeout(WAIT).expect("safety check");
+        assert!(!folder.path().join("result.txt").exists());
+        let brief = super::checks::brief(&check);
+        assert_eq!(
+            brief.pointer("/action/input/0"),
+            Some(&json!("cp out/result.txt result.txt"))
+        );
+        assert_eq!(
+            brief.pointer("/user_messages"),
+            Some(&json!(["Fix the Safari login.\nKeep users signed in."]))
+        );
+        assert!(
+            brief
+                .get("untrusted")
+                .is_some_and(|t| t.to_string().contains("Read every line."))
+        );
+        check
+            .output
+            .blocking_send(super::checks::CLEAR)
+            .expect("clear");
         let result = requests.recv_timeout(WAIT).expect("effect finished");
         assert!(
             result.body.to_string().contains("Cookie is dropped"),

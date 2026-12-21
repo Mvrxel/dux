@@ -148,7 +148,14 @@ pub(super) fn message(db: &Connection, run: RunId) -> Result<Message> {
         .into_iter()
         .map(|(kind, text)| json!({"kind":kind,"text":text}))
         .collect::<Vec<_>>();
-    let said = thread(db, id)?;
+    let mut said = thread(db, id)?;
+    // Work that started by itself answers a message nobody wrote.
+    let mut quiet = db.prepare("SELECT 1 FROM quiet WHERE part=?1")?;
+    if let Some(first) = said.first()
+        && quiet.exists([first.id.to_string()])?
+    {
+        said.remove(0);
+    }
     let recent = said.iter().skip(said.len().saturating_sub(MAX_THREAD));
     let messages = recent
         .map(|m| json!({"id":m.id,"text":m.text.chars().take(512).collect::<String>()}))

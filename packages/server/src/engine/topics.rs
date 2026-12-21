@@ -1,5 +1,5 @@
 use super::{Engine, Fault, Result, parse_uuid, spaces, tasks};
-use dux_protocol::{ChatPart, Message, Prompt, Run, RunId, SearchHit, Topic};
+use dux_protocol::{ChatPart, Message, Prompt, Quote, Run, RunId, SearchHit, Topic};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -36,7 +36,16 @@ pub(super) fn sequence(db: &Connection, space: i64) -> Result<i64> {
     )?)
 }
 
+/// Stores a message that anchors automatic work without showing it in the conversation.
+pub(super) fn quiet(db: &Connection, space: i64, message: &Message) -> Result<()> {
+    store(db, space, message, message.id, true)
+}
+
 pub(super) fn part(db: &Connection, space: i64, message: &Message, group: Uuid) -> Result<()> {
+    store(db, space, message, group, false)
+}
+
+fn store(db: &Connection, space: i64, message: &Message, group: Uuid, quiet: bool) -> Result<()> {
     let inserted = db.execute(
         "INSERT OR IGNORE INTO parts(id,space,run,group_id,message) VALUES(?1,?2,?3,?4,?5)",
         params![
@@ -47,7 +56,9 @@ pub(super) fn part(db: &Connection, space: i64, message: &Message, group: Uuid) 
             serde_json::to_string(message)?
         ],
     )?;
-    if inserted != 0 {
+    if inserted != 0 && quiet {
+        db.execute("INSERT INTO quiet VALUES(?1)", [message.id.to_string()])?;
+    } else if inserted != 0 {
         super::live::part(db, space, message, group, db.last_insert_rowid())?;
     }
     if let Some(target) = message.reply_to {
@@ -107,14 +118,26 @@ pub(super) fn link(db: &Connection, task: i64, run: dux_protocol::RunId) -> Resu
 fn uuids(s: String) -> Result<Vec<Uuid>> {
     Ok(serde_json::from_str(&s)?)
 }
+/// The start of an answered message. Work that started by itself shows the name of its routine.
+fn quote(data: Option<String>, quiet: bool) -> Result<Option<Quote>> {
+    let mut quote: Option<Quote> = data.map(|text| serde_json::from_str(&text)).transpose()?;
+    if let Some(quote) = quote.as_mut().filter(|_| quiet) {
+        let name = quote.text.strip_prefix("Run ").unwrap_or(&quote.text);
+        quote.text = dux_protocol::automation::title(name);
+    }
+    Ok(quote)
+}
+
 pub(super) fn recent(db: &Connection, space: i64, after: i64) -> Result<Vec<ChatPart>> {
     let mut stmt = db.prepare(
         "SELECT message,group_id,
         (SELECT json_group_array(DISTINCT task) FROM links WHERE part=p.id AND task IS NOT NULL),
         (SELECT json_group_array(topic) FROM links WHERE part=p.id),
         (SELECT json_object('role',o.message->>'role','text',substr(o.message->>'text',1,240))
-            FROM parts o WHERE o.id=p.message->>'reply_to')
-        FROM parts p WHERE space=?1 AND rowid>?2 ORDER BY rowid DESC LIMIT 32",
+            FROM parts o WHERE o.id=p.message->>'reply_to'),
+        EXISTS(SELECT 1 FROM quiet WHERE part=p.message->>'reply_to')
+        FROM parts p WHERE space=?1 AND rowid>?2 AND id NOT IN (SELECT part FROM quiet)
+        ORDER BY rowid DESC LIMIT 32",
     )?;
     let mut rows = stmt.query(params![space, after])?;
     let mut out = Vec::new();
@@ -130,10 +153,7 @@ pub(super) fn recent(db: &Connection, space: i64, after: i64) -> Result<Vec<Chat
             group_id: parse_uuid(&r.get::<_, String>(1)?)?,
             task_ids: serde_json::from_str(&r.get::<_, String>(2)?)?,
             topic_ids: serde_json::from_str(&r.get::<_, String>(3)?)?,
-            quote: r
-                .get::<_, Option<String>>(4)?
-                .map(|quote| serde_json::from_str(&quote))
-                .transpose()?,
+            quote: quote(r.get(4)?, r.get(5)?)?,
         });
     }
     out.reverse();
@@ -183,7 +203,7 @@ fn search(
         "SELECT p.id,snippet(evidence,0,'','','…',48),
         (SELECT json_group_array(topic) FROM links WHERE part=p.id)
         FROM evidence JOIN parts p ON p.rowid=evidence.rowid
-        WHERE evidence MATCH ?1 AND p.space=?2 AND (?3 IS NULL OR EXISTS(
+        WHERE evidence MATCH ?1 AND p.space=?2 AND p.id NOT IN (SELECT part FROM quiet) AND (?3 IS NULL OR EXISTS(
            SELECT 1 FROM links WHERE part=p.id AND topic=?3))
         ORDER BY rank LIMIT ?4",
     )?;
@@ -427,7 +447,7 @@ pub(super) fn board(db: &Connection, space: i64, run: &Run) -> Result<Value> {
         data.insert("evidence".into(), json!(hits));
     }
     if let Some(attention) = prompt.attention {
-        let mut stmt=db.prepare("SELECT id,substr(message->>'text',1,160) FROM parts WHERE space=?1 AND rowid>?2 AND run<>?3 ORDER BY rowid DESC LIMIT 8")?;
+        let mut stmt=db.prepare("SELECT id,substr(message->>'text',1,160) FROM parts WHERE space=?1 AND rowid>?2 AND run<>?3 AND id NOT IN (SELECT part FROM quiet) ORDER BY rowid DESC LIMIT 8")?;
         let unseen = stmt
             .query_map(params![space, attention.seen_through, run.id.0], |r| {
                 Ok(json!({"id":r.get::<_,String>(0)?,"excerpt":r.get::<_,String>(1)?}))

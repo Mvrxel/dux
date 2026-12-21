@@ -3,6 +3,10 @@ use super::*;
 mod approvals;
 #[cfg(target_os = "linux")]
 mod auto;
+#[cfg(target_os = "linux")]
+mod automations;
+#[cfg(target_os = "linux")]
+mod checks;
 use dux_protocol::{AccountState, Attention, Role, Turn};
 
 #[tokio::test]

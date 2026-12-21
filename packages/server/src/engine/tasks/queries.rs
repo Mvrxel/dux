@@ -1,7 +1,7 @@
 //! Reads task membership, ownership and the views clients and coordinators see.
 
 use crate::engine::{Engine, Fault, Result, code, events, parse_uuid, spaces, workflows};
-use dux_protocol::{Helper, RunId, StepStatus, Task};
+use dux_protocol::{Helper, RunId, StepStatus, Task, Wait};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
@@ -53,24 +53,52 @@ pub(in crate::engine) fn view(db: &Connection, space: i64, id: i64, detail: bool
             [id],
             |r| r.get(0),
         )?,
-        steps: vec![],
+        steps: steps(db, id)?,
+        waits: waits(db, id)?,
         events: vec![],
     };
     task.workers = task.helpers.iter().map(|h| h.run_id).collect();
     if detail {
-        task.steps = db
-            .prepare("SELECT name,state,run FROM steps WHERE task=?1 ORDER BY rowid")?
-            .query_map([id], |r| {
-                Ok(StepStatus {
-                    id: r.get(0)?,
-                    state: r.get(1)?,
-                    run_id: r.get::<_, Option<i64>>(2)?.map(RunId),
-                })
-            })?
-            .collect::<rusqlite::Result<_>>()?;
         task.events = events::latest(db, id, 12)?;
     }
     Ok(task)
+}
+
+fn steps(db: &Connection, task: i64) -> Result<Vec<StepStatus>> {
+    db.prepare(
+        "SELECT name,state,run,coalesce(spec->'$.needs','[]') FROM steps WHERE task=?1 ORDER BY rowid",
+    )?
+    .query_map([task], |r| {
+        Ok((
+            StepStatus {
+                id: r.get(0)?,
+                state: r.get(1)?,
+                run_id: r.get::<_, Option<i64>>(2)?.map(RunId),
+                needs: vec![],
+            },
+            r.get::<_, String>(3)?,
+        ))
+    })?
+    .map(|row| {
+        let (mut step, needs) = row?;
+        step.needs = serde_json::from_str(&needs)?;
+        Ok(step)
+    })
+    .collect()
+}
+
+fn waits(db: &Connection, task: i64) -> Result<Vec<Wait>> {
+    Ok(db
+        .prepare(
+            "SELECT repository,build FROM checks WHERE task=?1 AND result IS NULL ORDER BY rowid",
+        )?
+        .query_map([task], |r| {
+            Ok(Wait {
+                title: format!("CI for {}", r.get::<_, String>(0)?),
+                detail: format!("Waiting for build {}", r.get::<_, String>(1)?),
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?)
 }
 
 /// The runs of a task that hold one role, oldest first.
@@ -111,7 +139,7 @@ pub(in crate::engine) fn is_worker(db: &Connection, run: RunId) -> Result<bool> 
         .exists([run.0])?)
 }
 
-/// The run whose message started this task.
+/// The run that holds the message this task answers. Its folder is where the task works.
 pub(in crate::engine) fn asked_by(db: &Connection, task: i64) -> Result<RunId> {
     Ok(db.query_row(
         "SELECT p.run FROM tasks t JOIN parts p ON p.id=t.origin WHERE t.id=?1",

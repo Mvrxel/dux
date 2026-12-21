@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::session::TaskAction;
+use dux_protocol::operation::describe;
 use dux_protocol::{
     ActivityKind, Control, Entry, Helper, Role, RunId, Status, Task, TaskState, workflow,
 };
@@ -44,43 +45,29 @@ fn elapsed(since: Option<i64>) -> Option<String> {
     })
 }
 
-/// Says what an operation does. `live` describes work that is still going on.
-pub(super) fn describe(label: &str, live: bool) -> String {
-    let (name, target) = label.split_once(" · ").unwrap_or((label, ""));
-    let say = |now: &str, then: &str| {
-        let verb = if live { now } else { then };
-        if target.is_empty() {
-            verb.to_owned()
-        } else {
-            format!("{verb} {target}")
-        }
-    };
-    match name {
-        "fs.read" => say("Reading", "Read"),
-        "fs.edit" | "fs.patch" => say("Editing", "Edited"),
-        "fs.write" => say("Writing", "Wrote"),
-        "fs.list" => say("Looking in", "Looked in"),
-        "fs.glob" => say("Looking for", "Looked for"),
-        "fs.search" => say("Searching for", "Searched for"),
-        "shell.exec" => say("Running", "Ran"),
-        "scripts.run" => say("Running script", "Ran script"),
-        "skills.load" => say("Loading skill", "Loaded skill"),
-        "agent.spawn" => say("Starting a helper", "Started a helper"),
-        "agent.result" => say("Reading a helper’s result", "Read a helper’s result"),
-        "agent.ask" => say("Asking a question", "Asked a question"),
-        "agent.answer" => say("Answering a question", "Answered a question"),
-        "agent.send" => say("Sending a note", "Sent a note"),
-        "agent.steer" => say("Redirecting a helper", "Redirected a helper"),
-        "tasks.create" => say("Planning", "Planned the work"),
-        _ if name.starts_with("space.") || name.starts_with("topics.") => {
-            say("Checking the conversation", "Checked the conversation")
-        }
-        _ => label.to_owned(),
+/// The same distance in time as part of a sentence.
+pub(super) fn ago(since: i64) -> Option<String> {
+    elapsed(Some(since)).map(|time| match time.as_str() {
+        "now" => "just now".into(),
+        _ => format!("{time} ago"),
+    })
+}
+
+/// A saved name as the user reads it.
+pub(super) fn title_of(name: &str) -> String {
+    dux_protocol::automation::title(name)
+}
+
+/// A workflow is known by its name, other work by its goal.
+fn heading(task: &Task) -> String {
+    match &task.workflow {
+        Some(workflow) if task.goal == format!("Run {workflow}") => title_of(workflow),
+        _ => task.goal.clone(),
     }
 }
 
 /// One line about what a helper is doing or how it ended.
-fn doing(helper: &Helper) -> String {
+pub(super) fn doing(helper: &Helper) -> String {
     match helper.status {
         Status::Generating => helper
             .operation
@@ -90,7 +77,12 @@ fn doing(helper: &Helper) -> String {
         Status::Completed => helper
             .result
             .as_ref()
-            .map(|text| text.replace(['*', '`', '#'], "").trim().to_owned())
+            .map(|text| {
+                text.replace(['*', '`', '#'], "")
+                    .trim()
+                    .trim_matches('"')
+                    .to_owned()
+            })
             .filter(|text| !text.is_empty())
             .unwrap_or_else(|| "Done".into()),
         Status::AwaitingApproval { .. } => "Waiting for you".into(),
@@ -108,17 +100,27 @@ fn lead_line(lead: &Helper) -> String {
 }
 
 fn progress(task: &Task) -> String {
-    let total = task.helpers.len();
-    let done = task
-        .helpers
-        .iter()
-        .filter(|h| h.status == Status::Completed)
-        .count();
+    if !task.state.terminal()
+        && let Some(step) = super::steps::current(task)
+    {
+        return step;
+    }
+    let (total, done) = if task.steps.is_empty() {
+        let done = task
+            .helpers
+            .iter()
+            .filter(|h| h.status == Status::Completed);
+        (task.helpers.len(), done.count())
+    } else {
+        let done = task.steps.iter().filter(|s| s.state == "completed");
+        (task.steps.len(), done.count())
+    };
     match (task.state, total) {
         (TaskState::Completed, _) => "Done".into(),
         (TaskState::Failed, _) => "Failed".into(),
         (TaskState::Cancelled, _) => "Stopped".into(),
         (TaskState::Blocked, _) => task.summary.clone().unwrap_or_else(|| "Paused".into()),
+        (TaskState::Waiting, 0) if !task.waits.is_empty() => "Waiting".into(),
         (TaskState::Active, 0) => task.lead.as_ref().map_or_else(|| "Working".into(), doing),
         (_, 0) => "Working".into(),
         _ if done == total => "Putting the results together".into(),
@@ -166,6 +168,30 @@ impl Palette {
                 .child(self.label(title).color(self.muted).truncate())
                 .on_press(move |s: &mut State| s.open_work(to))
         };
+        let tab = |key: &str, title: &str, to: Work, count: usize| {
+            let on = work == to;
+            let mut tab = self
+                .button(key, title)
+                .role("tab")
+                .a11y_selected(on)
+                .px(10.0)
+                .gap(7.0)
+                .child(
+                    text(title)
+                        .font(STRONG)
+                        .color(if on { self.ink } else { self.muted }),
+                )
+                .on_press(move |s: &mut State| s.open_work(to));
+            if count > 0 {
+                tab = tab.child(self.note(&count.to_string()));
+            }
+            if on {
+                tab.fill(self.selected).hover(self.selected)
+            } else {
+                tab
+            }
+        };
+        let open = s.page.tasks.iter().filter(|t| !t.state.terminal()).count();
         let parent = match work {
             Work::Activity(id) => s
                 .page
@@ -176,10 +202,19 @@ impl Palette {
         };
         header = header.child(match (work, parent) {
             (Work::Connection, _) => back("connection-back", "Settings", Work::Details),
-            (Work::Activity(_), Some(task)) => back("work-back", &task.goal, Work::Task(task.id)),
+            (Work::Activity(_), Some(task)) => {
+                back("work-back", &heading(task), Work::Task(task.id))
+            }
             (Work::Activity(_) | Work::Task(_), _) => back("work-back", "Work", Work::Tasks),
             (Work::Details, _) => text("Settings").font(TITLE).color(self.ink),
-            (Work::Tasks, _) => text("Work").font(TITLE).color(self.ink),
+            (Work::NeedsYou, _) => text("Needs you").font(TITLE).color(self.ink),
+            (Work::Tasks | Work::Automations, _) => row()
+                .role("tablist")
+                .label("Work and automations")
+                .ml(-10.0)
+                .gap(2.0)
+                .child(tab("tab-work", "Work", Work::Tasks, open))
+                .child(tab("tab-automations", "Automations", Work::Automations, 0)),
         });
         header = header
             .child(spacer())
@@ -212,7 +247,9 @@ impl Palette {
                 Work::Connection => self.connection(s),
                 Work::Details => self.details(s, inner, height),
                 Work::Tasks => self.tasks(s, reduced),
-                Work::Task(id) => self.task_activity(s, id, reduced),
+                Work::Automations => self.automations(s, narrow),
+                Work::NeedsYou => self.needs_you(s),
+                Work::Task(id) => self.task_activity(s, id, inner - 40.0, reduced),
                 Work::Activity(id) => self.process(s, id, reduced),
             });
         if narrow {
@@ -262,7 +299,7 @@ impl Palette {
         icon(image, 16.0).color(tint).help(state.label())
     }
 
-    fn mark(&self, key: &str, state: Status, reduced: bool) -> El {
+    pub(super) fn mark(&self, key: &str, state: Status, reduced: bool) -> El {
         match state {
             Status::Queued => icon(&PENDING, 16.0).color(self.muted),
             _ if running(state) => self.spinner(key, reduced),
@@ -284,7 +321,7 @@ impl Palette {
     }
 
     /// Icon, title, one quiet line and the time.
-    fn work_row(
+    pub(super) fn work_row(
         &self,
         key: &str,
         image: El,
@@ -317,24 +354,35 @@ impl Palette {
         item
     }
 
-    fn row_title(&self, title: &str) -> El {
+    pub(super) fn row_title(&self, title: &str) -> El {
         self.label(title).truncate().help_when_truncated(title)
     }
 
-    fn section(&self, title: &str) -> El {
+    pub(super) fn section(&self, title: &str) -> El {
         self.note(title).px(10.0).pt(16.0).pb(5.0)
     }
 
     fn task_row(&self, task: &Task, reduced: bool) -> El {
         let id = task.id;
         let open = !task.state.terminal();
+        let title = heading(task);
+        let line = progress(task);
+        let mut words = col()
+            .w_full()
+            .gap(1.0)
+            .child(self.row_title(&title).font(STRONG))
+            .child(self.note(&line).truncate().help_when_truncated(&line));
+        if open && !task.steps.is_empty() {
+            words = words.child(row().w_full().pt(6.0).child(self.bar(task)));
+        }
         self.work_row(
             &format!("task-open-{id}"),
             self.task_status(task, reduced),
-            self.row_title(&task.goal).font(STRONG),
-            Some(&progress(task)),
+            words,
+            None,
             elapsed(task.started_at).filter(|_| open),
         )
+        .label(format!("{title}. {line}"))
         .on_press(move |s: &mut State| s.open_work(Work::Task(id)))
     }
 
@@ -350,19 +398,46 @@ impl Palette {
         .on_press(move |s: &mut State| s.open_work(Work::Activity(id)))
     }
 
-    /// The parts dux handed out, joined to their task by a line.
-    fn helpers(&self, task: &Task, reduced: bool) -> El {
+    /// The parts dux handed out and what it waits for, joined to their task by a line.
+    /// The bar already shows the steps of a workflow.
+    fn parts(&self, task: &Task, reduced: bool) -> Option<El> {
+        let helpers = if task.steps.is_empty() {
+            task.helpers.as_slice()
+        } else {
+            &[]
+        };
+        if helpers.is_empty() && task.waits.is_empty() {
+            return None;
+        }
         let mut rows = col().grow(1.0).shrink().min_w(0.0);
-        for helper in &task.helpers {
+        for helper in helpers {
             rows = rows.child(self.helper_row(helper, reduced));
         }
-        row()
+        let parts = row()
             .key(format!("helpers-{}", task.id))
             .w_full()
             .pl(17.0)
             .gap(8.0)
             .child(el().w(1.0).h_full().fill(self.edge))
-            .child(rows)
+            .child(self.waits(task, rows));
+        Some(parts)
+    }
+
+    fn waits(&self, task: &Task, mut rows: El) -> El {
+        for (index, wait) in task.waits.iter().enumerate() {
+            let id = task.id;
+            rows = rows.child(
+                self.work_row(
+                    &format!("wait-{id}-{index}"),
+                    icon(&PENDING, 16.0).color(self.muted),
+                    self.row_title(&wait.title),
+                    Some(&wait.detail),
+                    None,
+                )
+                .on_press(move |s: &mut State| s.open_work(Work::Task(id))),
+            );
+        }
+        rows
     }
 
     /// Continue or stop a task at the revision on screen.
@@ -391,7 +466,7 @@ impl Palette {
             .radius(10.0)
             .fill(self.accent.alpha(0.08))
             .border(1.0, self.edge)
-            .child(self.row_title(&task.goal).font(STRONG))
+            .child(self.row_title(&heading(task)).font(STRONG))
             .child(self.note(&progress(task)).wrap_anywhere())
             .child(
                 row()
@@ -420,15 +495,11 @@ impl Palette {
             match task.state {
                 TaskState::Blocked => {
                     waiting.push(self.paused(s, task));
-                    if !task.helpers.is_empty() {
-                        waiting.push(self.helpers(task, reduced));
-                    }
+                    waiting.extend(self.parts(task, reduced));
                 }
                 TaskState::Active | TaskState::Waiting => {
                     active.push(self.task_row(task, reduced));
-                    if !task.helpers.is_empty() {
-                        active.push(self.helpers(task, reduced));
-                    }
+                    active.extend(self.parts(task, reduced));
                 }
                 _ => done.push(self.task_row(task, reduced)),
             }
@@ -482,7 +553,7 @@ impl Palette {
                 .wrap_anywhere(),
             );
         }
-        for (title, rows) in [("Waiting for you", waiting), ("In progress", active)] {
+        for (title, rows) in [("Needs you", waiting), ("In progress", active)] {
             if !rows.is_empty() {
                 list = list.child(self.section(title));
                 list = rows.into_iter().fold(list, El::child);
@@ -573,7 +644,7 @@ impl Palette {
             .selectable(true)
     }
 
-    fn task_activity(&self, s: &State, id: i64, reduced: bool) -> El {
+    fn task_activity(&self, s: &State, id: i64, width: f32, reduced: bool) -> El {
         let Some(task) = s.page.tasks.iter().find(|t| t.id == id) else {
             return self
                 .note("This task is no longer in the current view.")
@@ -595,7 +666,7 @@ impl Palette {
         }
         let mut view = self
             .sheet(format!("task-activity-{id}"))
-            .child(self.heading(&task.goal))
+            .child(self.heading(&heading(task)))
             .child(status);
         if let Some(error) = &s.error {
             view = view.child(self.warning(error).mt(8.0));
@@ -617,7 +688,17 @@ impl Palette {
                 .on_press(move |s: &mut State| s.open_work(Work::Activity(id))),
             );
         }
-        if !task.helpers.is_empty() {
+        if !task.steps.is_empty() {
+            view = view
+                .child(self.note("Steps").pt(20.0).pb(8.0))
+                .child(self.steps(task, width, reduced));
+        }
+        if !task.waits.is_empty() {
+            view = view
+                .child(self.note("Waiting for").pt(20.0).pb(4.0))
+                .child(self.waits(task, col().w_full()));
+        }
+        if !task.helpers.is_empty() && task.steps.is_empty() {
             view = view.child(self.note("Helpers").pt(20.0).pb(4.0));
             let mut rows = col().w_full();
             for helper in &task.helpers {
@@ -626,12 +707,12 @@ impl Palette {
             view = view.child(rows);
         }
         view = view.child(
-            self.button("toggle-activity", "Activity")
+            self.button("toggle-activity", "Technical log")
                 .expanded(s.show_activity)
                 .w_full()
                 .mt(16.0)
                 .hover(self.track)
-                .child(self.note("Everything that happened"))
+                .child(self.note("Technical log"))
                 .child(spacer())
                 .child(self.chevron(s.show_activity))
                 .on_press(|s: &mut State| s.show_activity = !s.show_activity),
@@ -647,18 +728,6 @@ impl Palette {
     }
 
     fn task_log(&self, mut view: El, task: &Task) -> El {
-        for step in &task.steps {
-            view = view.child(
-                row()
-                    .w_full()
-                    .center_y()
-                    .gap(8.0)
-                    .py(5.0)
-                    .child(self.label(&step.id).shrink().min_w(0.0).truncate())
-                    .child(spacer())
-                    .child(self.note(&step.state)),
-            );
-        }
         for event in task.events.iter().rev() {
             let mut name = event.kind.replace(['.', '_'], " ");
             if let Some(first) = name.get_mut(..1) {
@@ -682,7 +751,7 @@ impl Palette {
     /// One run: what it was asked, what it did and what came out.
     fn process(&self, s: &State, id: RunId, reduced: bool) -> El {
         let entry = match &s.inspection {
-            Some(Ok(Inspection::Run(entry))) if entry.run.id == id => Some(entry),
+            Some(Ok(Inspection::Run(entry))) if entry.run.id == id => Some(entry.as_ref()),
             _ => s.page.entries.iter().find(|e| e.run.id == id),
         };
         let Some(entry) = entry else {
@@ -752,7 +821,9 @@ impl Palette {
         }
         let latest = entry
             .activity
-            .last()
+            .iter()
+            // The operation starts after its approval, so it is still the latest work.
+            .rfind(|a| a.kind != ActivityKind::Approved)
             .filter(|_| run.status == Status::Generating)
             .map(|a| a.id);
         let lines = entry
@@ -885,5 +956,61 @@ impl Palette {
             }
         }
         view
+    }
+
+    /// Up to two lines above the composer while the panel is closed: what needs the user, then
+    /// what is going on.
+    pub(super) fn strip(&self, s: &State, reduced: bool) -> Option<El> {
+        let tasks = || s.page.tasks.iter();
+        let paused = tasks().find(|t| t.state == TaskState::Blocked);
+        let active = tasks().find(|t| matches!(t.state, TaskState::Active | TaskState::Waiting));
+        let open = tasks().filter(|t| !t.state.terminal()).count();
+        let shown = [paused, active].into_iter().flatten().collect::<Vec<_>>();
+        if shown.is_empty() {
+            return None;
+        }
+        let more = open.saturating_sub(shown.len());
+        let last = shown.len() - 1;
+        let mut strip = col()
+            .key("work-strip")
+            .w_full()
+            .radius(11.0)
+            .border(1.0, self.edge);
+        for (index, task) in shown.into_iter().enumerate() {
+            if index > 0 {
+                strip = strip.child(el().w_full().h(1.0).fill(self.edge));
+            }
+            let id = task.id;
+            let (title, line) = (heading(task), progress(task));
+            let mut item = row()
+                .key(format!("strip-{id}"))
+                .role("button")
+                .label(format!("{title}. {line}"))
+                .focusable(true)
+                .w_full()
+                .h(40.0)
+                .center_y()
+                .gap(10.0)
+                .px(14.0)
+                .radius(11.0)
+                .hover(self.track)
+                .focus_ring(1.5, -1.0, self.accent)
+                .child(self.task_status(task, reduced))
+                .child(self.label(&title).shrink().min_w(0.0).truncate())
+                .child(self.note(&line).grow(1.0).shrink().min_w(0.0).truncate())
+                .on_press(move |s: &mut State| s.open_work(Work::Task(id)));
+            if index == last && more > 0 {
+                item = item.child(
+                    self.button("strip-more", "Open work")
+                        .px(8.0)
+                        .child(self.label(&format!("{more} more")))
+                        .on_press(|s: &mut State| s.open_work(Work::Tasks)),
+                );
+            } else if let Some(time) = elapsed(task.started_at) {
+                item = item.child(self.note(&time));
+            }
+            strip = strip.child(item);
+        }
+        Some(strip)
     }
 }

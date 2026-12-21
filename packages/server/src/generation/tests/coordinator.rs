@@ -37,7 +37,7 @@ fn prompted(request: &Request, role: &str) -> bool {
         .body
         .get("instructions")
         .and_then(Value::as_str)
-        .is_some_and(|text| text.ends_with(role))
+        .is_some_and(|text| text.contains(role))
 }
 
 fn reply(request: &Request, text: &'static str) {

@@ -35,6 +35,8 @@ impl Tools {
 }
 
 pub struct ModelRequest {
+    /// Reasoning effort, for models that take one.
+    pub effort: &'static str,
     pub tools: Tools,
     pub instructions: String,
     pub messages: Vec<Message>,
@@ -74,6 +76,7 @@ pub(super) fn build(ctx: Context<'_>, tools: Tools) -> Result<ModelRequest, Erro
     let mut messages = crate::sources::select(ctx.history, remaining);
     messages.extend_from_slice(ctx.current);
     Ok(ModelRequest {
+        effort: "medium",
         tools,
         instructions,
         messages,

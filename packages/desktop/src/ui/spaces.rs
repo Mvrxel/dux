@@ -113,6 +113,29 @@ impl Palette {
         }
     }
 
+    /// The one place that counts what waits for the user. Spaces themselves carry no badges.
+    fn needs_you_item(&self, s: &State) -> El {
+        let count = s.page.needs_you.len();
+        let mut item = self
+            .button("needs-you", "Needs you")
+            .w_full()
+            .h(34.0)
+            .px(10.0)
+            .gap(9.0)
+            .hover(self.selected)
+            .child(icon(&BELL, 15.0).color(self.muted))
+            .child(self.label("Needs you").color(self.muted))
+            .child(spacer())
+            .on_press(|s: &mut State| {
+                s.spaces_open = false;
+                s.open_work(Work::NeedsYou);
+            });
+        if count > 0 {
+            item = item.child(self.note(&count.to_string()));
+        }
+        item
+    }
+
     fn group_heading(&self, title: &str, add: El) -> El {
         row()
             .w_full()
@@ -213,6 +236,7 @@ impl Palette {
         if let Some(main) = s.page.spaces.iter().find(|s| is_main(s)) {
             list = list.child(self.space_item(s, main, false));
         }
+        list = list.child(self.needs_you_item(s));
         list = list.child(
             self.group_heading(
                 "Projects",

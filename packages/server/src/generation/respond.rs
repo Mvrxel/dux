@@ -2,7 +2,7 @@
 
 use super::{Generation, Progress, steps};
 use crate::engine::chat::Part;
-use crate::{Fault, Host, Result};
+use crate::{Fault, Host, Result, execution::Trail};
 use dux_agent::{Action, Context, Input, ModelRequest};
 use dux_protocol::Usage;
 use serde_json::{Value, json};
@@ -94,18 +94,23 @@ impl Host {
             request.instructions.push_str("\n\n");
             request.instructions.push_str(prompt);
         }
+        if job.directory.is_some() && job.coordinates() {
+            request.instructions.push_str("\n\n");
+            request.instructions.push_str(dux_agent::AUTOMATIONS);
+        }
         Ok(request)
     }
 
     pub(super) async fn respond(&self, job: &Generation) -> Result<Progress> {
         if job.execute.is_some() {
-            let result = self.run_code(job, None).await?;
-            if let Some(action) = directive(&result, None)? {
+            let mut trail = Trail::default();
+            let result = self.run_code(job, None, None, &mut trail).await?;
+            if let Some(action) = directive(&result, trail.usage)? {
                 return Ok(action);
             }
             self.persist(job, Progress::Text(result.to_string()))
                 .await?;
-            return Ok(Progress::Completed(None));
+            return Ok(Progress::Completed(trail.usage));
         }
         if job.model == "external:codex" {
             let mut task = job
@@ -137,6 +142,7 @@ impl Host {
             && !job.report
             && self.continue_turn(job, &mut request, &mut usage).await?;
         let mut ids = std::collections::BTreeSet::new();
+        let mut trail = Trail::default();
         let (steps, calls) = if job.part == Part::Worker && job.directory.is_some() {
             WORK_LIMITS
         } else {
@@ -224,8 +230,14 @@ impl Host {
                     return Err(Fault::Invalid("Unexpected agent transition"));
                 };
                 let output = self
-                    .run_code(job, Some((call.id.clone(), call.source)))
+                    .run_code(
+                        job,
+                        Some((call.id.clone(), call.source)),
+                        Some(&request),
+                        &mut trail,
+                    )
                     .await?;
+                steps::include_usage(&mut usage, trail.usage.take());
                 if talks
                     && !job.auto
                     && let Some(step) = output.pointer("/value/$propose")

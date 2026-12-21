@@ -92,7 +92,7 @@ impl Palette {
     }
 
     fn mode(&self, s: &State, current: dux_protocol::Approvals) -> El {
-        use dux_protocol::Approvals::{Ask, Auto};
+        use dux_protocol::Approvals::{Ask, Auto, Full};
         let mut options = row()
             .key("approvals")
             .role("group")
@@ -101,7 +101,11 @@ impl Palette {
             .padding(3.0)
             .radius(10.0)
             .fill(self.track);
-        for (key, title, mode) in [("mode-auto", "Auto", Auto), ("mode-ask", "Ask", Ask)] {
+        for (key, title, mode) in [
+            ("mode-ask", "Ask", Ask),
+            ("mode-auto", "Auto", Auto),
+            ("mode-full", "Full access", Full),
+        ] {
             options = options.child(
                 self.segment(key, title, current == mode)
                     .disabled(s.pending)
@@ -110,7 +114,10 @@ impl Palette {
         }
         let note = match current {
             Auto => {
-                "dux edits files and runs commands without asking, with your user account’s access."
+                "Routine work runs right away. A model checks other actions first, and dux asks you when it has a concern."
+            }
+            Full => {
+                "dux edits files and runs every command without a check, with your user account’s access."
             }
             Ask => "dux asks before each edit, command and helper.",
         };
@@ -260,7 +267,6 @@ impl Palette {
         match &s.inspection {
             Some(Ok(Inspection::Details {
                 topics,
-                routines,
                 projects,
                 approvals,
                 mode,
@@ -286,28 +292,6 @@ impl Palette {
                                 .on_press(move |s: &mut State| {
                                     s.post(Command::Browse(space, Some(id)))
                                 }),
-                        );
-                    }
-                }
-                if !routines.is_empty() {
-                    details = details.child(self.note("Routines").pl(5.0));
-                    for routine in routines {
-                        let schedule = &routine.schedule;
-                        details = details.child(
-                            col()
-                                .w_full()
-                                .gap(4.0)
-                                .padding(12.0)
-                                .radius(10.0)
-                                .fill(self.surface)
-                                .child(self.label(&schedule.script).truncate())
-                                .child(
-                                    self.note(&format!(
-                                        "{} · {}",
-                                        schedule.cron, schedule.timezone
-                                    ))
-                                    .wrap_anywhere(),
-                                ),
                         );
                     }
                 }

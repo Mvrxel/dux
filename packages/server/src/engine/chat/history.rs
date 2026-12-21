@@ -14,6 +14,8 @@ fn history(db: &Connection, space: i64, id: RunId) -> Result<Vec<Vec<Message>>> 
            AND p.run!=?2 AND (r.state='completed' OR p.message->>'role'='user'
                 OR EXISTS(SELECT 1 FROM reports WHERE run=p.run))
            AND NOT EXISTS(SELECT 1 FROM turns t WHERE t.opening=p.id)
+           AND (p.id NOT IN (SELECT part FROM quiet) OR EXISTS(
+                SELECT 1 FROM parts a WHERE a.space=?1 AND a.message->>'reply_to'=p.id))
            ORDER BY p.rowid DESC LIMIT 64",
     )?;
     let mut messages = Vec::new();
@@ -58,7 +60,7 @@ pub(super) fn generation(db: &Connection, space: i64, run: &Run) -> Result<Gener
             .exists([run.id.0])?,
         directory: spaces::run_folder(db, space, run.id)?.map(Into::into),
         personal: spaces::project(db, space)?.is_none(),
-        auto: personal::approvals(db)? == Approvals::Auto,
+        auto: personal::approvals(db)? != Approvals::Ask,
         skills: chat.skills.clone(),
         history,
         current,

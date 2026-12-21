@@ -4,8 +4,8 @@ use dux_client::{
     workspace::{Selection, Text, Update, Workspace},
 };
 use dux_protocol::{
-    Account, Approvals, Attention, Control, Decision, Entry, Listing, Model, Prompt, RunId,
-    Scheduled, SpaceSnapshot, Start, Steer, Task, TaskControl, Topic,
+    Account, Approvals, Attention, Automations, Control, Decision, Entry, Listing, Model, Prompt,
+    RunId, SpaceSnapshot, Start, Steer, Task, TaskControl, Topic,
 };
 use rune::Waker;
 use std::{
@@ -178,18 +178,19 @@ pub enum Event {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Query {
     Details,
+    Automations { revision: i64 },
     Run { id: RunId, revision: Option<i64> },
     Task { id: i64, revision: i64 },
 }
 
 pub enum Inspection {
-    Run(Entry),
+    Run(Box<Entry>),
+    Automations(Automations),
     Details {
         mode: Option<Approvals>,
         approvals: Vec<dux_protocol::approval::Approval>,
         projects: Vec<dux_protocol::Space>,
         topics: Vec<Topic>,
-        routines: Vec<Scheduled>,
     },
     Task(Box<Task>),
 }
@@ -198,7 +199,8 @@ impl Query {
     fn load(self, client: &Client, space: i64, personal: bool) -> Result<Inspection> {
         let tasks = client.tasks(space);
         Ok(match self {
-            Self::Run { id, .. } => Inspection::Run(client.entry(space, id)?),
+            Self::Run { id, .. } => Inspection::Run(Box::new(client.entry(space, id)?)),
+            Self::Automations { .. } => Inspection::Automations(tasks.automations()?),
             Self::Details => Inspection::Details {
                 mode: if personal {
                     Some(client.profile()?.approvals)
@@ -216,11 +218,6 @@ impl Query {
                     Vec::new()
                 },
                 topics: tasks.topics()?,
-                routines: if personal {
-                    Vec::new()
-                } else {
-                    client.code(space).schedules()?
-                },
             },
             Self::Task { id, .. } => Inspection::Task(Box::new(tasks.get(id)?)),
         })

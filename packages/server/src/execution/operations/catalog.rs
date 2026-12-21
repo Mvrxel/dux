@@ -235,7 +235,7 @@ pub(super) const BUILTINS: &[Spec] = &[
     Spec {
         name: "hooks.on",
         handler: Handler::Coordinate,
-        signature: "({event,script,scope?: 'task'|'space',allowScript?})",
+        signature: "({event,outcome?,workflow,scope?: 'task'|'space'}) or ({event,script,scope?,allowScript?})",
         access: Approval(""),
     },
     Spec {
@@ -331,7 +331,7 @@ pub(super) const BUILTINS: &[Spec] = &[
     Spec {
         name: "schedules.create",
         handler: Handler::SchedulesCreate,
-        signature: "({script, cron, timezone?, notify?, input?}) -> schedule",
+        signature: "({script or workflow, cron, timezone?, notify?, input?}) -> schedule",
         access: Approval(""),
     },
     Spec {
@@ -383,8 +383,8 @@ impl Runner<'_> {
         let (group, _) = name.split_once('.').unwrap_or((name, ""));
         match group {
             "fs" | "shell" | "skills" | "scripts" => folder,
-            // Their results post to a project timeline, which conversations do not have.
-            "schedules" | "workflows" | "hooks" | "checks" => !self.personal,
+            // Automations work on files, so a conversation gets them together with a folder.
+            "schedules" | "workflows" | "hooks" | "checks" => folder,
             "chat" => talks,
             _ => folder || builtin,
         }

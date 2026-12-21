@@ -36,6 +36,7 @@ fn task(state: TaskState, helper: Helper) -> Task {
         remaining_turns: 3,
         workflow: None,
         steps: vec![],
+        waits: vec![],
         summary: None,
         events: vec![],
     }
@@ -103,7 +104,7 @@ fn report(revision: i64) -> Event {
             id: HELPER,
             revision: Some(revision),
         },
-        Ok(Inspection::Run(entry)),
+        Ok(Inspection::Run(Box::new(entry))),
     )
 }
 
@@ -199,7 +200,7 @@ fn paused_work_waits_for_the_user_and_continues_at_its_current_revision() {
     let mut paused = task(TaskState::Blocked, helper(Status::Completed, 7));
     paused.summary = Some("Coordinator needs authorization".into());
     let (mut ui, queue) = window(paused, 1280.0);
-    assert!(says(&ui, "Waiting for you"));
+    assert!(says(&ui, "Needs you"));
     ui.click("continue-5");
     assert!(matches!(
         queue.try_recv(),
@@ -225,7 +226,6 @@ fn settings_lead_to_the_folder_window_and_choose_whether_dux_asks() {
                     approvals: vec![],
                     projects: vec![],
                     topics: vec![],
-                    routines: vec![],
                 }),
             ),
             tx,
@@ -243,4 +243,124 @@ fn settings_lead_to_the_folder_window_and_choose_whether_dux_asks() {
         queue.try_recv(),
         Ok(Command::Approvals(Approvals::Ask))
     ));
+    ui.update(|s, tx| {
+        s.receive(Event::ProjectChanged(Err("offline".into())), tx);
+    });
+    ui.frame(0.1);
+    assert!(says(
+        &ui,
+        "Routine work runs right away. A model checks other actions first, and dux asks you when it has a concern."
+    ));
+    ui.click("mode-full");
+    assert!(matches!(
+        queue.try_recv(),
+        Ok(Command::Approvals(Approvals::Full))
+    ));
+}
+
+fn step(id: &str, needs: &[&str], state: &str, run: Option<RunId>) -> dux_protocol::StepStatus {
+    dux_protocol::StepStatus {
+        id: id.into(),
+        state: state.into(),
+        run_id: run,
+        needs: needs.iter().map(|n| (*n).to_owned()).collect(),
+    }
+}
+
+#[test]
+fn a_workflow_shows_its_steps_in_order_and_opens_the_one_that_runs() {
+    let mut work = task(TaskState::Waiting, helper(Status::Generating, 7));
+    work.goal = "Run release-checks@2".into();
+    work.workflow = Some("release-checks@2".into());
+    work.steps = vec![
+        step("summary", &["unit-tests", "safari"], "pending", None),
+        step("build", &[], "completed", None),
+        step("unit-tests", &["build"], "completed", None),
+        step("safari", &["build"], "running", Some(HELPER)),
+    ];
+    let (mut ui, _) = window(work, 1280.0);
+    assert!(says(&ui, "Release checks") && says(&ui, "Safari is running"));
+    assert!(
+        ui.find("helper-3").is_none(),
+        "the bar stands for the steps"
+    );
+    ui.click("task-open-5");
+    ui.frame(0.4);
+    assert!(says(&ui, "Running cargo test"));
+    assert!(says(&ui, "Starts after Unit tests and Safari"));
+    let top = |key: &str| ui.find(key).expect("step").1;
+    assert!(top("step-build") < top("step-safari"));
+    assert_eq!(top("step-unit-tests"), top("step-safari"));
+    assert!(top("step-safari") < top("step-summary"));
+    ui.click("step-safari");
+    ui.frame(0.4);
+    assert!(ui.find("events-3").is_some() || says(&ui, "Loading…"));
+}
+
+#[test]
+fn the_strip_replaces_a_closed_panel_and_never_repeats_an_open_one() {
+    let (mut ui, _) = window(task(TaskState::Blocked, helper(Status::Failed, 7)), 1280.0);
+    assert!(ui.find("work-strip").is_none());
+    ui.click("close-work");
+    ui.frame(0.4);
+    assert!(ui.find("work-strip").is_some());
+    ui.click("strip-5");
+    ui.frame(0.4);
+    assert!(ui.find("work-strip").is_none());
+    assert!(ui.find("task-activity-5").is_some());
+}
+
+#[test]
+fn an_unknown_kind_of_automation_is_shown_without_changes_here() {
+    use dux_protocol::automation::{Automations, Item, Outcome, Section};
+    let found = Automations {
+        sections: vec![Section {
+            key: "dreams".into(),
+            title: "While you sleep".into(),
+            items: vec![Item {
+                key: "one".into(),
+                title: "Tidy up".into(),
+                detail: "Every night".into(),
+                last: Some(Outcome::Passed),
+                at: Some(0),
+                task: None,
+            }],
+        }],
+    };
+    let (mut ui, queue) = window(task(TaskState::Waiting, helper(Status::Queued, 7)), 1280.0);
+    ui.click("tab-automations");
+    ui.update(|s, tx| {
+        let query = Query::Automations { revision: 4 };
+        s.requested = Some(query);
+        s.receive(
+            Event::Inspected(query, Ok(Inspection::Automations(found))),
+            tx,
+        );
+    });
+    ui.frame(0.4);
+    assert!(says(&ui, "While you sleep") && says(&ui, "Tidy up"));
+    ui.click("ask-automation");
+    assert!(
+        queue.try_recv().is_err(),
+        "asking starts with the user's own words"
+    );
+}
+
+#[test]
+fn work_that_waits_in_another_space_opens_there() {
+    let (mut state, queue) = connected();
+    let item = dux_protocol::NeedsYou {
+        space: Space {
+            id: 2,
+            name: "Website".into(),
+        },
+        title: "Deploy".into(),
+        detail: "Which server?".into(),
+        task: Some(9),
+        run: None,
+    };
+    state.attend(&item);
+    assert!(matches!(queue.try_recv(), Ok(Command::Browse(2, None))));
+    state.receive(Event::Done(Ok(Some(page(2)))), &mut Tx::default());
+    assert!(state.work == Some(Work::Task(9)));
 }

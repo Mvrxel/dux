@@ -1,4 +1,5 @@
 mod context;
+pub mod review;
 pub mod routing;
 pub mod sources;
 
@@ -8,6 +9,7 @@ use std::fmt;
 pub const PROPOSALS: &str = include_str!("prompt/proposals.md");
 pub const RESPONDER: &str = include_str!("prompt/responder.md");
 pub const READ: &str = include_str!("prompt/read.md");
+pub const AUTOMATIONS: &str = include_str!("prompt/automations.md");
 pub const CODE: &str = concat!(
     include_str!("prompt/files.md"),
     include_str!("prompt/code.md")
@@ -66,6 +68,11 @@ impl Agent for Dux {
             Input::Generated(_) => Ok(Action::Finish),
         }
     }
+}
+
+/// Characters that reorder the text around them, which could disguise an operation.
+pub fn directional(c: char) -> bool {
+    matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 /// Tells the model where its file operations act. A responder can only read there.

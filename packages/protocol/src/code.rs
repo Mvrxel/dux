@@ -80,7 +80,11 @@ pub enum Notify {
 #[serde(deny_unknown_fields)]
 pub struct Schedule {
     pub request_id: Uuid,
-    pub script: String,
+    /// A saved script or a workflow. Exactly one is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<String>,
     pub cron: String,
     #[serde(default = "utc")]
     pub timezone: String,

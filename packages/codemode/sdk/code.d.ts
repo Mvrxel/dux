@@ -38,7 +38,10 @@ declare global {
     run(reference: string, input?: unknown): Promise<TaskView>
   }
   const hooks: {
-    on(options: { event: string; script: string; scope?: "space" | "task"; allowScript?: string }): Promise<string>
+    on(options:
+      | { event: string; outcome?: "passed" | "failed" | "completed" | "cancelled"; workflow: string; scope?: "space" | "task" }
+      | { event: string; script: string; scope?: "space" | "task"; allowScript?: string }
+    ): Promise<string>
     off(id: string): Promise<void>
   }
   const checks: { watch(check: { connector: string; repository: string; revision: string; build: string }): Promise<TaskId> }

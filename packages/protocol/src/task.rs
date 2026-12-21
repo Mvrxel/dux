@@ -121,6 +121,9 @@ pub struct Task {
     pub remaining_turns: i64,
     pub workflow: Option<String>,
     pub steps: Vec<StepStatus>,
+    /// Results from outside dux that this work waits for.
+    #[serde(default)]
+    pub waits: Vec<Wait>,
     pub summary: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<TaskEvent>,
@@ -131,6 +134,15 @@ pub struct StepStatus {
     pub id: String,
     pub state: String,
     pub run_id: Option<RunId>,
+    /// The steps that finish before this one starts.
+    #[serde(default)]
+    pub needs: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Wait {
+    pub title: String,
+    pub detail: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]

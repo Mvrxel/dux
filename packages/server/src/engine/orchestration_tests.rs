@@ -430,6 +430,14 @@ fn a_report_answers_the_latest_word_on_its_task_or_the_message_the_responder_pic
     let note = say(&mut e, "Safari too", None, true);
     let side = say(&mut e, "What is a cookie?", Some(origin), false);
     e.inbox(owner).expect("the coordinator reads the note");
+    for n in 0..6 {
+        say(&mut e, &format!("Unrelated {n}"), None, false);
+    }
+    let words = e.background(owner).expect("safety check").said;
+    assert!(
+        words.contains(&"Safari too".to_owned()),
+        "a safety check knows every note the user passed on: {words:?}"
+    );
 
     let mut answers = Vec::new();
     for (text, to) in [
