@@ -96,3 +96,11 @@ pub static FOLDER: Icon = line(
     "folder",
     r#"<path d="M3 7.5A2.5 2.5 0 0 1 5.500 5h3.600l2.200 2.500h7.200A2.500 2.500 0 0 1 21 10v6.500a2.500 2.500 0 0 1-2.500 2.500h-13A2.500 2.500 0 0 1 3 16.500Z" stroke="currentColor" stroke-width="1.600" stroke-linejoin="round"/>"#,
 );
+pub static UP: Icon = line(
+    "up",
+    r#"<path d="M9 5 4.500 9.500 9 14M5 9.500h9a5.500 5.500 0 0 1 5.500 5.500v4" stroke="currentColor" stroke-width="1.700" stroke-linecap="round" stroke-linejoin="round"/>"#,
+);
+pub static HOME: Icon = line(
+    "home",
+    r#"<path d="M3.500 11 12 3.500 20.500 11M5.500 9.500V20h13V9.500" stroke="currentColor" stroke-width="1.700" stroke-linecap="round" stroke-linejoin="round"/>"#,
+);

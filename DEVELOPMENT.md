@@ -34,7 +34,13 @@ An answer that arrives later quotes the original request.
 
 ### Folders and approvals
 
-Give a Space a folder to work in. Click **Choose a folder** beside its name, or run
+A project is a folder with one or more Spaces in it. Click **+** beside **Projects**
+and browse to the folder. The list comes from the computer where the dux server
+runs, so it also works over SSH. Click a folder to open it, or type part of a
+path and press **Enter**. **Add** opens the project with a first Space called
+General. Use **+** beside the project to add another Space.
+
+To move an existing Space, click the folder beside its name, or run
 `dux folder ~/code/shop --space Shop` with a path on the server. dux then reads
 the folder's `AGENTS.md`, edits files and runs commands there. Without a folder,
 a Space has no file or shell access. Changing the folder applies to new requests.
@@ -57,7 +63,8 @@ or the task stops its helpers too.
 
 ### Spaces
 
-Use the left sidebar to find or create a personal Space. On small screens,
+Use the left sidebar to search your projects and Spaces. **+** beside **Spaces**
+adds one without a folder. Two projects can use the same Space name. On small screens,
 open the current Space name first. In the terminal, use `/space Ideas`.
 Each personal Space keeps its own history. Opening one never uses the folder
 you launched dux in. Only a folder you choose applies.

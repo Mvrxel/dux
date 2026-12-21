@@ -1,6 +1,6 @@
 use crate::{Client, Result};
 use dux_protocol::{
-    Message, RunId, SpaceSnapshot, Status,
+    Listed, Message, RunId, SpaceSnapshot, Status,
     live::{Preview, View},
     work::{Page, Read},
 };
@@ -179,6 +179,19 @@ impl State {
             .tasks
             .or_else(|| old.map(|p| p.tasks.clone()))
             .ok_or("Missing work summary")?;
+        // A server from before projects sends no list. Its spaces then appear without folders.
+        let spaces = if patch.spaces.is_empty() {
+            view.spaces
+                .iter()
+                .map(|s| Listed {
+                    id: s.id,
+                    name: s.name.clone(),
+                    folder: None,
+                })
+                .collect()
+        } else {
+            patch.spaces
+        };
         Ok(Self {
             epoch: view.cursor.epoch,
             revision: patch.revision,
@@ -186,6 +199,7 @@ impl State {
             page: SpaceSnapshot {
                 space: space.clone(),
                 names: view.spaces.iter().map(|s| s.name.clone()).collect(),
+                spaces,
                 entries,
                 messages,
                 tasks,
