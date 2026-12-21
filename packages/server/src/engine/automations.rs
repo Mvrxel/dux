@@ -231,7 +231,7 @@ impl Engine {
     }
 
     /// Turns the oldest queued launch into a task. Launches of one source run one after another.
-    pub(super) fn launch_queued(&mut self) -> Result<bool> {
+    pub(super) fn launch_queued(&mut self) -> Result<()> {
         let next: Option<(i64, i64, String, String, String)> = self
             .db
             .query_row(
@@ -247,7 +247,7 @@ impl Engine {
             )
             .optional()?;
         let Some((id, space, reference, input, notify)) = next else {
-            return Ok(false);
+            return Ok(());
         };
         let model = personal::model(&self.db)?;
         let input = Launch {
@@ -277,7 +277,7 @@ impl Engine {
             }
             Err(error) => return Err(error),
         }
-        Ok(true)
+        Ok(())
     }
 
     fn refuse(&self, launch: i64, reason: &str) -> Result<()> {
