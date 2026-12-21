@@ -85,7 +85,7 @@ fn report(revision: i64) -> Event {
                 usage: None,
             }),
         },
-        activity: ["fs.patch · session.rs", "shell.exec · cargo test"]
+        activity: ["fs.edit · session.rs", "shell.exec · cargo test"]
             .into_iter()
             .zip(1..)
             .map(|(text, id)| Activity {
@@ -207,14 +207,14 @@ fn paused_work_waits_for_the_user_and_continues_at_its_current_revision() {
 }
 
 #[test]
-fn settings_choose_the_folder_and_whether_dux_asks() {
+fn settings_lead_to_the_folder_window_and_choose_whether_dux_asks() {
     use dux_protocol::Approvals;
     let (mut ui, queue) = window(
         task(TaskState::Completed, helper(Status::Completed, 7)),
         1280.0,
     );
-    ui.click("folder");
     ui.update(|s, tx| {
+        s.open_work(Work::Details);
         s.requested = Some(Query::Details);
         s.receive(
             Event::Inspected(
@@ -229,18 +229,30 @@ fn settings_choose_the_folder_and_whether_dux_asks() {
             ),
             tx,
         );
-        s.project_path = TextEdit::new("/srv/shop");
     });
     ui.frame(0.1);
-    ui.click("attach-project");
-    assert!(matches!(queue.try_recv(),
-        Ok(Command::Folder(1, Some(path))) if path == std::path::Path::new("/srv/shop")));
-    ui.update(|s, tx| s.receive(Event::ProjectChanged(Err("missing".into())), tx));
-    ui.frame(0.1);
-    assert_eq!(ui.state.project_path.text, "/srv/shop");
+    ui.click("choose-folder");
+    ui.frame(0.4);
+    assert!(ui.find("folder-browser").is_some());
+    ui.click("close-folders");
+    ui.frame(0.4);
+    assert!(ui.find("folder-browser").is_none());
     ui.click("mode-ask");
     assert!(matches!(
         queue.try_recv(),
         Ok(Command::Approvals(Approvals::Ask))
+    ));
+    ui.update(|s, tx| {
+        s.receive(Event::ProjectChanged(Err("offline".into())), tx);
+    });
+    ui.frame(0.1);
+    assert!(says(
+        &ui,
+        "Routine work runs right away. A model checks other actions first, and dux asks you when it has a concern."
+    ));
+    ui.click("mode-full");
+    assert!(matches!(
+        queue.try_recv(),
+        Ok(Command::Approvals(Approvals::Full))
     ));
 }

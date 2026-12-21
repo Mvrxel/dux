@@ -76,9 +76,9 @@ computers trusted with that SSH account.
 The desktop pairs with approval rights. From the CLI, choose
 `--access read` to view conversations, `--access work` to also send messages
 and manage work, or `--access approve` to also approve actions, choose folders
-and switch between Auto and Ask. In **Auto**, the default, a message can lead to
-commands on the server, so a device with `work` access can read and stop work
-but cannot start it. Pair it with `approve`, or run `dux mode ask` on the server. Device management, stopping the server, account changes and direct
+and switch between Ask, Auto and Full access. Outside **Ask**, a message can lead
+to commands on the server without a decision from you, so a device with `work`
+access can read and stop work but cannot start it. Pair it with `approve`, or run `dux mode ask` on the server. Device management, stopping the server, account changes and direct
 script execution stay on the VM.
 
 ## What happens on reconnect

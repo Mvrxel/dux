@@ -34,16 +34,32 @@ An answer that arrives later quotes the original request.
 
 ### Folders and approvals
 
-Give a Space a folder to work in. Click **Choose a folder** beside its name, or run
+A project is a folder with one or more Spaces in it. Click **+** beside **Projects**
+and browse to the folder. The list comes from the computer where the dux server
+runs, so it also works over SSH. Click a folder to open it, or type part of a
+path and press **Enter**. **Add** opens the project with a first Space called
+General. Use **+** beside the project to add another Space.
+
+To move an existing Space, click the folder beside its name, or run
 `dux folder ~/code/shop --space Shop` with a path on the server. dux then reads
 the folder's `AGENTS.md`, edits files and runs commands there. Without a folder,
 a Space has no file or shell access. Changing the folder applies to new requests.
 Work already in progress, including its helpers, stays in the folder where it began.
 
-dux runs in **Auto** by default. It edits files, runs commands and starts helpers
-without asking. Commands use your OS account, so they can reach files outside
-the folder and use the network. To decide on each one, choose **Ask** in
-**Settings** or run `dux mode ask`. The change also covers work in progress.
+Commands use your OS account, so they can reach files outside the folder and use
+the network. Choose in **Settings** or with `dux mode` when dux asks you first:
+
+- **Auto** (`auto`) is the default. Edits to visible files in the folder,
+  commands that only look at it, such as `ls` or `git status`, and new helpers
+  run right away. A model checks every other command and lasting change first.
+  dux asks you when that check finds planted instructions, possible harm or
+  something hard to undo that you did not ask for.
+- **Ask** (`ask`) asks before each edit, command and helper.
+- **Full access** (`full`) runs everything without a check.
+
+A new choice also covers work in progress. The check can miss something. It does
+not contain a command the way a sandbox would, so choose **Ask** for a folder you
+do not trust.
 
 ### Follow the work
 
@@ -51,13 +67,14 @@ For a request with separate parts, dux starts helpers and keeps talking to you.
 **Work** shows each task with its helpers, what they are doing and what is
 waiting for you. In a wide window it stays beside the conversation. Open
 a helper to read its instructions, progress and result, add a hint, or stop it.
-The files it changed with `fs.patch` are folded at the bottom. Changes made by
+The files it changed with `fs.edit`, `fs.write` or `fs.patch` are folded at the bottom. Changes made by
 shell commands are not listed there. A task can use up to 16 helpers. Stopping the original answer
 or the task stops its helpers too.
 
 ### Spaces
 
-Use the left sidebar to find or create a personal Space. On small screens,
+Use the left sidebar to search your projects and Spaces. **+** beside **Spaces**
+adds one without a folder. Two projects can use the same Space name. On small screens,
 open the current Space name first. In the terminal, use `/space Ideas`.
 Each personal Space keeps its own history. Opening one never uses the folder
 you launched dux in. Only a folder you choose applies.
@@ -497,28 +514,53 @@ dux prewarms one QuickJS process and retires it after a single invocation.
 The worker uses a Linux syscall allowlist, a 32 MiB JavaScript heap, a CPU
 limit and a three-second timeout between host calls. The host checks each
 operation. A single call supports up to 64 operations including nested scripts.
-Source is limited to 32 KiB and results to 16 KiB. Chat attempts are bounded
-to 12 model steps and 16 top-level calls.
+Source is limited to 32 KiB and results to 16 KiB. An attempt that answers
+you is bounded to 12 model steps and 16 top-level calls. A coordinator,
+a helper or a conversation with a folder gets 40 steps and 64 calls, and is
+told when three steps remain.
 
-- `fs.read`, `fs.glob` and `fs.search` work under the project root. Reads use
-  Linux `openat2` and reject links and the dux profile. Search and glob skip
-  hidden entries, build output and dependency directories. Results are
-  bounded to 100 matches. Use `skills.list()` and `skills.load(name)` to
+- `fs.read`, `fs.list`, `fs.glob` and `fs.search` work under the project root.
+  They use Linux `openat2` and reject links, credentials and the dux profile.
+  `fs.read(path, {offset, limit})` returns up to 64 KiB of whole lines from
+  a file of up to 1 MiB, and `nextOffset` when there is more. Search takes
+  literal text, or a regular expression with `{regex: true}`. Search and glob
+  skip hidden entries, build output and dependency directories. Pass `path`
+  to start in one of them. Results are bounded to 100 matches. Use `skills.list()` and `skills.load(name)` to
   inspect the configured skill roots.
 - The agent that answers project chat can only read. It hands edits, commands,
   schedules and other agents over to a separate coordinator with
   `tasks.create({goal})`. Scripts, coordinators and workers can request the
   effects below. See [Space orchestration](ORCHESTRATION.md#responder-and-coordinator).
-- `fs.patch(path, replacementText, {expectedHash: file.hash})` replaces an
-  existing text file after approval and a fresh check of the hash from
-  `fs.read`. `shell.exec(command)` starts a command in the project
-  with the server user's OS permissions and a minimal environment. A shell
+- `fs.edit(path, [{oldText, newText}])` replaces exact text and keeps the
+  file's line endings. `fs.write(path, text)` creates a file and its missing
+  directories. To replace a whole file, pass `{expectedHash: file.hash}` from
+  a complete `fs.read` to `fs.write` or `fs.patch`. An approval
+  shows the resulting lines. If the file changes while you decide,
+  nothing is written.
+- `shell.exec(command, {timeout, cwd})` runs a command in bash with
+  the server user's OS permissions. It gets the server's `PATH`, home, user,
+  locale, time zone and temporary directory. Other variables, such as provider
+  keys, are not passed on. The timeout is 120 seconds unless you set up to 600.
+  A timeout stops the command and returns its output with `timedOut`. Long
+  output keeps its beginning and end. `maxBytes` raises that limit to 64 KiB
+  for each stream. Processes left in the command's group stop when it exits. A shell
   command can access files outside the project and use the network. Inspect
   the exact command and the repository code it invokes before approving.
-- Operations requested by JavaScript that patch files, run shell commands,
+- Operations requested by JavaScript that change files, run shell commands,
   manage schedules or start or steer agents require a fresh decision in **Ask**
-  mode. In **Auto**, the default, they run immediately.
-  Approvals are single-use. Cancelling or steering a model attempt retires
+  mode. In **Full access** they run immediately.
+- In **Auto**, the default, fixed rules in
+  [review.rs](packages/agent/src/review.rs) admit routine effects. For others the
+  server asks the run's model, at low effort, about the exact operation. It sends
+  your own messages, and separately what the run has read, written and run. A clear
+  answer starts the effect. A concern or an unusable answer is checked once more,
+  and without a clear answer the run waits for you with the reason. The server
+  reads the attempt and the mode again after a check. Each check uses model
+  credits and counts towards the reported tokens. Scripts you start yourself run
+  without a check. Scripts started by a schedule, hook or workflow are checked.
+- Codex helpers run in Codex's own read-only sandbox. dux does not see their
+  commands.
+- Approvals are single-use. Cancelling or steering a model attempt retires
   its pending decision. A restart interrupts active attempts and preserves
   uncertain effects for inspection. Check the workspace before rerunning.
   Direct scripts can be cancelled and run again explicitly with new input.
@@ -612,7 +654,7 @@ commands. The live protocol and work cursors stay the same.
 | --- | --- |
 | `GET /profile` | Server ID, profile generation, Main ID, features, model and account state. |
 | `PUT /profile/model` | Set the model for future personal turns with `{"model":"MODEL"}`. |
-| `PUT /profile/approvals` | Choose `{"approvals":"auto"}` or `"ask"`. Read the current value from `GET /profile`. |
+| `PUT /profile/approvals` | Choose `{"approvals":"auto"}`, `"ask"` or `"full"`. Read the current value from `GET /profile`. |
 | `PUT /spaces/{space}/folder` | Set the folder for new requests with `{"directory":"/path"}`, or `null` to remove it. |
 | `GET /spaces/{space}/runs/{id}` | One run and its recent activity, including helpers. |
 | `POST /spaces` | Send a UUID `request_id` and `name` to create a personal Space. |

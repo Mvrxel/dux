@@ -108,14 +108,14 @@ async fn authorize(
     if !session.active() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    // Without approvals a request can run commands, so it needs the access that approves them.
+    // Outside Ask mode a request can run commands, so it needs the access that approves them.
     if session.device.access == Access::Work && starts_work(request.method(), &path, &request) {
         match session.host.engine.call(|e| e.approvals_mode()).await {
             Ok(Approvals::Ask) => (),
-            Ok(Approvals::Auto) => {
+            Ok(Approvals::Auto | Approvals::Full) => {
                 return (
                     StatusCode::FORBIDDEN,
-                    "Dux runs without approvals. Pair this device with approval access, or switch dux to Ask.",
+                    "In this mode dux can act without asking. Pair this device with approval access, or switch dux to Ask.",
                 )
                     .into_response();
             }
@@ -188,7 +188,10 @@ fn permitted(access: Access, method: &Method, route: &str) -> bool {
         )
         | (&Method::PUT, "/v1/profile/model") => access != Access::Read,
         (&Method::PUT, "/v1/profile/approvals" | "/v1/spaces/{space}/folder")
-        | (&Method::POST, "/v1/spaces/{space}/projects") => access == Access::Approve,
+        | (&Method::GET, "/v1/folders")
+        | (&Method::POST, "/v1/projects" | "/v1/spaces/{space}/projects") => {
+            access == Access::Approve
+        }
         _ => false,
     }
 }

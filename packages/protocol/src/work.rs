@@ -1,6 +1,6 @@
 //! Private UI state complements the public conversation. The two positions
 //! are independent: activity can advance without publishing a message.
-use crate::{ChatPart, Entry, RunId, Status, Task};
+use crate::{ChatPart, Entry, Listed, RunId, Status, Task};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -26,6 +26,8 @@ pub struct Page {
     pub reuse: Vec<Uuid>,
     #[serde(default)]
     pub folder: Option<String>,
+    #[serde(default)]
+    pub spaces: Vec<Listed>,
     pub tasks_revision: i64,
     pub tasks: Option<Vec<Task>>,
 }

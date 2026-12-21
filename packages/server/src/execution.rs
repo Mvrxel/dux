@@ -21,7 +21,9 @@ use crate::{
         code::Scope,
     },
 };
+use dux_agent::ModelRequest;
 use dux_codemode::{Frame, Job, SOURCE_LIMIT};
+use dux_protocol::Usage;
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use std::{
@@ -53,7 +55,18 @@ impl Runtime {
     }
 }
 
+/// What a run's code has seen and done, kept across calls for the safety check.
+#[derive(Default)]
+pub(crate) struct Trail {
+    seen: std::collections::VecDeque<String>,
+    /// Tokens the safety check used since the last call.
+    pub usage: Option<Usage>,
+}
+
 struct Runner<'a> {
+    trail: &'a mut Trail,
+    /// The conversation that led to this code. A script has none.
+    request: Option<&'a ModelRequest>,
     host: &'a Host,
     scope: Scope,
     workspace: Option<fs::Workspace>,
@@ -82,7 +95,7 @@ impl Host {
             root: root.into(),
             home: self.code.home.clone(),
         };
-        tokio::task::spawn_blocking(move || workspace.read(&path))
+        tokio::task::spawn_blocking(move || workspace.read(&path, None, None))
             .await
             .map_err(|e| Fault::Storage(e.into()))?
             .map_err(|_e| Fault::Invalid("Cannot read the approved file"))
@@ -92,8 +105,12 @@ impl Host {
         &self,
         job: &Generation,
         source: Option<(String, String)>,
+        request: Option<&ModelRequest>,
+        trail: &mut Trail,
     ) -> Result<Value> {
         let mut runner = Runner {
+            trail,
+            request,
             host: self,
             scope: Scope {
                 space: job.space,
@@ -118,6 +135,11 @@ impl Host {
                 dux_protocol::Program::Eval { source } => source.clone(),
                 dux_protocol::Program::Run { script } => runner.source(script.clone()).await?,
             };
+            // Whoever queued this script may have passed text from elsewhere.
+            runner
+                .trail
+                .seen
+                .push_back(json!({"script_input":request.input}).to_string());
             (source, None, request.input.clone())
         };
         let (id, output) = runner.call(source, input, provider, None, 0).await?;

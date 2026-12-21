@@ -227,6 +227,13 @@ fn check(route: &str, mut response: Response<Body>) -> Result<Body> {
                 return Err(message.into());
             }
         }
+        if route.starts_with("folders") || route == "projects" {
+            return Err(if message.is_empty() {
+                "Update dux on the server to browse its folders.".into()
+            } else {
+                message.into()
+            });
+        }
         return Err(format!("{status} {message}").into());
     }
     Ok(response.into_body())

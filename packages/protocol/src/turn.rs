@@ -12,12 +12,15 @@ pub enum AccountState {
     LimitReached,
 }
 
-/// Whether the host stops for a decision before an operation with effects.
+/// When the host stops for a decision before an operation with effects.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Approvals {
+    /// Runs routine effects. A model checks the others, and the host asks when it has a concern.
     Auto,
-    /// Also the reading of a server that predates the setting.
+    /// Runs every effect without a check.
+    Full,
+    /// Asks before every effect. Also the reading of a server that predates the setting.
     #[default]
     Ask,
 }

@@ -272,9 +272,10 @@ def desktop(binary):
     """Drive the default UI through Rune, then check the results on the server."""
     output = Path(mkdtemp(prefix="verify-dux-desktop-", dir=ROOT / "target"))
     print(f"Evidence in {output}", flush=True)
-    with TemporaryDirectory(prefix="dux-") as home:
+    # dux runs no commands inside its own profile, so the project lives beside it.
+    with TemporaryDirectory(prefix="dux-") as home, TemporaryDirectory(prefix="dux-") as work:
         session = Session(Path(home), output, True)
-        project = Path(home) / "atlas"
+        project = Path(work) / "atlas"
         project.mkdir()
         env = dict(os.environ, DUX_HOME=home)
 
@@ -439,7 +440,7 @@ def desktop(binary):
         try:
             session.log(f"Launch {binary} in a private desktop profile")
             capture("main", "composer", "personal-spaces", "space-filter", "sign-in", personal=True)
-            capture("main-settings", "project-path", "attach-project", "appearance", "model", "connection",
+            capture("main-settings", "choose-folder", "appearance", "model", "connection",
                     steps=[tap("details")], personal=True)
             ssh = Path(home) / ".ssh"
             ssh.mkdir()
@@ -455,11 +456,16 @@ def desktop(binary):
                 env["HOME"] = os.environ["HOME"]
             capture("main-small", "composer", "switch-space", "sign-in", personal=True,
                     size="390x700", absent=["personal-spaces"])
-            capture("personal-space", "composer", "space-0", "space-filter", personal=True,
+            capture("personal-space", "composer", "space-1", "space-filter", "add-project", personal=True,
                     steps=[tap("space-filter"), write("Ideas"), tap("create-space", 0.5)])
+            capture("folder-picker", "folder-browser", "folder-path", "folder-up", "use-folder",
+                    steps=[tap("add-project")], personal=True)
+            session.api("projects", {"request_id": str(uuid.uuid4()), "directory": str(project), "name": None})
+            capture("projects", "project-0", "add-to-0", "new-name", personal=True,
+                    steps=[tap("add-to-0")])
             main = json.loads(session.api("profile"))["main_space_id"]
             session.api(f"spaces/{main}/folder", {"directory": str(project)}, method="PUT")
-            chosen = capture("folder", "clear-folder", "project-path", "approvals", personal=True,
+            chosen = capture("folder", "clear-folder", "choose-folder", "approvals", personal=True,
                              steps=[tap("details")])
             if not any("atlas" in e.get("text", "") for e in chosen["elements"]):
                 raise SystemExit("The chosen folder is missing from settings")
@@ -508,7 +514,7 @@ def desktop(binary):
             session.api("runs/2/handoff", expected=409)
             if sys.platform == "linux":
                 if json.loads(session.api("profile"))["approvals"] != "auto":
-                    raise SystemExit("A new profile should run without approvals")
+                    raise SystemExit("A new profile should start in Auto")
                 session.api("profile/approvals", {"approvals": "ask"}, method="PUT")
                 operation = json.loads(session.api(f"spaces/{space['id']}/code", {
                     "op": "eval", "request_id": str(uuid.uuid4()), "input": {},

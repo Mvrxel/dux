@@ -2,12 +2,18 @@
 
 use super::{Generation, Progress, steps};
 use crate::engine::chat::Part;
-use crate::{Fault, Host, Result};
+use crate::{Fault, Host, Result, execution::Trail};
 use dux_agent::{Action, Context, Input, ModelRequest};
 use dux_protocol::Usage;
 use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::sync::mpsc;
+
+/// Model steps and code calls in one attempt. Editing, testing and fixing takes more turns than
+/// answering, and either way an attempt has an end.
+const ANSWER_LIMITS: (usize, usize) = (12, 16);
+const WORK_LIMITS: (usize, usize) = (40, 64);
+const LAST_STEPS: usize = 3;
 
 impl Host {
     async fn prepare(&self, job: &Generation) -> Result<ModelRequest> {
@@ -78,6 +84,10 @@ impl Host {
                 .instructions
                 .push_str(&dux_agent::folder(job.directory.as_deref()));
         }
+        if job.part == Part::Conversation && job.directory.is_some() {
+            request.instructions.push_str("\n\n");
+            request.instructions.push_str(dux_agent::FILES);
+        }
         if job.part == Part::Conversation && !job.auto && job.directory.is_none() {
             request.instructions.push_str("\n\n");
             request.instructions.push_str(dux_agent::PROPOSALS);
@@ -91,13 +101,14 @@ impl Host {
 
     pub(super) async fn respond(&self, job: &Generation) -> Result<Progress> {
         if job.execute.is_some() {
-            let result = self.run_code(job, None).await?;
-            if let Some(action) = directive(&result, None)? {
+            let mut trail = Trail::default();
+            let result = self.run_code(job, None, None, &mut trail).await?;
+            if let Some(action) = directive(&result, trail.usage)? {
                 return Ok(action);
             }
             self.persist(job, Progress::Text(result.to_string()))
                 .await?;
-            return Ok(Progress::Completed(None));
+            return Ok(Progress::Completed(trail.usage));
         }
         if job.model == "external:codex" {
             let mut task = job
@@ -131,7 +142,17 @@ impl Host {
         let continuing = job.part == Part::Conversation
             && self.continue_turn(job, &mut request, &mut usage).await?;
         let mut ids = std::collections::BTreeSet::new();
-        for _ in 0..12 {
+        let mut trail = Trail::default();
+        let (steps, calls) =
+            if matches!(job.part, Part::Worker | Part::Conversation) && job.directory.is_some() {
+                WORK_LIMITS
+            } else {
+                ANSWER_LIMITS
+            };
+        for step in 0..steps {
+            if step + LAST_STEPS == steps {
+                request.continuation.push(json!({"role":"user","content":format!("Note from dux: {LAST_STEPS} model steps remain in this attempt. Finish now and report what is done and what is left.")}));
+            }
             let scope = crate::engine::code::Scope {
                 space: job.space,
                 run: job.id,
@@ -201,7 +222,7 @@ impl Host {
                     _ => Err(Fault::Invalid("Unexpected agent transition")),
                 };
             }
-            if completion.calls.iter().any(|c| !ids.insert(c.id.clone())) || ids.len() > 16 {
+            if completion.calls.iter().any(|c| !ids.insert(c.id.clone())) || ids.len() > calls {
                 return Err(Fault::Provider("Duplicate or excessive code calls"));
             }
             if job.part == Part::Conversation && !private && !answer.trim().is_empty() {
@@ -217,8 +238,14 @@ impl Host {
                     return Err(Fault::Invalid("Unexpected agent transition"));
                 };
                 let output = self
-                    .run_code(job, Some((call.id.clone(), call.source)))
+                    .run_code(
+                        job,
+                        Some((call.id.clone(), call.source)),
+                        Some(&request),
+                        &mut trail,
+                    )
                     .await?;
+                steps::include_usage(&mut usage, trail.usage.take());
                 if job.part == Part::Conversation
                     && !job.auto
                     && let Some(step) = output.pointer("/value/$propose")

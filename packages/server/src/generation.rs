@@ -1,5 +1,5 @@
 mod respond;
-mod steps;
+pub(crate) mod steps;
 use crate::{
     Engine, Fault, Host, Result,
     engine::chat::{Command, Generation, Progress},

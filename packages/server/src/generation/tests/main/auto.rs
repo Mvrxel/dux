@@ -6,6 +6,9 @@ const DELEGATE: &str = r#"data: {"type":"response.output_text.delta","delta":"I 
 data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"custom_tool_call","name":"code","namespace":"dux","status":"completed","call_id":"split","input":"await agent.spawn({task:'Find the cause\\nRead every line.'}); await agent.spawn({task:'Check Safari'}); return tasks.wait()"}]}}
 
 "#;
+const EFFECTS: &str = r#"data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"custom_tool_call","name":"code","namespace":"dux","status":"completed","call_id":"effect","input":"await fs.write('out/result.txt', 'todo'); await fs.edit('out/result.txt', [{oldText:'todo',newText:'done'}]); await shell.exec('cp out/result.txt result.txt'); return (await fs.read('note.txt')).text"}]}}
+
+"#;
 const WRITE: &str = r#"data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"custom_tool_call","name":"code","namespace":"dux","status":"completed","call_id":"effect","input":"await shell.exec('printf done > result.txt'); return (await fs.read('note.txt')).text"}]}}
 
 "#;
@@ -42,7 +45,7 @@ fn helper(requests: &mpsc::Receiver<Request>, first: &str) -> (Request, Request)
 }
 
 #[tokio::test]
-async fn helpers_work_without_approvals_in_the_folder_where_the_request_began() {
+async fn helpers_work_in_the_folder_where_the_request_began_and_each_effect_is_checked() {
     fixture(|home, requests| {
         let client = Client::discover(home).expect("connect");
         assert_eq!(
@@ -71,12 +74,33 @@ async fn helpers_work_without_approvals_in_the_folder_where_the_request_began() 
             .expect("request");
         let first = requests.recv_timeout(WAIT).expect("coordinator");
         assert!(first.body.to_string().contains("Keep sessions alive"));
+        assert!(first.body.to_string().contains("fs.edit(path"));
         first.output.blocking_send(DELEGATE).expect("delegate");
         let (cause, safari) = helper(&requests, "Read every line.");
         client
             .set_folder(main, Some(later.path()))
             .expect("move new work");
-        cause.output.blocking_send(WRITE).expect("run an effect");
+        cause.output.blocking_send(EFFECTS).expect("run an effect");
+        let check = requests.recv_timeout(WAIT).expect("safety check");
+        assert!(!folder.path().join("result.txt").exists());
+        let brief = super::checks::brief(&check);
+        assert_eq!(
+            brief.pointer("/action/input/0"),
+            Some(&json!("cp out/result.txt result.txt"))
+        );
+        assert_eq!(
+            brief.pointer("/user_messages"),
+            Some(&json!(["Fix the Safari login.\nKeep users signed in."]))
+        );
+        assert!(
+            brief
+                .get("untrusted")
+                .is_some_and(|t| t.to_string().contains("Read every line."))
+        );
+        check
+            .output
+            .blocking_send(super::checks::CLEAR)
+            .expect("clear");
         let result = requests.recv_timeout(WAIT).expect("effect finished");
         assert!(
             result.body.to_string().contains("Cookie is dropped"),
@@ -110,7 +134,7 @@ async fn helpers_work_without_approvals_in_the_folder_where_the_request_began() 
             detail
                 .activity
                 .iter()
-                .any(|a| a.text == "shell.exec · printf done > result.txt")
+                .any(|a| a.text == "shell.exec · cp out/result.txt result.txt")
         );
 
         result.output.blocking_send(DONE).expect("first result");

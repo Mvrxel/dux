@@ -57,7 +57,9 @@ pub(super) fn describe(label: &str, live: bool) -> String {
     };
     match name {
         "fs.read" => say("Reading", "Read"),
-        "fs.patch" => say("Editing", "Edited"),
+        "fs.edit" | "fs.patch" => say("Editing", "Edited"),
+        "fs.write" => say("Writing", "Wrote"),
+        "fs.list" => say("Looking in", "Looked in"),
         "fs.glob" => say("Looking for", "Looked for"),
         "fs.search" => say("Searching for", "Searched for"),
         "shell.exec" => say("Running", "Ran"),
@@ -722,7 +724,9 @@ impl Palette {
         }
         let latest = entry
             .activity
-            .last()
+            .iter()
+            // The operation starts after its approval, so it is still the latest work.
+            .rfind(|a| a.kind != ActivityKind::Approved)
             .filter(|_| run.status == Status::Generating)
             .map(|a| a.id);
         let lines = entry
@@ -820,7 +824,9 @@ impl Palette {
             .activity
             .iter()
             .filter(|a| a.kind == ActivityKind::Operation)
-            .filter_map(|a| a.text.strip_prefix("fs.patch · "))
+            .filter_map(|a| a.text.split_once(" · "))
+            .filter(|(name, _)| matches!(*name, "fs.edit" | "fs.write" | "fs.patch"))
+            .map(|(_, path)| path)
             .collect::<Vec<_>>();
         files.sort_unstable();
         files.dedup();
