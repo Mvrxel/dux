@@ -127,8 +127,8 @@ impl Engine {
         };
         let tx = self.db.transaction()?;
         tx.execute(
-            "INSERT INTO code_ops(call_id,name,state) VALUES(?1,?2,?3)",
-            params![call.to_string(), name, state],
+            "INSERT INTO code_ops(call_id,name,state,label) VALUES(?1,?2,?3,?4)",
+            params![call.to_string(), name, state, label],
         )?;
         let id = tx.last_insert_rowid();
         record(&tx, &run, ActivityKind::Operation, label)?;

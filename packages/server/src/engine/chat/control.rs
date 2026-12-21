@@ -1,15 +1,24 @@
-//! Applies steer, cancel and resume to a response, archiving the attempt it replaces.
+//! Applies steer, cancel and resume to a response. An instruction joins running work at its
+//! next step. A new attempt archives the reply it replaces and keeps the saved steps.
 
-use super::{Command, Generation, history::generation};
+use super::{Command, Generation, history::generation, steer};
 use crate::engine::{
-    Engine, Fault, Result, code, events, live, reports, save, spaces, tasks, topics,
+    Engine, Fault, Result, code, events, live, reports, save, spaces, tasks, topics, transcript,
 };
-use dux_protocol::{ActivityKind, Message, Role, Run, RunId, Status};
+use dux_agent::transcript::{CONTINUED, RESTARTED, note};
+use dux_protocol::{ActivityKind, Role, Run, RunId, Status, Steer};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-const MAX_ATTEMPTS: i64 = 32;
+pub(super) const MAX_ATTEMPTS: i64 = 32;
+
+/// Why a run gets a new attempt.
+pub(super) enum Cause<'a> {
+    Steer(&'a str),
+    Resume,
+    Restart,
+}
 
 impl Engine {
     pub(crate) fn control(
@@ -60,6 +69,12 @@ impl Engine {
         }
         ensure_unused(&self.db, &key)?;
         guard_task(&self.db, space, id, &command)?;
+        if let Command::Steer(input) = &command
+            && steer::joins(&self.db, &run)?
+        {
+            let run = self.join(space, run, input, &data, actor)?;
+            return Ok((run, None));
+        }
         check(&run, &command, self.at_capacity())?;
         let attempt = run.chat.as_ref().ok_or(Fault::Missing)?.attempt_id;
         let waiting = matches!(run.status, Status::AwaitingApproval { .. });
@@ -83,7 +98,11 @@ impl Engine {
             cancel(&tx, &mut run)?;
             None
         } else {
-            replace(&tx, &mut run, command)?;
+            let cause = match &command {
+                Command::Steer(input) => Cause::Steer(&input.text),
+                Command::Resume(_) | Command::Cancel(_) => Cause::Resume,
+            };
+            replace(&tx, &mut run, cause)?;
             Some(generation(&tx, space, &run)?)
         };
         save(&tx, &run)?;
@@ -105,6 +124,29 @@ impl Engine {
             old.abort();
         }
         Ok((run, next))
+    }
+
+    /// Hands an instruction to running work, which reads it before its next model call.
+    fn join(
+        &mut self,
+        space: i64,
+        mut run: Run,
+        input: &Steer,
+        data: &str,
+        actor: Option<code::Scope>,
+    ) -> Result<Run> {
+        crate::engine::validate_task(&input.text)?;
+        let tx = self.db.transaction()?;
+        tx.execute(
+            "INSERT INTO chat_commands (request_id,run_id,command) VALUES(?1,?2,?3)",
+            params![input.request_id.to_string(), run.id.0, data],
+        )?;
+        steer::queue(&tx, space, &mut run, &input.text)?;
+        save(&tx, &run)?;
+        let update = ("run.steered", json!({"text":input.text}));
+        record_task(&tx, &run, Some(update), actor)?;
+        tx.commit()?;
+        Ok(run)
     }
 }
 
@@ -281,7 +323,7 @@ fn record_task(
 }
 
 /// Republishes the user messages and restarts the live preview for a new attempt.
-fn refresh_live(db: &Connection, space: i64, run: &Run, restarted: bool) -> Result<()> {
+pub(super) fn refresh_live(db: &Connection, space: i64, run: &Run, restarted: bool) -> Result<()> {
     live::remove(db, run.id)?;
     for m in &run.chat.as_ref().ok_or(Fault::Missing)?.messages {
         if m.role == Role::User {
@@ -294,24 +336,36 @@ fn refresh_live(db: &Connection, space: i64, run: &Run, restarted: bool) -> Resu
     Ok(())
 }
 
-fn replace(db: &Connection, run: &mut Run, command: Command) -> Result<()> {
-    let count: i64 = db.query_row(
+/// Counts the attempts a run already replaced.
+pub(super) fn attempts(db: &Connection, run: RunId) -> Result<i64> {
+    Ok(db.query_row(
         "SELECT COUNT(*) FROM past_attempts WHERE run_id=?1",
-        [run.id.0],
+        [run.0],
         |r| r.get(0),
-    )?;
+    )?)
+}
+
+/// Archives the unfinished reply and prepares the next attempt, which continues from the saved
+/// steps. Without any, it starts from the messages.
+pub(super) fn replace(db: &Connection, run: &mut Run, cause: Cause<'_>) -> Result<()> {
+    let count = attempts(db, run.id)?;
     if count >= MAX_ATTEMPTS - 1 {
         return Err(Fault::Conflict("Start a new task after 32 attempts"));
     }
-    let chat = run.chat.as_mut().ok_or(Fault::Missing)?;
-    let previous = chat.messages.pop().ok_or(Fault::Missing)?;
+    let steps = transcript::steps(db, run.id)?;
+    let mut arrived = steer::take(db, run.id)?;
+    if let Cause::Steer(text) = cause {
+        arrived.push(steer::instruction(run.id, text));
+    }
     let prior = match run.status {
         Status::Generating => "superseded",
         Status::Cancelled => "cancelled",
         Status::Failed => "failed",
-        Status::Interrupted => "interrupted",
+        Status::Interrupted | Status::Queued => "interrupted",
         _ => return Err(Fault::Conflict("This response cannot be replaced")),
     };
+    let chat = run.chat.as_mut().ok_or(Fault::Missing)?;
+    let previous = chat.messages.pop().ok_or(Fault::Missing)?;
     db.execute(
         "INSERT INTO past_attempts(id,run_id,state,reply) VALUES(?1,?2,?3,?4)",
         params![
@@ -321,44 +375,52 @@ fn replace(db: &Connection, run: &mut Run, command: Command) -> Result<()> {
             serde_json::to_string(&previous)?
         ],
     )?;
-    if let Command::Steer(input) = &command {
-        chat.messages.push(Message {
-            id: Uuid::new_v4(),
-            run_id: run.id,
-            reply_to: previous.reply_to,
-            role: Role::User,
-            text: input.text.clone(),
-        });
-    }
-    let target = chat.messages.last().ok_or(Fault::Missing)?.id;
-    chat.messages.push(Message {
-        id: Uuid::new_v4(),
-        run_id: run.id,
-        reply_to: Some(target),
-        role: Role::Assistant,
-        text: String::new(),
-    });
     chat.attempt_id = Uuid::new_v4();
     chat.error = None;
     chat.usage = None;
+    let told = match cause {
+        Cause::Steer(_) => None,
+        Cause::Resume => Some(CONTINUED),
+        Cause::Restart => Some(RESTARTED),
+    };
+    if steps > 0
+        && let Some(text) = told
+    {
+        transcript::append(db, run.id, chat.attempt_id, &[note(text)], None)?;
+    }
+    for message in arrived {
+        if steps > 0 {
+            steer::tell(db, chat.attempt_id, &message)?;
+        }
+        chat.messages.push(message);
+    }
+    steer::answer(run)?;
     run.status = Status::Generating;
-    if let Command::Steer(input) = command {
-        spaces::record(db, run, ActivityKind::Steered, "You", &input.text, None)?;
-        run.history.push("Instruction received".into());
-        let label = format!("Attempt {} replaced", count + 1);
-        spaces::record(db, run, ActivityKind::Superseded, "dux", &label, None)?;
-        run.history.push(label);
+    let from = if steps > 0 {
+        format!(" from step {steps}")
     } else {
-        spaces::record(
-            db,
-            run,
+        String::new()
+    };
+    let (kind, actor, label) = match cause {
+        Cause::Steer(text) => {
+            spaces::record(db, run, ActivityKind::Steered, "You", text, None)?;
+            run.history.push("Instruction received".into());
+            let label = format!("Attempt {} replaced", count + 1);
+            (ActivityKind::Superseded, "dux", label)
+        }
+        Cause::Resume => (
             ActivityKind::Resumed,
             "You",
-            "Response resumed",
-            None,
-        )?;
-        run.history.push("Response resumed".into());
-    }
+            format!("Response resumed{from}"),
+        ),
+        Cause::Restart => (
+            ActivityKind::Resumed,
+            "dux",
+            format!("Continued after a restart{from}"),
+        ),
+    };
+    spaces::record(db, run, kind, actor, &label, None)?;
+    run.history.push(label);
     let label = format!("Started attempt {}", count + 2);
     spaces::record(db, run, ActivityKind::Generating, "dux", &label, None)?;
     run.history.push(label);

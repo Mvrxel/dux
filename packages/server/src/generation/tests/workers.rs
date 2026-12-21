@@ -82,13 +82,15 @@ async fn a_background_agent_can_be_steered_directly_while_its_parent_waits() {
         let approval=match pending.status{Status::AwaitingApproval{approval}=>Some(approval),_=>None}.expect("agent approval");
         assert!(requests.try_recv().is_err());
         client.answer(run.id,Decision{approval,allow:true}).expect("approve");
-        let _first=requests.recv_timeout(WAIT).expect("first worker");
+        let first=requests.recv_timeout(WAIT).expect("first worker");
         let child=*code.runs().expect("child").first().expect("worker ID");
         assert_ne!(child,run.id);
         assert_eq!(client.space(space,None).expect("timeline").entries.len(),1);
         assert_eq!(client.space(space,Some(child)).expect("focus worker").entries.last().map(|e|e.run.id),Some(child));
         client.steer(space,child,Steer::new("Also Safari")).expect("steer");
-        let next=requests.recv_timeout(WAIT).expect("replacement");
+        assert!(requests.try_recv().is_err());
+        first.output.blocking_send(DONE).expect("finish the step");
+        let next=requests.recv_timeout(WAIT).expect("next step");
         assert!(next.body.to_string().contains("Also Safari"));
         next.output.blocking_send(DONE).expect("finish worker");
         let parent=wait(&client,run.id,|r|r.status==Status::Completed);

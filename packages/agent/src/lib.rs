@@ -2,6 +2,7 @@ mod context;
 pub mod review;
 pub mod routing;
 pub mod sources;
+pub mod transcript;
 
 pub use context::{Context, ModelRequest, Skill, Tools};
 use std::fmt;

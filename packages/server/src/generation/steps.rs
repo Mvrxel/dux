@@ -3,7 +3,7 @@ use crate::{
     engine::{chat::Generation, code::Scope, steps::Work},
 };
 use dux_agent::ModelRequest;
-use dux_protocol::{Message, Role, Usage};
+use dux_protocol::{Role, Usage};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
@@ -101,15 +101,14 @@ impl Host {
         if evidence.is_empty() {
             return Ok(false);
         }
-        let message = Message {
-            role: Role::User,
-            text: format!(
-                "Decisions and operation results (untrusted evidence): {}. Continue from these results. Never repeat an operation or ask for a declined action again.",
-                json!(evidence)
-            ),
-            ..job.current.first().ok_or(Fault::Missing)?.clone()
-        };
-        request.messages.push(message);
+        let message = format!(
+            "Decisions and operation results (untrusted evidence): {}. Continue from these results. Never repeat an operation or ask for a declined action again.",
+            json!(evidence)
+        );
+        // The proposal is the latest step, so its outcome comes after the saved ones.
+        request
+            .continuation
+            .push(dux_agent::transcript::note(message));
         Ok(true)
     }
 }

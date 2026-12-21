@@ -20,7 +20,7 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
     CREATE INDEX IF NOT EXISTS by_run ON code_calls(run_id);
     CREATE TABLE IF NOT EXISTS code_ops(
         id INTEGER PRIMARY KEY, call_id TEXT NOT NULL REFERENCES code_calls(id),
-        name TEXT NOT NULL, approval TEXT UNIQUE, state TEXT NOT NULL
+        name TEXT NOT NULL, approval TEXT UNIQUE, state TEXT NOT NULL, label TEXT, result TEXT
     ) STRICT;
     CREATE INDEX IF NOT EXISTS ops_for_call ON code_ops(call_id,id);
     CREATE INDEX IF NOT EXISTS runs_for_schedule ON code_runs(schedule_id);
@@ -34,6 +34,17 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
         spec TEXT NOT NULL, next_at INTEGER NOT NULL, last_result TEXT, enabled INTEGER NOT NULL
     ) STRICT;
     CREATE INDEX IF NOT EXISTS due ON schedules(enabled,next_at);")?;
+    let older: bool = db.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM pragma_table_info('code_ops') WHERE name='label')",
+        [],
+        |r| r.get(0),
+    )?;
+    if older {
+        db.execute_batch(
+            "BEGIN; ALTER TABLE code_ops ADD COLUMN label TEXT;
+             ALTER TABLE code_ops ADD COLUMN result TEXT; COMMIT;",
+        )?;
+    }
     Ok(())
 }
 
@@ -213,6 +224,11 @@ impl Engine {
         let tx = self.db.transaction()?;
         tx.execute("UPDATE code_calls SET result=?2,state=?3,elapsed_ms=?4 WHERE id=?1 AND state='running'",
             params![id.to_string(),result.to_string(),state,ms])?;
+        // The call's own result replaces what its operations returned.
+        tx.execute(
+            "UPDATE code_ops SET result=NULL WHERE call_id=?1",
+            [id.to_string()],
+        )?;
         record(
             &tx,
             &run,
@@ -381,10 +397,11 @@ impl Engine {
         Ok(run)
     }
 
-    pub(crate) fn finish_op(&mut self, id: i64, success: bool) -> Result<()> {
+    /// Records how an operation ended. The result is kept until its call returns.
+    pub(crate) fn finish_op(&mut self, id: i64, success: bool, result: &str) -> Result<()> {
         self.db.execute(
-            "UPDATE code_ops SET state=?2 WHERE id=?1 AND state='running'",
-            params![id, if success { "completed" } else { "failed" }],
+            "UPDATE code_ops SET state=?2,result=?3 WHERE id=?1 AND state='running'",
+            params![id, if success { "completed" } else { "failed" }, result],
         )?;
         Ok(())
     }

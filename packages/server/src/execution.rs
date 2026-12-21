@@ -21,7 +21,7 @@ use crate::{
         code::Scope,
     },
 };
-use dux_agent::ModelRequest;
+use dux_agent::{ModelRequest, review};
 use dux_codemode::{Frame, Job, SOURCE_LIMIT};
 use dux_protocol::Usage;
 use futures_util::future::BoxFuture;
@@ -55,12 +55,35 @@ impl Runtime {
     }
 }
 
+/// Pieces of evidence remembered for later checks in the same run.
+const REMEMBERED: usize = 64;
+
 /// What a run's code has seen and done, kept across calls for the safety check.
 #[derive(Default)]
 pub(crate) struct Trail {
     seen: std::collections::VecDeque<String>,
     /// Tokens the safety check used since the last call.
     pub usage: Option<Usage>,
+}
+
+impl Trail {
+    /// Starts from what the model read in earlier attempts, so continuing never hides where
+    /// its next action came from.
+    pub fn resumed(transcript: &[Value]) -> Self {
+        let mut trail = Self::default();
+        for result in dux_agent::transcript::results(transcript) {
+            trail.keep(result);
+        }
+        trail
+    }
+
+    fn keep(&mut self, evidence: &str) {
+        if self.seen.len() >= REMEMBERED {
+            self.seen.pop_front();
+        }
+        self.seen
+            .push_back(review::clip(evidence, review::EXCERPT).into_owned());
+    }
 }
 
 struct Runner<'a> {

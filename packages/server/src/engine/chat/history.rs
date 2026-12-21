@@ -1,7 +1,7 @@
 //! Loads prior conversation and assembles the generation job a provider runs.
 
 use super::{Generation, Part};
-use crate::engine::{Fault, Result, code, personal, reports, spaces, tasks, topics};
+use crate::engine::{Fault, Result, code, personal, reports, spaces, tasks, topics, transcript};
 use dux_protocol::{Approvals, Message, Role, Run, RunId};
 use rusqlite::{Connection, params};
 
@@ -63,10 +63,11 @@ fn asked(db: &Connection, space: i64, task: i64) -> Result<Vec<Message>> {
 pub(super) fn generation(db: &Connection, space: i64, run: &Run) -> Result<Generation> {
     let chat = run.chat.as_ref().ok_or(Fault::Missing)?;
     let part = part(db, space, run)?;
+    let (transcript, read) = transcript::load(db, run)?;
     let mut current: Vec<Message> = chat
         .messages
         .iter()
-        .filter(|m| m.role == Role::User)
+        .filter(|m| m.role == Role::User && !read.contains(&m.id))
         .cloned()
         .collect();
     let history = if part == Part::Announcer {
@@ -109,5 +110,6 @@ pub(super) fn generation(db: &Connection, space: i64, run: &Run) -> Result<Gener
         skills: chat.skills.clone(),
         history,
         current,
+        transcript,
     })
 }

@@ -5,8 +5,12 @@ mod dispatch;
 use super::{Output, Runner, message};
 use crate::engine::review::Admitted;
 use catalog::BUILTINS;
+use dux_agent::review::clip;
 use serde_json::Value;
 use uuid::Uuid;
+
+/// Bytes of a result kept for the model in case the script around it is interrupted.
+const REPORTED: usize = 4 * 1024;
 
 pub(super) fn argument<T: serde::de::DeserializeOwned>(
     args: &[Value],
@@ -64,9 +68,13 @@ impl Runner<'_> {
             .await;
         self.remember(&name, &args, &result);
         let success = result.is_ok();
+        let returned = match &result {
+            Ok(value) => clip(&value.to_string(), REPORTED).into_owned(),
+            Err(error) => clip(error, REPORTED).into_owned(),
+        };
         self.host
             .engine
-            .call(move |e| e.finish_op(op, success))
+            .call(move |e| e.finish_op(op, success, &returned))
             .await
             .map_err(message)?;
         result

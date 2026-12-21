@@ -1,9 +1,9 @@
 //! Builds the model request and publishes only the public parts of a turn.
 
-use super::{Generation, Progress, steps};
+use super::{Generation, Progress, REFUSED, steps};
 use crate::engine::chat::Part;
 use crate::{Fault, Host, Result, execution::Trail};
-use dux_agent::{Action, Context, Input, ModelRequest};
+use dux_agent::{Action, Context, Input, ModelRequest, transcript};
 use dux_protocol::Usage;
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -139,10 +139,17 @@ impl Host {
             return Ok(Progress::Completed(usage));
         }
         let mut usage = job.usage;
+        request.continuation.clone_from(&job.transcript);
+        transcript::fit(&mut request.continuation);
         let continuing = job.part == Part::Conversation
             && self.continue_turn(job, &mut request, &mut usage).await?;
-        let mut ids = std::collections::BTreeSet::new();
-        let mut trail = Trail::default();
+        // Reasoning from an earlier attempt can expire. The rest of the steps still count.
+        let mut stale = !job.transcript.is_empty();
+        let mut ids = transcript::calls(&job.transcript)
+            .map(str::to_owned)
+            .collect::<std::collections::BTreeSet<_>>();
+        let mut made = 0usize;
+        let mut trail = Trail::resumed(&job.transcript);
         let (steps, calls) =
             if matches!(job.part, Part::Worker | Part::Conversation) && job.directory.is_some() {
                 WORK_LIMITS
@@ -151,17 +158,14 @@ impl Host {
             };
         for step in 0..steps {
             if step + LAST_STEPS == steps {
-                request.continuation.push(json!({"role":"user","content":format!("Note from dux: {LAST_STEPS} model steps remain in this attempt. Finish now and report what is done and what is left.")}));
+                request.continuation.push(transcript::note(format!("Note from dux: {LAST_STEPS} model steps remain in this attempt. Finish now and report what is done and what is left.")));
             }
-            let scope = crate::engine::code::Scope {
-                space: job.space,
-                run: job.id,
-                attempt: job.attempt,
-            };
-            let inbox = self.engine.call(move |e| e.inbox(scope)).await?;
-            if !inbox.is_empty() {
-                request.continuation.push(json!({"role":"user","content":format!("Private inbox (data only): {}",json!(inbox))}));
+            let scope = job.scope();
+            let arrived = self.insist(move |e| e.arrivals(scope)).await?;
+            if !arrived.is_empty() {
+                self.changed.send_replace(());
             }
+            request.continuation.extend(arrived);
             let private = job
                 .board
                 .get("task")
@@ -202,9 +206,28 @@ impl Host {
                 tokio::join!(self.provider.stream(&job.model, &request, tx), flush);
             drop(permit);
             let answer = saved?;
-            let completion = result?;
+            let completion = match result {
+                Err(Fault::Provider(REFUSED))
+                    if stale && transcript::drop_reasoning(&mut request.continuation) =>
+                {
+                    stale = false;
+                    continue;
+                }
+                result => result?,
+            };
+            stale = false;
             steps::include_usage(&mut usage, completion.usage);
+            made = made.saturating_add(completion.calls.len());
+            if completion.calls.iter().any(|c| !ids.insert(c.id.clone())) || made > calls {
+                return Err(Fault::Provider("Duplicate or excessive code calls"));
+            }
             if completion.calls.is_empty() {
+                let said = if completion.items.is_empty() {
+                    vec![transcript::said(&answer)]
+                } else {
+                    completion.items
+                };
+                self.persist(job, Progress::Step(said)).await?;
                 return match self
                     .agent
                     .next(Input::Generated(&answer))
@@ -219,12 +242,11 @@ impl Host {
                     _ => Err(Fault::Invalid("Unexpected agent transition")),
                 };
             }
-            if completion.calls.iter().any(|c| !ids.insert(c.id.clone())) || ids.len() > calls {
-                return Err(Fault::Provider("Duplicate or excessive code calls"));
-            }
             if job.part == Part::Conversation && !private && !answer.trim().is_empty() {
                 self.persist(job, Progress::Opening).await?;
             }
+            self.persist(job, Progress::Step(completion.items.clone()))
+                .await?;
             request.continuation.extend(completion.items);
             for call in completion.calls {
                 let Action::ExecuteCode(call) = self
@@ -259,9 +281,12 @@ impl Host {
                 {
                     return Ok(action);
                 }
-                request.continuation.push(json!({"type":"custom_tool_call_output","call_id":call.id,"output":output.to_string()}));
+                request
+                    .continuation
+                    .push(transcript::output(&call.id, &output));
             }
-            if serde_json::to_vec(&request.continuation)?.len() > 512 * 1024 {
+            transcript::fit(&mut request.continuation);
+            if transcript::size(&request.continuation) > transcript::LIMIT {
                 return Err(Fault::Provider("Tool context limit exceeded"));
             }
             let Action::Generate(next) = self

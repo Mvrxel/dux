@@ -239,7 +239,7 @@ async fn a_background_approval_replaces_the_token_and_survives_switching_and_pin
 }
 
 #[tokio::test]
-async fn restart_refreshes_credentials_and_preserves_a_pinned_selection_without_replaying_work() {
+async fn restart_refreshes_credentials_and_preserves_a_pinned_selection_while_work_continues() {
     restarting_fixture(|home, requests, restart| {
         let client = Client::discover(home).expect("server");
         let space = client.open_space(home, "default").expect("space").id;
@@ -260,15 +260,12 @@ async fn restart_refreshes_credentials_and_preserves_a_pinned_selection_without_
             Ok(Update::Offline)
         ));
         restart.blocking_send(()).expect("restart");
-        reader.until(|p| last(p).status == Status::Interrupted);
-        assert_eq!(reader.page.focus, Some(run.id));
-        assert!(requests.try_recv().is_err());
-        let client = Client::discover(home).expect("restarted server");
-        let new = client
-            .chat(space)
-            .resume(run.id, &Control::new(attempt(&run)))
-            .expect("resume once");
         let _call = requests.recv_timeout(WAIT).expect("new attempt");
+        reader.until(|p| attempt(last(p)) != attempt(&run));
+        assert_eq!(reader.page.focus, Some(run.id));
+        assert!(requests.try_recv().is_err(), "continued only once");
+        let client = Client::discover(home).expect("restarted server");
+        let new = client.show(run.id).expect("continued run");
         reader.until(|p| attempt(last(p)) == attempt(&new));
         client
             .chat(space)

@@ -54,7 +54,7 @@ final answer follows as a second message. A turn has at most one opening.
 Text before later calls stays private, and a silent call adds no message.
 Intermediate tool results and helper responses stay private. The final
 model answer quotes the original user message, even after task promotion.
-An interrupted provider call needs explicit resumption.
+Unfinished work continues from its [saved steps](#saved-steps).
 
 The agent groups recent exchanges by their original questions. A long
 answer contributes its beginning, end and a source ID. The agent reserves
@@ -80,6 +80,30 @@ before execution. Each proposal identifies one file read or one bounded
 helper call. A completed result is retained for the answering model.
 An interrupted operation with an uncertain outcome is never auto-replayed.
 
+## Saved steps
+
+The server saves each model step before running its code, and each result when
+the code returns. A run that stops can go on without repeating finished work.
+
+- **After a server restart** the run continues by itself, up to ten times. After
+  that it waits for **Continue**. Scripts without a model, workflow scripts and
+  external agents stay interrupted, because running them again could repeat an
+  effect. So does work whose steps an older server did not save.
+- **A script that was cut off** is not run again. The model gets the list of its
+  operations with their states and the results that already arrived. It is told
+  to inspect an `uncertain` operation before repeating it. A pending decision is
+  dropped, and the operation asks again if the model still wants it.
+- **An instruction to running work** waits for the current step, then joins
+  before the next model call. If the model finished first, its answer stays and
+  the run takes one more turn. A decision such as `tasks.complete` is set aside.
+  Eight instructions can wait for one run.
+- **Continue** after a stop or failure starts a new attempt from the saved steps.
+  So does the answer to a question that a worker was waiting for.
+
+Old results are shortened when the steps exceed 512 KiB, then the oldest steps
+are left out. A completed run deletes its steps. A stopped run keeps them for
+14 days, and continuing it later starts over.
+
 ## Try it locally
 
 The following example needs a Linux Code Mode worker and no model account.
@@ -95,7 +119,8 @@ In the terminal use **Ctrl+T** to inspect goals, worker IDs and private
 summaries. Use **Ctrl+R** in chat to quote the selected message. To address
 a specific part use `dux message "Which browser?" --model MODEL --reply-to UUID`.
 Use `/focus ID` to inspect a worker, then **Ctrl+R** to change its instructions.
-Steering supersedes pending approvals for that attempt. Cancelling a Task
+Steering joins the worker's next step. If the worker waits for an approval,
+steering withdraws the request and starts a new attempt. Cancelling a Task
 stops its workers. Cancelling a single worker leaves the Task available for
 recovery.
 
@@ -214,9 +239,9 @@ Repeat a dropped request with the original ID and input. Reusing an ID with
 different input or using a stale revision returns 409. Refresh before deciding
 what to do next. Space sequences and per-Task event sequences are independent.
 A slow subscriber can reconnect to a current snapshot and replay Task history.
-A restart recovers pending deliveries and unstarted steps. Interrupted model
-requests and scripts require explicit intervention. Inspect uncertain effects
-before resuming or starting a replacement workflow.
+A restart recovers pending deliveries and unstarted steps, and continues model
+work from its saved steps. Interrupted scripts require explicit intervention.
+Inspect uncertain effects before starting a replacement workflow.
 
 ## Event subscriptions
 
