@@ -1,6 +1,7 @@
 use crate::{Client, Result, check, outbox::Outbox};
 use dux_protocol::{
-    AccountState, Approvals, Entry, PersonalSpace, Profile, Receipt, RunId, Space, Turn,
+    AccountState, Approvals, Entry, Listing, OpenProject, PersonalSpace, Profile, Receipt, RunId,
+    Space, Turn,
 };
 use uuid::Uuid;
 
@@ -74,6 +75,31 @@ impl Client {
         )
     }
 
+    /// Opens a project's first space, or adds a named one to it.
+    pub fn add_project(&self, directory: &std::path::Path, name: Option<&str>) -> Result<Space> {
+        self.post_json(
+            "projects",
+            OpenProject {
+                request_id: Uuid::new_v4(),
+                directory: directory.to_owned(),
+                name: name.map(Into::into),
+            },
+        )
+    }
+
+    /// Lists the folders inside a folder on the server. `~` is the home of its account.
+    pub fn folders(&self, path: &str) -> Result<Listing> {
+        let mut query = String::from("folders?path=");
+        for byte in path.bytes() {
+            if byte.is_ascii_alphanumeric() || b"/-_.~".contains(&byte) {
+                query.push(char::from(byte));
+            } else {
+                query.push_str(&format!("%{byte:02X}"));
+            }
+        }
+        self.get_json(&query)
+    }
+
     /// One run and its recent activity, including a helper's private work.
     pub fn entry(&self, space: i64, id: RunId) -> Result<Entry> {
         self.get_json(&format!("spaces/{space}/runs/{id}"))
@@ -94,13 +120,36 @@ impl Client {
     pub fn personal_space(&self, name: &str) -> Result<Space> {
         let profile = self.verified_profile()?;
         let view = self.home(profile.main_space_id)?;
-        if let Some(space) = view
+        let mut found = view
             .spaces
             .into_iter()
-            .find(|space| space.name.eq_ignore_ascii_case(name))
-        {
-            return Ok(space);
+            .filter(|space| space.name.eq_ignore_ascii_case(name));
+        if let Some(space) = found.next() {
+            if found.next().is_none() {
+                return Ok(space);
+            }
+            // Projects can reuse a name. The space outside every project wins.
+            return self
+                .space(profile.main_space_id, None)?
+                .spaces
+                .into_iter()
+                .find(|s| s.folder.is_none() && s.name.eq_ignore_ascii_case(name))
+                .map(|s| Space {
+                    id: s.id,
+                    name: s.name,
+                })
+                .ok_or_else(|| {
+                    format!(
+                        "Several projects have a space called “{name}”. Open it in the desktop app."
+                    )
+                    .into()
+                });
         }
+        self.create_space(name)
+    }
+
+    /// Creates a personal space outside every project.
+    pub fn create_space(&self, name: &str) -> Result<Space> {
         self.post_json(
             "spaces",
             PersonalSpace {

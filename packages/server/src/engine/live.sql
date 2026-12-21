@@ -50,17 +50,22 @@ CREATE TABLE IF NOT EXISTS work_heads(
 INSERT OR IGNORE INTO work_heads(space) SELECT id FROM spaces;
 CREATE TEMP TRIGGER work_space AFTER INSERT ON spaces BEGIN
     INSERT INTO work_heads(space) VALUES(NEW.id);
+    UPDATE work_heads SET revision=revision+1 WHERE NEW.directory IS NULL
+        AND space!=NEW.id AND space IN (SELECT id FROM spaces WHERE directory IS NULL);
 END;
 CREATE TEMP TRIGGER work_activity AFTER INSERT ON activity BEGIN
     UPDATE work_heads SET revision=revision+1,
         tasks=tasks+EXISTS(SELECT 1 FROM members WHERE run=NEW.run_id)
         WHERE space=(SELECT space_id FROM space_runs WHERE run_id=NEW.run_id);
 END;
+-- Every personal conversation lists the others under their folders.
 CREATE TEMP TRIGGER work_folder AFTER INSERT ON folders BEGIN
-    UPDATE work_heads SET revision=revision+1 WHERE space=NEW.space;
+    UPDATE work_heads SET revision=revision+1
+        WHERE space IN (SELECT id FROM spaces WHERE directory IS NULL);
 END;
 CREATE TEMP TRIGGER work_folder_removed AFTER DELETE ON folders BEGIN
-    UPDATE work_heads SET revision=revision+1 WHERE space=OLD.space;
+    UPDATE work_heads SET revision=revision+1
+        WHERE space IN (SELECT id FROM spaces WHERE directory IS NULL);
 END;
 CREATE TEMP TRIGGER work_state AFTER UPDATE OF snapshot ON runs
 WHEN OLD.state!=NEW.state BEGIN

@@ -121,6 +121,20 @@ fn paired_devices_are_scoped_revocable_and_pinned_across_restarts() {
             .expect("folder")
             .status()
     };
+    let browse = |agent: &ureq::Agent| {
+        agent
+            .get(url(port, "folders?path=/"))
+            .call()
+            .expect("browse")
+            .status()
+    };
+    let project = |agent: &ureq::Agent| {
+        agent
+            .post(url(port, "projects"))
+            .send_json(json!({"request_id":Uuid::new_v4(),"directory":root.path(),"name":null}))
+            .expect("project")
+            .status()
+    };
     let control = |agent: &ureq::Agent, action: &str| {
         agent
             .post(url(port, &format!("spaces/1/tasks/9/{action}")))
@@ -137,7 +151,11 @@ fn paired_devices_are_scoped_revocable_and_pinned_across_restarts() {
     for agent in [&reader, &worker] {
         assert_eq!(ask(agent), 403);
         assert_eq!(folder(agent), 403);
+        assert_eq!(browse(agent), 403);
+        assert_eq!(project(agent), 403);
     }
+    assert_eq!(browse(&approver), 200);
+    assert_eq!(project(&approver), 200);
     assert_eq!(folder(&approver), 200);
     assert_eq!(ask(&approver), 200);
     assert_eq!(turn(&worker), 409);
