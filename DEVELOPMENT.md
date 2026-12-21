@@ -142,14 +142,22 @@ return to your draft.
 - **Settings** lets you choose a folder, approvals, a model and a theme. **System** follows changes
   to your desktop appearance by default. Choose **Light** or **Dark** to
   override it. The choice is saved in your local dux profile.
-- **Settings** also shows the space's routines and
-  recent topics when available. Token counts cover the displayed runs with
-  reported usage. They do not measure your remaining subscription allowance.
+- **Settings** also shows recent topics when available. Token counts cover the
+  displayed runs with reported usage. They do not measure your remaining
+  subscription allowance.
 - **Work** lists server tasks by goal and standalone runs in the current
   view. Search filters this list. Choose a row to see a task summary or
   a run's history.
-- Expand **Everything that happened** in a task to see its recent events and
-  workflow steps. Select a helper to open its run.
+- A workflow shows one bar per step. Open it to see which steps depend on each
+  other, what each one is doing and what it returned.
+- **Automations**, beside **Work**, lists saved workflows, schedules, reactions to
+  events and what dux can reuse, with how the latest use went. Ask dux in the
+  conversation to add, change or remove one. A Space needs a folder first.
+- **Needs you** in the sidebar collects decisions and paused work from every Space.
+- While the panel is closed, up to two lines above the message box show paused
+  and running work.
+- Expand **Technical log** in a task to see its recent events. Select a helper
+  or a step to open its run.
 
 Project windows start in **Local** mode. Try the sample handoff or type a goal.
 Press **Enter** to send and **Shift+Enter** for a new line. Use the arrow on
@@ -485,7 +493,8 @@ dux runs
 dux unschedule SCHEDULE_ID
 ```
 
-Schedules pin a private version. Cron uses five fields and defaults to UTC.
+Schedules pin a private version. Add `--workflow` to schedule a saved workflow
+such as `checks@1`. Cron uses five fields and defaults to UTC.
 The server must be running. Missed ticks coalesce into one run when the server
 returns. A schedule cannot overlap itself. The default `on_failure` posts a
 failed run to chat. `on_change` shows the first result and subsequent changes.

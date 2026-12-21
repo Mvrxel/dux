@@ -1,4 +1,4 @@
-use super::{Engine, Fault, Result, code::Scope, events, tasks};
+use super::{Engine, Fault, Result, automations, code::Scope, events, tasks};
 use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::json;
@@ -84,6 +84,15 @@ impl Engine {
         let affected=tx.prepare("UPDATE checks SET result=?6 WHERE connector=?1 AND repository=?2 AND revision=?3 AND build=?4 AND result IS NULL
             AND task IN (SELECT id FROM tasks WHERE space=?5 AND state IN ('active','waiting','blocked')) RETURNING task")?
             .query_map(params![name,report.repository,report.revision,report.build,space,report.status],|r|r.get::<_,i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        automations::check(
+            &tx,
+            space,
+            &affected,
+            &format!("{name}:{id}"),
+            &report.status,
+            json!({"connector":name,"repository":report.repository,"revision":report.revision,
+                "build":report.build,"status":report.status}),
+        )?;
         for task in affected {
             events::emit(
                 &tx,

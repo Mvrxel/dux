@@ -96,6 +96,11 @@ impl Host {
             request.instructions.push('\n');
             request.instructions.push_str(dux_agent::ORCHESTRATION);
         }
+        let leads = coordination && board.pointer("/task/coordinator") == Some(&json!(job.id));
+        if job.directory.is_some() && (leads || job.part == Part::Conversation) {
+            request.instructions.push_str("\n\n");
+            request.instructions.push_str(dux_agent::AUTOMATIONS);
+        }
         Ok(request)
     }
 

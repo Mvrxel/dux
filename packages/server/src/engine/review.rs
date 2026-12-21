@@ -204,10 +204,11 @@ impl Engine {
         let mut said = self
             .db
             .prepare(
-                "SELECT message->>'text' FROM parts WHERE id=(
+                "SELECT message->>'text' FROM parts WHERE (id=(
                     SELECT t.origin FROM members m JOIN tasks t ON t.id=m.task WHERE m.run=?2)
                  OR rowid IN (SELECT rowid FROM parts WHERE space=?1 AND message->>'role'='user'
-                    ORDER BY rowid DESC LIMIT 6) ORDER BY rowid",
+                    AND id NOT IN (SELECT part FROM quiet) ORDER BY rowid DESC LIMIT 6))
+                 AND id NOT IN (SELECT part FROM quiet) ORDER BY rowid",
             )?
             .query_map(params![scope.space, run.id.0], |r| r.get(0))?
             .collect::<rusqlite::Result<Vec<String>>>()?;

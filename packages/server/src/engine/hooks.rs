@@ -1,4 +1,4 @@
-use super::{Engine, Fault, Result, code::Scope, events, tasks};
+use super::{Engine, Fault, Result, automations::Trigger, code::Scope, events, tasks};
 use dux_protocol::TaskEvent;
 use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
@@ -9,7 +9,10 @@ use uuid::Uuid;
 #[serde(deny_unknown_fields)]
 pub(crate) struct Subscription {
     event: String,
-    script: String,
+    script: Option<String>,
+    /// Starts this workflow directly, without a decision script.
+    workflow: Option<String>,
+    outcome: Option<String>,
     scope: Option<String>,
     #[serde(rename = "allowScript")]
     allowed: Option<String>,
@@ -23,10 +26,6 @@ pub(crate) struct Delivery {
 impl Engine {
     pub(crate) fn subscribe(&mut self, scope: Scope, input: Subscription) -> Result<Uuid> {
         self.active(scope)?;
-        self.source(scope.space, &input.script)?;
-        if let Some(script) = &input.allowed {
-            self.source(scope.space, script)?;
-        }
         if !matches!(
             input.event.as_str(),
             "agent.settled"
@@ -46,13 +45,39 @@ impl Engine {
             "space" => None,
             _ => return Err(Fault::Invalid("Expected task or space scope")),
         };
+        let script = match (input.script, input.workflow) {
+            (Some(script), None) if input.outcome.is_none() => script,
+            (None, Some(workflow)) if input.allowed.is_none() => {
+                return self.add_trigger(
+                    scope,
+                    Trigger {
+                        event: input.event,
+                        outcome: input.outcome,
+                        workflow,
+                        task,
+                    },
+                );
+            }
+            _ => {
+                return Err(Fault::Invalid(
+                    "Supply a workflow with an optional outcome, or a script with an optional allowScript",
+                ));
+            }
+        };
+        self.source(scope.space, &script)?;
+        if let Some(script) = &input.allowed {
+            self.source(scope.space, script)?;
+        }
         let id = Uuid::new_v4();
         if self.db.execute("INSERT INTO hooks SELECT ?1,?2,?3,?4,?5,?6 WHERE (SELECT count(*) FROM hooks WHERE space=?2)<32",
-            params![id.to_string(),scope.space,task,input.event,input.script,input.allowed])?==0{return Err(Fault::Busy)}
+            params![id.to_string(),scope.space,task,input.event,script,input.allowed])?==0{return Err(Fault::Busy)}
         Ok(id)
     }
     pub(crate) fn unsubscribe(&mut self, scope: Scope, id: Uuid) -> Result<()> {
         self.active(scope)?;
+        if self.remove_trigger(scope, id)? {
+            return Ok(());
+        }
         let tx = self.db.transaction()?;
         if tx.execute("DELETE FROM hooks WHERE space=?1 AND id=?2 AND (task IS NULL OR task IN (SELECT id FROM tasks WHERE owner=?3))",params![scope.space,id.to_string(),scope.run.0])?==0{return Err(Fault::Missing)}
         tx.execute(

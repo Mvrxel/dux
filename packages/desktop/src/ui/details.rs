@@ -267,7 +267,6 @@ impl Palette {
         match &s.inspection {
             Some(Ok(Inspection::Details {
                 topics,
-                routines,
                 projects,
                 approvals,
                 mode,
@@ -293,28 +292,6 @@ impl Palette {
                                 .on_press(move |s: &mut State| {
                                     s.post(Command::Browse(space, Some(id)))
                                 }),
-                        );
-                    }
-                }
-                if !routines.is_empty() {
-                    details = details.child(self.note("Routines").pl(5.0));
-                    for routine in routines {
-                        let schedule = &routine.schedule;
-                        details = details.child(
-                            col()
-                                .w_full()
-                                .gap(4.0)
-                                .padding(12.0)
-                                .radius(10.0)
-                                .fill(self.surface)
-                                .child(self.label(&schedule.script).truncate())
-                                .child(
-                                    self.note(&format!(
-                                        "{} · {}",
-                                        schedule.cron, schedule.timezone
-                                    ))
-                                    .wrap_anywhere(),
-                                ),
                         );
                     }
                 }

@@ -276,6 +276,7 @@ impl Engine {
             messages: super::topics::recent(db, id, 0)?,
             tasks: self.tasks(id)?,
             folder: folder(db, id)?,
+            needs_you: super::automations::needs_you(db, id)?,
             space,
             names: spaces.iter().map(|s| s.name.clone()).collect(),
             spaces,
