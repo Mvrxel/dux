@@ -323,7 +323,7 @@ pub(super) fn board(db: &Connection, space: i64, run: &Run) -> Result<Value> {
     if !active.is_empty() {
         data.insert("objectives".into(), json!(active));
     }
-    let mut stmt=db.prepare("SELECT id,task FROM runs JOIN space_runs ON id=run_id WHERE space_id=?1 AND id<?2 AND workflow='chat' AND state IN ('generating','awaiting_approval') ORDER BY id DESC LIMIT 4")?;
+    let mut stmt=db.prepare("SELECT id,task FROM runs INDEXED BY runs_by_state CROSS JOIN space_runs ON id=run_id WHERE space_id=?1 AND id<?2 AND workflow='chat' AND state IN ('generating','awaiting_approval') ORDER BY id DESC LIMIT 4")?;
     let pending = stmt
         .query_map(params![space, run.id.0], |r| {
             Ok(json!({"run":r.get::<_,i64>(0)?,"instruction":r.get::<_,String>(1)?}))

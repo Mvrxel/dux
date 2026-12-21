@@ -1,5 +1,12 @@
 use super::*;
 use dux_protocol::{ActivityKind, Control, Decision, Entry, Message, Role, Status, workflow};
+use rune::{GrowthSpec, Spring};
+
+/// Rows take their new height at once, so the newest words are never cut off below the view.
+const ROWS: GrowthSpec = GrowthSpec {
+    spring: Spring::NONE,
+    edge: rune::edge::FEATHER,
+};
 
 impl Palette {
     pub(super) fn messages(&self, s: &State, width: f32, reduced: bool) -> El {
@@ -17,7 +24,9 @@ impl Palette {
             );
         }
         if s.personal && s.page.focus.is_none() {
-            list = self.timeline(s, list.gap(16.0), room, reduced);
+            // Only messages near the view are laid out, so a long chat draws like a new one.
+            let rows = list.key("rows").gap(16.0).growth(ROWS).virtualize(120.0);
+            list = self.timeline(s, rows, room, reduced);
         } else {
             for entry in &s.page.entries {
                 list = list.child(self.conversation(s, entry, room, reduced));
@@ -73,7 +82,10 @@ impl Palette {
                 );
             }
             let text = &message.text;
-            list = list.child(self.public_message(workflow::CHAT, message, text, width));
+            list = list.child(
+                self.public_message(workflow::CHAT, message, text, width)
+                    .arrives_whole(),
+            );
             last = Some(message);
         }
         for entry in &s.page.entries {
@@ -82,7 +94,7 @@ impl Palette {
                 continue;
             }
             if let Some(live) = self.live(entry, width, reduced) {
-                list = list.child(live);
+                list = list.child(live.arrives_whole());
             }
             if let Some(reason) = run.chat.as_ref().and_then(|chat| chat.error.as_ref()) {
                 list = list.child(self.warning(reason));
@@ -131,7 +143,7 @@ impl Palette {
                 tx.focus("composer", false);
             });
         let line = row()
-            .mb(if message.role == Role::User {
+            .pb(if message.role == Role::User {
                 14.0
             } else {
                 0.0

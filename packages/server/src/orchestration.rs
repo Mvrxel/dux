@@ -143,63 +143,49 @@ async fn launch(
 }
 
 impl Host {
-    pub(crate) async fn coordinate(self) {
-        let mut stop = self.shutdown.subscribe();
-        let mut updates = self.changed.subscribe();
-        let mut interval = tokio::time::interval(Duration::from_secs(1));
-        loop {
-            tokio::select! {
-                _=stop.wait_for(|done|*done)=>break,
-                _=updates.changed()=>{},
-                _=interval.tick()=>{},
-            }
-            for _ in 0..8 {
-                let dispatch = self.dispatcher();
-                let changed = self.changed.clone();
-                let next = self
-                    .engine
-                    .call(move |e| {
-                        if let Some(job) = e.ready()? {
-                            dispatch(e, Some(job));
-                            changed.send_replace(());
-                            return Ok(true);
-                        }
-                        Ok(false)
-                    })
-                    .await;
-                match next {
-                    Ok(true) => (),
-                    Ok(false) | Err(Fault::Busy) => break,
-                    Err(error) => {
-                        eprintln!("Cannot advance task: {error:?}");
-                        break;
-                    }
-                }
-            }
-        }
-    }
-}
-
-impl Host {
-    pub(crate) async fn deliver(self) {
+    /// Runs `step` after every change, and each second for work that comes due by the clock.
+    pub(crate) async fn watch<F: Future<Output = Result<()>>>(self, step: impl Fn(Self) -> F) {
         let mut stop = self.shutdown.subscribe();
         let mut changes = self.changed.subscribe();
-        let mut interval = tokio::time::interval(Duration::from_secs(1));
+        let mut clock = tokio::time::interval(Duration::from_secs(1));
         loop {
             tokio::select! {
                 _=stop.wait_for(|done|*done)=>break,
                 _=changes.changed()=>{},
-                _=interval.tick()=>{},
+                _=clock.tick()=>{},
             }
-            if let Err(error) = self.process_delivery().await
+            if let Err(error) = step(self.clone()).await
                 && !matches!(error, Fault::Busy)
             {
-                eprintln!("Delivery interrupted: {error:?}")
+                eprintln!("Cannot advance background work: {error:?}")
             }
         }
     }
 
-    async fn process_delivery(&self) -> crate::Result<()> {
+    pub(crate) async fn coordinate(self) -> Result<()> {
+        for _ in 0..8 {
+            let dispatch = self.dispatcher();
+            let changed = self.changed.clone();
+            let started = self
+                .engine
+                .call(move |e| {
+                    let job = e.ready()?;
+                    let started = job.is_some();
+                    if started {
+                        dispatch(e, job);
+                        changed.send_replace(());
+                    }
+                    Ok(started)
+                })
+                .await?;
+            if !started {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn deliver(self) -> Result<()> {
         let changed = self.changed.clone();
         let next = self
             .engine

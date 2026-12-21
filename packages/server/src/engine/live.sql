@@ -17,7 +17,12 @@ CREATE TABLE IF NOT EXISTS live_previews(
     message TEXT NOT NULL
 ) STRICT;
 CREATE INDEX IF NOT EXISTS previews_by_space ON live_previews(space,key);
-CREATE INDEX IF NOT EXISTS approvals ON runs(id) WHERE state='awaiting_approval';
+-- One index on runs(state,id) replaced these.
+DROP INDEX IF EXISTS approvals;
+DROP INDEX IF EXISTS queued_turns;
+-- Streamed text is committed without waiting for the disk, so a power loss can drop its end.
+-- A client that already saw it must not resume from positions the server will reuse.
+UPDATE live_heads SET epoch=lower(hex(randomblob(16))) WHERE space IN (SELECT space FROM live_previews);
 CREATE TEMP TRIGGER live_space AFTER INSERT ON spaces BEGIN
     INSERT INTO live_heads(space) VALUES(NEW.id);
     UPDATE live_heads SET seq=seq+1
@@ -32,7 +37,7 @@ BEGIN
     UPDATE live_heads SET seq=seq+1 WHERE space=(SELECT space_id FROM space_runs WHERE run_id=NEW.id);
     INSERT INTO live_changes
         SELECT space,seq,json_object('needs_input',(
-            SELECT count(*) FROM runs r INDEXED BY approvals CROSS JOIN space_runs s
+            SELECT count(*) FROM runs r INDEXED BY runs_by_state CROSS JOIN space_runs s
             WHERE r.state='awaiting_approval' AND r.id=s.run_id AND s.space_id=space))
         FROM live_heads WHERE space=(SELECT space_id FROM space_runs WHERE run_id=NEW.id);
 END;

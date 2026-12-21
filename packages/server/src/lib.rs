@@ -144,9 +144,9 @@ async fn run_server(
     } else {
         None
     };
-    let deliveries = tokio::spawn(host.clone().deliver());
-    let coordinator = tokio::spawn(host.clone().coordinate());
-    let scheduler = tokio::spawn(host.clone().schedule_loop());
+    let deliveries = tokio::spawn(host.clone().watch(Host::deliver));
+    let coordinator = tokio::spawn(host.clone().watch(Host::coordinate));
+    let scheduler = tokio::spawn(host.clone().watch(Host::start_due));
     let app = routes::routes(host.clone(), accounts);
     let admin = devices::start(
         home,

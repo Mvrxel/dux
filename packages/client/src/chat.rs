@@ -16,7 +16,7 @@ impl Client {
 }
 
 impl Chat<'_> {
-    /// Returns as soon as the server persists the task. Use follow_space for the reply.
+    /// Returns as soon as the server persists the task. The live view carries the reply.
     pub fn send(&self, input: &Prompt) -> Result<Run> {
         self.client
             .post_json(&format!("spaces/{}/messages", self.space), input)

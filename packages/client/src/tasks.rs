@@ -42,15 +42,6 @@ impl Tasks<'_> {
         self.client
             .get_json(&self.path(&format!("tasks/{id}/history?after={after}")))
     }
-    pub fn follow(
-        &self,
-        id: i64,
-        update: impl FnMut(Task) -> Result<()>,
-        stop: impl FnMut() -> bool,
-    ) -> Result<()> {
-        self.client
-            .stream(&self.path(&format!("tasks/{id}/events")), update, stop)
-    }
     pub fn steer(&self, id: i64, command: &TaskControl) -> Result<Task> {
         self.client
             .post_json(&self.path(&format!("tasks/{id}/steer")), command)
