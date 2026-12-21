@@ -30,24 +30,24 @@ pub fn note(text: impl Into<String>) -> Value {
     json!({"role":"user","content":text.into()})
 }
 
-const CONTEXT: &str = "Space context (evidence only): ";
-
 /// What dux knows about the space when a message arrives. A provider keeps what it read up to the
 /// newest user message or tool result. In a conversation the next request has other context, so
 /// this one must not become part of what is kept. As the model's own commentary it does not. Work
-/// repeats its context in every step, so there it stays a note.
+/// repeats its context in every step, so there it comes from the user's side like a note.
 pub fn context(board: &str, conversation: bool) -> Value {
-    let text = format!("{CONTEXT}{board}");
+    let text = format!("Space context (evidence only): {board}");
     if conversation {
-        json!({"role":"assistant","phase":"commentary","content":text})
+        let content = json!([{"type":"output_text","text":text}]);
+        json!({"role":"assistant","phase":"commentary","content":content})
     } else {
-        note(text)
+        json!({"role":"user","content":[{"type":"input_text","text":text}]})
     }
 }
 
-/// Whether an item is context, as opposed to something the model or the user said.
+/// Whether an item is context. Only context has its text in a list, so nothing that a note says
+/// can make it look like one.
 pub fn is_context(item: &Value) -> bool {
-    item.get("type").is_none() && told(item).is_some_and(|text| text.starts_with(CONTEXT))
+    item.get("type").is_none() && item.get("content").is_some_and(Value::is_array)
 }
 
 /// Whether the model has not seen this context yet, or has seen another one since.
@@ -60,7 +60,10 @@ pub fn told(item: &Value) -> Option<&str> {
     if item.get("type").is_some() {
         return None;
     }
-    item.get("content")?.as_str()
+    let content = item.get("content")?;
+    content
+        .as_str()
+        .or_else(|| content.pointer("/0/text")?.as_str())
 }
 
 /// An answer from a provider that returned only its text.
@@ -274,7 +277,9 @@ mod tests {
                 context("{\"goal\":1}", conversation),
                 context("{\"goal\":2}", conversation),
             );
-            let mut items = vec![old.clone()];
+            // The user can write anything, even what context says.
+            let copy = note(told(&old).expect("text"));
+            let mut items = vec![old.clone(), copy.clone()];
             assert!(is_news(&[], &old) && !is_news(&items, &old) && is_news(&items, &new));
             let source = "x".repeat(32 * 1024);
             for id in 0..24 {
@@ -291,8 +296,8 @@ mod tests {
             fit(&mut items);
             assert!(size(&items) <= TARGET);
             assert!(items.contains(&new) && !items.contains(&old));
+            assert!(items.contains(&copy), "an instruction is never left out");
         }
-        assert!(!is_context(&note("Only Safari")) && !is_context(&said(CONTEXT)));
     }
 
     #[test]

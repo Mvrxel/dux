@@ -11,11 +11,12 @@ CREATE TABLE IF NOT EXISTS turns (
  opening TEXT UNIQUE REFERENCES parts(id) DEFERRABLE INITIALLY DEFERRED
 ) STRICT;
 
--- Where the history of a conversation begins, and the message that moved it there. An older run
--- that continues reads the history as it was.
+-- Where the history of a conversation begins, for runs that read it up to `since` or further. Each
+-- cut adds a row, so an older run that continues reads the history as it was.
 CREATE TABLE IF NOT EXISTS windows (
- space INTEGER PRIMARY KEY REFERENCES spaces(id), start INTEGER NOT NULL, since INTEGER NOT NULL
-) STRICT;
+ space INTEGER NOT NULL REFERENCES spaces(id), since INTEGER NOT NULL, start INTEGER NOT NULL,
+ PRIMARY KEY(space,since)
+) STRICT, WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS project_links (
  space INTEGER NOT NULL REFERENCES spaces(id), project INTEGER NOT NULL REFERENCES spaces(id),
  grant_id TEXT NOT NULL UNIQUE, PRIMARY KEY(space,project)

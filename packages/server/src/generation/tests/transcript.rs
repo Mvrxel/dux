@@ -252,7 +252,7 @@ async fn an_instruction_waits_for_the_running_script_and_joins_the_next_step() {
             .iter()
             .skip_while(|item| item.get("type") != Some(&json!("custom_tool_call_output")))
             .skip(1)
-            .filter_map(|item| item.get("content")?.as_str())
+            .filter_map(dux_agent::transcript::told)
             .collect::<Vec<_>>();
         let [refused, instruction, context] = <&[&str; 3]>::try_from(after.as_slice())
             .expect("two notes and the task as it is now");

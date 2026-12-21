@@ -21,7 +21,8 @@ fn history(db: &Connection, space: i64, id: RunId) -> Result<Vec<Vec<Message>>> 
     )?;
     let start: i64 = db
         .query_row(
-            "SELECT start FROM windows WHERE space=?1 AND since<=?2",
+            "SELECT start FROM windows WHERE space=?1 AND since<=?2
+             ORDER BY since DESC LIMIT 1",
             [space, boundary],
             |r| r.get(0),
         )
@@ -61,9 +62,8 @@ fn history(db: &Connection, space: i64, id: RunId) -> Result<Vec<Vec<Message>>> 
             .and_then(|turn| rows.get(&turn.first()?.id))
             .ok_or(Fault::Missing)?;
         db.execute(
-            "INSERT INTO windows VALUES(?1,?2,?3) ON CONFLICT(space) DO UPDATE
-             SET start=excluded.start,since=excluded.since WHERE excluded.since>since",
-            params![space, first, boundary],
+            "INSERT OR REPLACE INTO windows VALUES(?1,?2,?3)",
+            params![space, boundary, first],
         )?;
     }
     Ok(exchanges)
@@ -144,6 +144,7 @@ mod tests {
             .main_space_id;
         let waiting = start(&mut engine, space, "Wait for this".into());
         let mut last: Vec<Vec<Message>> = Vec::new();
+        let mut seen = Vec::new();
         let mut cuts = 0;
         for n in 0..150 {
             let job = start(&mut engine, space, format!("Message {n}"));
@@ -155,9 +156,8 @@ mod tests {
             if !job.history.starts_with(&last) {
                 cuts += 1;
             }
-            let again = history(&engine.db, space, job.id).expect("same run later");
-            assert_eq!(again, job.history);
             last.clone_from(&job.history);
+            seen.push((job.id, job.history.clone()));
             answer(&mut engine, &job);
         }
         assert!((2..=6).contains(&cuts), "{cuts} new beginnings");
@@ -167,20 +167,9 @@ mod tests {
                 .is_empty(),
             "nothing came before the first message"
         );
-        let middle: i64 = engine
-            .db
-            .query_row(
-                "SELECT run FROM parts WHERE message->>'text'='Message 40'",
-                [],
-                |r| r.get(0),
-            )
-            .expect("an older run");
-        let older = history(&engine.db, space, RunId(middle)).expect("its history");
-        let text = |m: Option<&Message>| m.map(|m| m.text.clone());
-        assert_eq!(
-            text(older.last().and_then(|turn| turn.first())).as_deref(),
-            Some("Message 39")
-        );
-        assert!(older.iter().flatten().count() >= 64);
+        for (run, then) in seen {
+            let now = history(&engine.db, space, run).expect("a run that continues");
+            assert_eq!(now, then, "every run reads what it read at first");
+        }
     }
 }
