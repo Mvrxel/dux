@@ -1,4 +1,4 @@
-use super::*;
+use super::{auto::hand_over, *};
 use dux_protocol::Approvals;
 
 pub(super) const CLEAR: &str = r#"data: {"type":"response.output_text.delta","delta":"{\"decision\":\"clear\"}"}
@@ -17,6 +17,11 @@ data: {"type":"response.completed","response":{"status":"completed"}}
 
 "#;
 const READ_AND_RUN: &str = r#"data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"custom_tool_call","name":"code","namespace":"dux","status":"completed","call_id":"effect","input":"await fs.read('note.txt'); return (await shell.exec('printf x >> result.txt')).code"}]}}
+
+"#;
+
+/// Ends a coordinator's turn without a message to the user.
+const FINISHED: &str = r#"data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":42,"output_tokens":2},"output":[{"type":"custom_tool_call","name":"code","namespace":"dux","status":"completed","call_id":"finish","input":"return tasks.complete({summary:'Done'})"}]}}
 
 "#;
 
@@ -55,21 +60,17 @@ impl Work {
         client
             .set_folder(space, Some(folder.path()))
             .expect("choose a folder");
-        let turn = client
-            .turn(space, &Turn::new("Summarize the note"))
-            .expect("send");
-        requests
-            .recv_timeout(WAIT)
-            .expect("model")
-            .output
-            .blocking_send(script)
-            .expect("use code");
+        let (_, coordinator) = hand_over(&client, requests, "Summarize the note");
+        let task = client.tasks(space).list().expect("tasks").remove(0);
+        let run = task.coordinator.expect("coordinator");
+        let attempt = attempt(&client.show(run).expect("run"));
+        coordinator.output.blocking_send(script).expect("use code");
         Self {
             client,
             folder,
             space,
-            run: turn.run_id,
-            attempt: turn.attempt_id,
+            run,
+            attempt,
         }
     }
 
@@ -89,7 +90,7 @@ impl Work {
         let next = requests.recv_timeout(WAIT).expect("continue");
         assert!(next.body.to_string().contains("custom_tool_call_output"));
         assert_eq!(self.ran(), ran);
-        next.output.blocking_send(DONE).expect("answer");
+        next.output.blocking_send(FINISHED).expect("finish");
         wait(&self.client, self.run, |r| r.status == Status::Completed)
     }
 
@@ -233,7 +234,7 @@ async fn routine_work_and_full_access_run_without_a_check() {
             "{}",
             next.body
         );
-        next.output.blocking_send(DONE).expect("answer");
+        next.output.blocking_send(FINISHED).expect("finish");
         wait(&work.client, work.run, |r| r.status == Status::Completed);
 
         work.client.set_approvals(Approvals::Full).expect("full");

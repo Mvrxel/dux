@@ -59,6 +59,21 @@ pub(super) fn queue(db: &Connection, space: i64, run: &mut Run, text: &str) -> R
     Ok(())
 }
 
+/// Hands an instruction to a run that reads them between steps. Returns whether it does.
+pub(in crate::engine) fn instruct(db: &Connection, id: RunId, text: &str) -> Result<bool> {
+    let snapshot: String = db.query_row("SELECT snapshot FROM runs WHERE id=?1", [id.0], |r| {
+        r.get(0)
+    })?;
+    let mut run: Run = serde_json::from_str(&snapshot)?;
+    if !joins(db, &run)? {
+        return Ok(false);
+    }
+    let space = spaces::owner(db, id)?.ok_or(Fault::Missing)?;
+    queue(db, space, &mut run, text)?;
+    save(db, &run)?;
+    Ok(true)
+}
+
 pub(super) fn instruction(run: RunId, text: &str) -> Message {
     Message {
         id: Uuid::new_v4(),

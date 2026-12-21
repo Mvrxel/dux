@@ -45,7 +45,8 @@ pub(in crate::engine) fn view(db: &Connection, space: i64, id: i64, detail: bool
             .query_map([id], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?,
         workers: vec![],
-        helpers: helpers(db, id)?,
+        helpers: helpers(db, id, "worker")?,
+        lead: helpers(db, id, "owner")?.pop(),
         started_at: db.query_row(
             "SELECT (SELECT unixepoch(a.at) FROM activity a JOIN parts p ON p.run=a.run_id
                 WHERE p.id=t.origin ORDER BY a.id LIMIT 1) FROM tasks t WHERE t.id=?1",
@@ -100,7 +101,8 @@ fn waits(db: &Connection, task: i64) -> Result<Vec<Wait>> {
         .collect::<rusqlite::Result<_>>()?)
 }
 
-fn helpers(db: &Connection, task: i64) -> Result<Vec<Helper>> {
+/// The runs of a task that hold one role, oldest first.
+fn helpers(db: &Connection, task: i64, role: &str) -> Result<Vec<Helper>> {
     let mut stmt = db.prepare(
         "SELECT m.run, m.parent, r.task,
             json_object('state',r.state,'approval',r.snapshot->>'$.approval'),
@@ -109,9 +111,9 @@ fn helpers(db: &Connection, task: i64) -> Result<Vec<Helper>> {
             (SELECT max(id) FROM activity WHERE run_id=m.run),
             (SELECT unixepoch(at) FROM activity WHERE run_id=m.run ORDER BY id LIMIT 1)
          FROM members m JOIN runs r ON r.id=m.run
-         WHERE m.task=?1 AND m.role='worker' ORDER BY m.run",
+         WHERE m.task=?1 AND m.role=?2 ORDER BY m.run",
     )?;
-    let mut rows = stmt.query([task])?;
+    let mut rows = stmt.query(params![task, role])?;
     let mut helpers = Vec::new();
     while let Some(r) = rows.next()? {
         helpers.push(Helper {
@@ -144,17 +146,6 @@ pub(in crate::engine) fn asked_by(db: &Connection, task: i64) -> Result<RunId> {
         [task],
         |r| Ok(RunId(r.get(0)?)),
     )?)
-}
-
-/// The first run that coordinated this task.
-pub(in crate::engine) fn first_owner(db: &Connection, task: i64) -> Result<Option<RunId>> {
-    Ok(db
-        .query_row(
-            "SELECT run FROM members WHERE task=?1 AND role='owner' ORDER BY run LIMIT 1",
-            [task],
-            |r| Ok(RunId(r.get(0)?)),
-        )
-        .optional()?)
 }
 
 /// Builds the task board a member run sees; only the coordinator gets events and steering.

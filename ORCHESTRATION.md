@@ -7,16 +7,20 @@ The server owns every transition and can keep working with all terminals closed.
 
 ## Responder and coordinator
 
-In a project Space, the agent that talks to you never does the work, and the
-agent that does the work never talks to you.
+A model that talks, plans, hands out work and collects results all at once does
+each of them worse. In every Space, the agent that talks to you never does the
+work, and the agent that does the work never talks to you.
 
 ```
 You <-> Responder <-> Coordinator <-> Workers
 ```
 
-- Each message starts a **responder**. It can read files, skills, messages and
-  task states to answer. It has no edits, commands or agents. It hands work over
-  with `tasks.create({goal})` and stays free for the next question.
+- The **responder** is the only agent that writes to you. Your message starts it,
+  and so does a report from a coordinator. Both times it has the same prompt and
+  sees the conversation, the unfinished tasks and the message that started each
+  one. It can read files, skills, messages and task states. It has no edits,
+  commands or agents. It hands work over with `tasks.create({goal})` and stays
+  free for the next question.
 - The server starts a **coordinator** as a separate run. It receives the goal and
   your original message, spawns workers and receives their results. It decides
   what you should hear, but its text never reaches the chat.
@@ -25,8 +29,16 @@ You <-> Responder <-> Coordinator <-> Workers
   while it was making a decision, the server sets the decision aside and gives it
   one more turn. A blocked or waiting task wakes up.
 - A coordinator's `reply`, question, failure or `tasks.report(parts)` is saved as
-  a report. The server starts a responder without tools that words it for you.
-  Reports in one Space are announced one at a time, in order.
+  a report. The responder words it for you. It can read, but only your own
+  message can start or change work. Reports in one Space are announced one at a
+  time, in order.
+- A coordinator can finish without a `reply`, and then you get no message. A
+  question or a failure always reaches you.
+- Every answer belongs to one of your messages. An answer to a report joins your
+  latest message about that task: the request, or a note passed on with
+  `tasks.tell`. The responder can pick an earlier one with
+  `chat.reply(text, {to: messageId})`. The server ignores a message that is not
+  about the task.
 
 A report is never lost. If the responder fails or the server restarts during the
 announcement, the server publishes the report as filed. The same path tells you
@@ -34,10 +46,8 @@ when a task stops without a decision or needs more authorized turns. Starting a
 coordinator allows it one model turn. In Ask mode, delegating further needs
 approval.
 
-Tasks started by a script without a model publish their replies as written. In
-Main and personal Spaces one agent answers and coordinates its own helpers.
-`tasks.tell` works there too. If that work stops while you are not looking at
-it, the same report tells you.
+Tasks started by a script without a model publish their replies as written.
+Stopping an answer that has just handed work over stops that work too.
 
 ## Personal turns
 
@@ -47,13 +57,12 @@ for capacity. The scheduler reserves two of eight generation slots for
 interactive work. It checks for automation after three interactive turns.
 Clients can disconnect between any two steps.
 
-Only the model writes assistant messages in personal Spaces. The prompt
-asks for one short opening sentence before a turn's first tool call. The
-server seals that text as its own message before running the tool, and the
-final answer follows as a second message. A turn has at most one opening.
-Text before later calls stays private, and a silent call adds no message.
-Intermediate tool results and helper responses stay private. The final
-model answer quotes the original user message, even after task promotion.
+Only the responder writes assistant messages in personal Spaces. When it has
+to look something up, the prompt asks for one short opening sentence before the
+first tool call. The server seals that text as its own message before running
+the tool, and the final answer follows as a second message. A turn has at most
+one opening. Text before later calls stays private, and a silent call adds no
+message. Tool results and everything a coordinator or worker writes stay private.
 Unfinished work continues from its [saved steps](#saved-steps).
 
 The agent groups recent exchanges by their original questions. A long
@@ -63,15 +72,11 @@ current question and can request exact UTF-8 chunks with `space.read`.
 The original public messages stay in SQLite. This process makes no extra
 model request.
 
-In Main and other personal Spaces, `dux.code` exposes conversation reads,
-tasks, helpers and, when the Space has a folder, files, shell, skills and scripts.
-A model that starts a helper without a task gets one automatically. It can
-`return tasks.wait()` or answer in plain text while helpers work. Either way the
-server resumes it with their results, and its answer quotes the original request.
-A helper that finds every slot taken waits up to two minutes. Only the
-model's own text answers a conversation, so `tasks.complete`, `tasks.fail`,
-`tasks.block`, `tasks.report` and `chat.reply` are absent there. Schedules, workflows, hooks and
-check watches need a folder.
+In Main and other personal Spaces the folder is optional. A responder reads files
+and skills there, and a coordinator also gets edits, shell and scripts. The work
+stays in the folder that was chosen when you asked for it. A helper that finds
+every slot taken waits up to two minutes. Schedules, workflows, hooks and check
+watches need a folder, and a coordinator sets them up.
 
 In **Ask** mode, a Space without a folder also has `projects.list` and
 `tasks.propose`. A proposal parks the run and releases
@@ -98,7 +103,9 @@ the code returns. A run that stops can go on without repeating finished work.
   the run takes one more turn. A decision such as `tasks.complete` is set aside.
   Eight instructions can wait for one run.
 - **Continue** after a stop or failure starts a new attempt from the saved steps.
-  So does the answer to a question that a worker was waiting for.
+  So does the answer to a question that a worker was waiting for. A coordinator
+  that stopped early hands its steps to the run that takes over the task. One
+  that ended its turn leaves results in the task, and the next turn starts there.
 
 Old results are shortened when the steps exceed 512 KiB, then the oldest steps
 are left out. A completed run deletes its steps. A stopped run keeps them for
@@ -231,7 +238,8 @@ cause starts one task, even after a restart, a repeated webhook or a second tick
 Launches from one schedule or trigger run one after another. The steps use the
 folder that the Space had at the start and the model chosen for the profile.
 
-- The conversation leaves out the request itself. A result follows `notify`, which
+- The conversation leaves out the request itself and names the routine above its
+  result. A result follows `notify`, which
   is `on_failure` unless you choose `always` or `never`. A trigger always reports.
 - The workflow receives `input.event`. A `check.finished` trigger with
   `scope: "space"` reacts to every signed result, also when no task waits for it.

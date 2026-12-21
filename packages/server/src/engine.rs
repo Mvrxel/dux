@@ -10,7 +10,7 @@ pub(crate) mod live;
 mod personal;
 mod readiness;
 mod receipts;
-mod reports;
+pub(crate) mod reports;
 pub(crate) mod review;
 mod schedule;
 mod spaces;

@@ -18,9 +18,8 @@ pub struct Context<'a> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tools {
-    Project,
-    Personal,
-    /// Reads a project and hands work over, without effects of its own.
+    Work,
+    /// Reads a space and hands work over, without effects of its own.
     Respond,
     None,
 }
@@ -28,12 +27,8 @@ pub enum Tools {
 impl Tools {
     pub fn code(self) -> Option<(&'static str, &'static str)> {
         match self {
-            Self::Project => Some(("Run code in the project.", crate::CODE)),
-            Self::Respond => Some(("Read the project and hand work over.", crate::RESPOND)),
-            Self::Personal => Some((
-                "Use available operations in the current space.",
-                "Write a JavaScript function body with await and return. Use api() to list available operations. Read only the relevant messages. Return data to the model, then answer the user in normal assistant text.",
-            )),
+            Self::Work => Some(("Do the work in this space.", crate::CODE)),
+            Self::Respond => Some(("Read this space and hand work over.", crate::READ)),
             Self::None => None,
         }
     }
@@ -55,10 +50,8 @@ fn cost(messages: &[Message]) -> usize {
 }
 
 pub(super) fn build(ctx: Context<'_>, tools: Tools) -> Result<ModelRequest, Error> {
-    let system = if tools == Tools::Personal {
-        crate::PERSONAL
-    } else if tools == Tools::None {
-        crate::ANNOUNCE
+    let system = if tools == Tools::Respond {
+        crate::RESPONDER
     } else {
         SYSTEM
     };
@@ -123,10 +116,10 @@ mod tests {
             budget_bytes,
         };
         let base = SYSTEM.trim_end().len();
-        let request = build(context(base + 6), Tools::Project).expect("enough space");
+        let request = build(context(base + 6), Tools::Work).expect("enough space");
         assert_eq!(request.messages, [message("new"), message("now")]);
         assert_eq!(request.instructions, SYSTEM.trim_end());
-        assert!(Dux.next(Input::Prompt(context(base + 2))).is_err());
+        assert!(Dux.next(Input::Work(context(base + 2))).is_err());
         assert!(matches!(
             Dux.next(Input::Generated("answer")),
             Ok(Action::Finish)

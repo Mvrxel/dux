@@ -1,7 +1,7 @@
 //! Work goes on from its saved steps after a restart, a stop or a new instruction.
 
 use super::*;
-use dux_protocol::{Approvals, Turn};
+use dux_protocol::Approvals;
 
 /// A model step that makes code calls, with the reasoning a provider returns next to them.
 fn calls(sources: &[(&str, &str)]) -> &'static str {
@@ -16,6 +16,7 @@ fn calls(sources: &[(&str, &str)]) -> &'static str {
     Box::leak(format!("data: {event}\n\n").into_boxed_str())
 }
 
+/// Work that a coordinator does in a project.
 struct Work {
     folder: tempfile::TempDir,
     space: i64,
@@ -23,22 +24,27 @@ struct Work {
 }
 
 impl Work {
-    fn start(client: &Client, mode: Approvals) -> Self {
+    fn start(
+        client: &Client,
+        requests: &mpsc::Receiver<Request>,
+        mode: Approvals,
+        step: &'static str,
+    ) -> Self {
         client.set_approvals(mode).expect("mode");
-        let space = client.profile().expect("profile").main_space_id;
         let folder = tempfile::tempdir().expect("folder");
         fs::write(folder.path().join("note.txt"), "Cookie is dropped").expect("seed");
-        client
-            .set_folder(space, Some(folder.path()))
-            .expect("choose a folder");
-        let turn = client
-            .turn(space, &Turn::new("Fix the login"))
-            .expect("send");
-        Self {
-            folder,
-            space,
-            run: turn.run_id,
-        }
+        let space = client.open_space(folder.path(), "dev").expect("space").id;
+        let (run, request) = delegate(client, requests, space, "Fix the login");
+        send(&request, step);
+        Self { folder, space, run }
+    }
+
+    fn finish(&self, client: &Client, request: &Request) {
+        send(
+            request,
+            calls(&[("finish", "return tasks.complete({summary:'Fixed'})")]),
+        );
+        wait(client, self.run, |r| r.status == Status::Completed);
     }
 
     fn read(&self, name: &str) -> String {
@@ -89,9 +95,10 @@ fn operations(result: &Value) -> Vec<(&str, &str)> {
 async fn restarts_continue_after_the_last_finished_step_and_never_run_it_again() {
     restarting_fixture(|home, requests, restart| {
         let mut client = Client::discover(home).expect("connect");
-        let work = Work::start(&client, Approvals::Full);
-        send(
-            &next(&requests).0,
+        let work = Work::start(
+            &client,
+            &requests,
+            Approvals::Full,
             calls(&[(
                 "c1",
                 "await shell.exec('echo x >> ran.txt'); return (await fs.read('note.txt')).text",
@@ -110,24 +117,21 @@ async fn restarts_continue_after_the_last_finished_step_and_never_run_it_again()
             open.push(request);
             let told = input.pop().expect("a note about the restart");
             assert!(told.to_string().contains("the server restarted"), "{told}");
-            assert_eq!(input, before, "the model sees exactly what it saw before");
+            // The first item describes the task as it is now.
+            assert_eq!(input.len(), before.len());
+            assert!(
+                input.iter().skip(1).eq(before.iter().skip(1)),
+                "the model sees exactly the steps it saw before"
+            );
             input.push(told);
             before = input;
         }
         client = rerun(&client, home, &restart);
         let (last, _) = next(&requests);
-        send(&last, DONE);
-        let run = wait(&client, work.run, |r| r.status == Status::Completed);
-        assert_eq!(run.chat.expect("chat").answer(), " world");
+        work.finish(&client, &last);
         assert_eq!(work.read("ran.txt"), "x\n");
-        assert_eq!(
-            client
-                .code(work.space)
-                .calls(work.run)
-                .expect("calls")
-                .len(),
-            1
-        );
+        let calls = client.code(work.space).calls(work.run).expect("calls");
+        assert_eq!(calls.len(), 2, "one before the restarts and one to finish");
         let entry = client.entry(work.space, work.run).expect("activity");
         assert!(
             entry
@@ -146,9 +150,10 @@ async fn restarts_continue_after_the_last_finished_step_and_never_run_it_again()
 async fn a_restart_inside_a_script_reports_what_happened_instead_of_repeating_it() {
     restarting_fixture(|home, requests, restart| {
         let client = Client::discover(home).expect("connect");
-        let work = Work::start(&client, Approvals::Full);
-        send(
-            &next(&requests).0,
+        let work = Work::start(
+            &client,
+            &requests,
+            Approvals::Full,
             calls(&[
                 (
                     "c1",
@@ -177,8 +182,7 @@ async fn a_restart_inside_a_script_reports_what_happened_instead_of_repeating_it
         );
         let untouched = result(&input, "c2").to_string();
         assert!(untouched.contains("before it started"), "{untouched}");
-        send(&request, DONE);
-        wait(&client, work.run, |r| r.status == Status::Completed);
+        work.finish(&client, &request);
         assert_eq!(work.read("ran.txt"), "x\n");
     })
     .await;
@@ -189,8 +193,7 @@ async fn a_restart_drops_a_pending_question_and_the_effect_needs_a_new_decision(
     const EFFECT: &str = "await shell.exec('echo x >> ran.txt'); return 1";
     restarting_fixture(|home, requests, restart| {
         let client = Client::discover(home).expect("connect");
-        let work = Work::start(&client, Approvals::Ask);
-        send(&next(&requests).0, calls(&[("c1", EFFECT)]));
+        let work = Work::start(&client, &requests, Approvals::Ask, calls(&[("c1", EFFECT)]));
         let asks = |run: &Run| match run.status {
             Status::AwaitingApproval { approval } => Some(approval),
             _ => None,
@@ -211,8 +214,7 @@ async fn a_restart_drops_a_pending_question_and_the_effect_needs_a_new_decision(
         send(&request, calls(&[("c2", EFFECT)]));
         let new = asks(&wait(&client, work.run, |r| asks(r).is_some())).expect("question");
         decide(new).expect("allow");
-        send(&next(&requests).0, DONE);
-        wait(&client, work.run, |r| r.status == Status::Completed);
+        work.finish(&client, &next(&requests).0);
         assert_eq!(work.read("ran.txt"), "x\n");
     })
     .await;
@@ -277,16 +279,23 @@ async fn an_instruction_waits_for_the_running_script_and_joins_the_next_step() {
 async fn continuing_after_a_failure_keeps_the_steps_and_drops_refused_reasoning() {
     fixture(|home, requests| {
         let client = Client::discover(home).expect("connect");
-        let work = Work::start(&client, Approvals::Full);
         let step = calls(&[("c1", "await shell.exec('echo x >> ran.txt'); return 'kept'")]);
         let refused = step.replace("opaque", REFUSED_REASONING);
-        send(&next(&requests).0, Box::leak(refused.into_boxed_str()));
-        let failed = wait(&client, work.run, |r| r.status == Status::Failed);
-        assert!(requests.try_recv().is_err());
-        client
-            .chat(work.space)
-            .resume(work.run, &Control::new(attempt(&failed)))
-            .expect("continue");
+        let refused = Box::leak(refused.into_boxed_str());
+        let work = Work::start(&client, &requests, Approvals::Full, refused);
+        wait(&client, work.run, |r| r.status == Status::Failed);
+        let (report, _) = next(&requests);
+        send(&report, DONE);
+        let tasks = client.tasks(work.space);
+        let blocked = tasks.list().expect("tasks").remove(0);
+        assert_eq!(blocked.state, dux_protocol::TaskState::Blocked);
+        let control = dux_protocol::TaskControl {
+            request_id: Uuid::new_v4(),
+            expected_revision: blocked.revision,
+            text: None,
+        };
+        let again = tasks.resume(blocked.id, &control).expect("continue");
+        assert_eq!(tasks.resume(blocked.id, &control).expect("retry"), again);
         let (request, input) = next(&requests);
         assert_eq!(result(&input, "c1").get("value"), Some(&json!("kept")));
         assert!(
@@ -294,9 +303,22 @@ async fn continuing_after_a_failure_keeps_the_steps_and_drops_refused_reasoning(
                 .iter()
                 .all(|item| item.get("encrypted_content").is_none())
         );
-        send(&request, DONE);
-        wait(&client, work.run, |r| r.status == Status::Completed);
+        let told = input.last().expect("a note").to_string();
+        assert!(
+            told.contains("this task stopped and now continues"),
+            "{told}"
+        );
+        send(
+            &request,
+            calls(&[("finish", "return tasks.complete({summary:'Fixed'})")]),
+        );
+        let start = Instant::now();
+        while tasks.list().expect("tasks").remove(0).state != dux_protocol::TaskState::Completed {
+            assert!(start.elapsed() < WAIT, "the task never finished");
+            thread::sleep(Duration::from_millis(10));
+        }
         assert_eq!(work.read("ran.txt"), "x\n");
+        assert!(requests.try_recv().is_err());
     })
     .await;
 }

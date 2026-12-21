@@ -251,6 +251,7 @@ fn published(id: Uuid, sequence: i64) -> SpaceSnapshot {
         group_id: id,
         task_ids: vec![],
         topic_ids: vec![],
+        quote: None,
         message: message.clone(),
     });
     snapshot.entries.push(Entry {

@@ -24,10 +24,13 @@ pub(super) fn waiting(db: &Connection, run: RunId) -> Result<bool> {
 
 /// Reports whether the saved steps of a run are enough to continue it. A script, an external
 /// agent or code that ran before steps were saved could repeat an effect. An unsent report is
-/// published as filed instead.
+/// published as filed instead. Today a run that talks to the user never owns a task, so one
+/// that does is from an older server.
 fn continues(db: &Connection, run: &Run) -> Result<bool> {
     let chat = run.chat.as_ref().ok_or(Fault::Missing)?;
+    let task = tasks::membership(db, run.id)?;
     Ok(run.workflow != workflow::SCRIPT
+        && !(run.workflow == workflow::CHAT && task.is_some())
         && chat.model != "external:codex"
         && !reports::announces(db, run.id)?
         && (transcript::steps(db, run.id)? > 0

@@ -35,6 +35,7 @@ pub fn notify(policy: Notification, failed: bool, proposed: bool) -> bool {
         Notification::Never => false,
         Notification::OnFailure => failed,
         Notification::Always => true,
-        Notification::Auto => proposed,
+        // A coordinator may finish quietly. A failure always reaches the user.
+        Notification::Auto => proposed || failed,
     }
 }

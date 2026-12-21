@@ -106,7 +106,12 @@ impl Engine {
             Some(generation(&tx, space, &run)?)
         };
         save(&tx, &run)?;
-        let stopped = record_task(&tx, &run, update, actor)?;
+        record_task(&tx, &run, update, actor)?;
+        let stopped = if run.workflow == dux_protocol::workflow::CHAT && next.is_none() {
+            stop_work(&tx, &run)?
+        } else {
+            Vec::new()
+        };
         if run.workflow == dux_protocol::workflow::CHAT {
             refresh_live(&tx, space, &run, next.is_some())?;
         }
@@ -189,13 +194,6 @@ fn ensure_unused(db: &Connection, key: &str) -> Result<()> {
 fn guard_task(db: &Connection, space: i64, id: RunId, command: &Command) -> Result<()> {
     if let Some(task) = tasks::membership(db, id)? {
         let view = tasks::view(db, space, task, false)?;
-        // The turn that opened a task can restart it. Later coordinator runs belong to the task.
-        if spaces::project(db, space)?.is_none()
-            && view.coordinator == Some(id)
-            && tasks::first_owner(db, task)? == Some(id)
-        {
-            return Ok(());
-        }
         if view.state.terminal()
             || (matches!(command, Command::Resume(_)) && view.coordinator == Some(id))
         {
@@ -261,35 +259,35 @@ fn cancel(db: &Connection, run: &mut Run) -> Result<()> {
     )
 }
 
+/// Stops the work this run handed over, so Stop reaches everything the message set off.
+fn stop_work(db: &Connection, run: &Run) -> Result<Vec<RunId>> {
+    let started = db
+        .prepare(
+            "SELECT t.id FROM tasks t JOIN parts p ON p.id=t.origin
+             WHERE p.run=?1 AND t.state IN ('active','waiting','blocked')",
+        )?
+        .query_map([run.id.0], |r| r.get::<_, i64>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut stopped = Vec::new();
+    for task in started {
+        stopped.extend(tasks::cancel(db, task)?);
+    }
+    Ok(stopped)
+}
+
 /// Records the control on the run's task, reopening its step when a worker resumes.
-/// Stopping the turn that opened a task also stops its helpers and returns their runs.
 fn record_task(
     db: &Connection,
     run: &Run,
     update: Option<(&'static str, Value)>,
     actor: Option<code::Scope>,
-) -> Result<Vec<RunId>> {
+) -> Result<()> {
     let id = run.id;
-    let mut stopped = Vec::new();
     let Some(task) = tasks::membership(db, id)? else {
-        return Ok(stopped);
+        return Ok(());
     };
-    if db
-        .prepare("SELECT 1 FROM turns WHERE run=?1")?
-        .exists([id.0])?
-    {
-        if run.status == Status::Cancelled {
-            stopped = tasks::cancel(db, task)?;
-        } else {
-            db.execute(
-                "UPDATE tasks SET state='active',summary=NULL,wake=0 WHERE id=?1",
-                [task],
-            )?;
-        }
-    }
     let Some((kind, data)) = update else {
-        events::finished(db, run)?;
-        return Ok(stopped);
+        return events::finished(db, run);
     };
     db.execute("UPDATE members SET outcome=NULL WHERE run=?1", [id.0])?;
     if kind == "run.resumed" {
@@ -319,7 +317,7 @@ fn record_task(
         ("user", data)
     };
     events::emit(db, task, kind, source, Some(id), data)?;
-    Ok(stopped)
+    Ok(())
 }
 
 /// Republishes the user messages and restarts the live preview for a new attempt.

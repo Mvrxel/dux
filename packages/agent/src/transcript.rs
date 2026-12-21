@@ -14,6 +14,7 @@ const REPORT: usize = 16 * 1024;
 
 pub const CONTINUED: &str = "Note from dux: this work stopped and now continues. Files may have changed since. Continue from where you left off without repeating completed work.";
 pub const RESTARTED: &str = "Note from dux: the server restarted while you were working. Continue from where you left off without repeating completed work.";
+pub const TAKEN_OVER: &str = "Note from dux: this task stopped and now continues. The steps above are from before. The task in the Space context is current, including the newest instructions. Files may have changed since. Continue from where you left off without repeating completed work.";
 pub const SET_ASIDE: &str = "Note from dux: your last decision was not applied, because the user wrote before it was recorded. Decide again.";
 const LEFT_OUT: &str = "Note from dux: the oldest steps of this work were left out to save space.";
 

@@ -7,10 +7,11 @@ use super::{
     transcript,
     workflows::Link,
 };
-use dux_protocol::{Control, OpenSpace, Prompt, RunId, Status, Steer};
+use dux_protocol::{Control, OpenSpace, Prompt, RunId, Status, Steer, TaskControl};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::path::Path;
+use uuid::Uuid;
 
 fn open(file: &Path) -> Engine {
     Engine::open(Connection::open(file).expect("database")).expect("engine")
@@ -211,6 +212,49 @@ fn a_profile_from_an_older_server_opens_and_never_repeats_what_its_code_did() {
     assert!(engine.ready().expect("ready").is_none());
     drop(engine);
     open(file.path());
+}
+
+#[test]
+fn an_instruction_for_a_task_reaches_its_working_coordinator_without_stopping_it() {
+    let mut e = Engine::open(Connection::open_in_memory().expect("database")).expect("engine");
+    let space = project(&mut e);
+    let responder = prompt(&mut e, space).scope();
+    let task = e
+        .create_task(
+            responder,
+            serde_json::from_value(json!({"goal":"Login"})).expect("task input"),
+        )
+        .expect("hand over");
+    e.progress(responder.run, responder.attempt, Progress::Completed(None))
+        .expect("responder is done");
+    let owner = e.ready().expect("ready").expect("coordinator").scope();
+    let revision = e.task(space, task.id).expect("task").revision;
+    let input = |revision| TaskControl {
+        request_id: Uuid::new_v4(),
+        expected_revision: revision,
+        text: Some("Also cover Safari".into()),
+    };
+    let steered = e
+        .task_control(space, task.id, "steer", input(revision))
+        .expect("steer");
+    assert_eq!(steered.coordinator, Some(owner.run));
+    assert!(matches!(
+        e.task_control(space, task.id, "steer", input(revision)),
+        Err(Fault::Conflict(_))
+    ));
+    let complete = json!({"kind":"complete","summary":"Done"});
+    let complete = serde_json::from_value(complete).expect("directive");
+    assert!(matches!(
+        e.progress(
+            owner.run,
+            owner.attempt,
+            Progress::Directive(complete, None)
+        ),
+        Err(Fault::Conflict(_))
+    ));
+    let read = e.arrivals(owner).expect("next step");
+    assert!(json!(read).to_string().contains("Also cover Safari"));
+    assert!(e.ready().expect("no second coordinator").is_none());
 }
 
 #[test]

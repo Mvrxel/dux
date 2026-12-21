@@ -206,6 +206,9 @@ impl Engine {
             .prepare(
                 "SELECT message->>'text' FROM parts WHERE (id=(
                     SELECT t.origin FROM members m JOIN tasks t ON t.id=m.task WHERE m.run=?2)
+                 OR (message->>'role'='user' AND run IN (
+                    SELECT e.payload->>'$.run_id' FROM members m JOIN task_events e ON e.task=m.task
+                    WHERE m.run=?2 AND e.kind='task.told'))
                  OR rowid IN (SELECT rowid FROM parts WHERE space=?1 AND message->>'role'='user'
                     AND id NOT IN (SELECT part FROM quiet) ORDER BY rowid DESC LIMIT 6))
                  AND id NOT IN (SELECT part FROM quiet) ORDER BY rowid",

@@ -13,6 +13,8 @@ use uuid::Uuid;
 pub(crate) enum Directive {
     Reply {
         parts: Value,
+        /// The message this answers. Without one the server picks it.
+        to: Option<Value>,
     },
     Wait {
         #[serde(default)]
@@ -129,7 +131,7 @@ fn wait_for_answer(db: &Connection, run: &mut Run, task: i64, question: Uuid) ->
     Ok(())
 }
 
-pub(in crate::engine) fn wait_for_work(
+fn wait_for_work(
     db: &Connection,
     run: RunId,
     id: i64,
@@ -184,7 +186,13 @@ pub(in crate::engine) fn directive(
         .pop()
         .and_then(|m| m.reply_to)
         .ok_or(Fault::Missing)?;
-    if let Directive::Reply { parts: reply } = action {
+    if let Directive::Reply { parts: reply, to } = action {
+        let to = to.and_then(|id| serde_json::from_value(id).ok());
+        if reports::announces(db, run.id)? {
+            chat.messages
+                .extend(reports::reply(db, run.id, parts(reply)?, to)?);
+            return Ok(());
+        }
         if run.workflow != dux_protocol::workflow::CHAT || membership(db, run.id)?.is_some() {
             return Err(Fault::Conflict("Only Space chat can reply directly"));
         }

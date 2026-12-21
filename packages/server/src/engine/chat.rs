@@ -9,6 +9,7 @@ mod steer;
 mod turns;
 
 pub(crate) use steer::UNREAD;
+pub(super) use steer::instruct;
 
 use super::tasks;
 use dux_protocol::{Control, Message, RunId, Steer, Usage};
@@ -50,18 +51,17 @@ impl Command {
 /// Decides what a run may do and who reads its text.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Part {
-    /// Answers the user in Main or another personal space, and runs its own helpers.
-    Conversation,
-    /// Answers a user message in a project and hands work to a coordinator.
+    /// Talks to the user: answers a message or passes on what a coordinator reported.
+    /// It reads, and hands work to a coordinator.
     Responder,
-    /// Words what a coordinator reported. It has no tools.
-    Announcer,
     /// Coordinates or carries out work in private.
     Worker,
 }
 
 pub(crate) struct Generation {
     pub part: Part,
+    /// A coordinator's report started this run, not a message from the user.
+    pub report: bool,
     pub space: i64,
     pub board: serde_json::Value,
     pub execute: Option<dux_protocol::Execute>,
@@ -88,6 +88,13 @@ impl Generation {
             run: self.id,
             attempt: self.attempt,
         }
+    }
+
+    /// Whether this run decides for its task. Every other member of the task is a worker.
+    pub fn coordinates(&self) -> bool {
+        self.board
+            .pointer("/task/coordinator")
+            .is_some_and(|id| *id == serde_json::json!(self.id))
     }
 }
 

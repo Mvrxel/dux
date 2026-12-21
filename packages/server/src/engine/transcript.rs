@@ -3,8 +3,8 @@
 //! A row holds the items a model returned, or a note it was given. The result of a call is
 //! read from `code_calls`, which also knows whether the call started and finished.
 
-use super::{Result, parse_uuid};
-use dux_agent::transcript::{self, Operation};
+use super::{Fault, Result, parse_uuid};
+use dux_agent::transcript::{self, Operation, TAKEN_OVER, note};
 use dux_protocol::{Run, RunId};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -44,6 +44,24 @@ pub(super) fn append(
              GROUP BY run HAVING max(at)<unixepoch()-?1*86400)",
             [KEPT_DAYS],
         )?;
+    }
+    Ok(())
+}
+
+/// Hands over the steps of a coordinator that stopped early to the run that takes its place. One
+/// that ended its turn has none left, because it leaves its results in the task.
+pub(super) fn hand_over(db: &Connection, from: RunId, run: &Run) -> Result<()> {
+    let attempt = run.chat.as_ref().ok_or(Fault::Missing)?.attempt_id;
+    db.execute(
+        "UPDATE steers SET run=?2 WHERE run=?1",
+        params![from.0, run.id.0],
+    )?;
+    if db.execute(
+        "UPDATE transcript SET run=?2 WHERE run=?1",
+        params![from.0, run.id.0],
+    )? > 0
+    {
+        append(db, run.id, attempt, &[note(TAKEN_OVER)], None)?;
     }
     Ok(())
 }

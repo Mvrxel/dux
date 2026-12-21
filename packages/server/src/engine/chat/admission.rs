@@ -112,9 +112,7 @@ impl Engine {
         let tx = self.db.transaction()?;
         run.status = Status::Generating;
         save(&tx, &run)?;
-        if let Some(task) = tasks::membership(&tx, id)?
-            && (spaces::project(&tx, space)?.is_some() || tasks::is_worker(&tx, id)?)
-        {
+        if let Some(task) = tasks::membership(&tx, id)? {
             let chat = run.chat.as_mut().ok_or(Fault::Missing)?;
             let previous = chat.attempt_id;
             chat.attempt_id = Uuid::new_v4();
@@ -331,7 +329,9 @@ pub(super) fn insert(
         None => None,
         Some(origin) => match (&origin.link, origin.parent) {
             (_, Some(parent)) => Some(parent),
-            (Some(Link::Owner(task) | Link::Step(task, _)), _) => Some(tasks::asked_by(db, *task)?),
+            (Some(Link::Owner(task) | Link::Step(task, _) | Link::Announce(task)), _) => {
+                Some(tasks::asked_by(db, *task)?)
+            }
             (Some(Link::Followup(delivery)), _) => {
                 let task = db.query_row(
                     "SELECT task FROM deliveries d JOIN task_events e ON d.event=e.id WHERE d.rowid=?1",

@@ -2,9 +2,9 @@
 
 use super::view;
 use crate::engine::{
-    Engine, Fault, Result, code, events, live,
+    Engine, Fault, Result, chat, code, events, live,
     receipts::{prior, receipt},
-    save, spaces, topics, validate_task,
+    reports, save, spaces, topics, validate_task,
 };
 use dux_protocol::{ActivityKind, Notification, Run, RunId, Status, Task, TaskControl, TaskState};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -18,15 +18,6 @@ pub(crate) struct Create {
     goal: String,
     #[serde(default)]
     notify: Notification,
-}
-
-impl Create {
-    pub(crate) fn new(goal: String) -> Self {
-        Self {
-            goal,
-            notify: Notification::default(),
-        }
-    }
 }
 
 pub(in crate::engine) fn insert(
@@ -86,6 +77,9 @@ pub(in crate::engine) fn insert(
 impl Engine {
     pub(crate) fn create_task(&mut self, scope: code::Scope, input: Create) -> Result<Task> {
         let mut run = self.active(scope)?;
+        if reports::announces(&self.db, run.id)? {
+            return Err(Fault::Conflict("Only the user can start work"));
+        }
         if let Some(task) = self.current(scope)? {
             if task.coordinator == Some(run.id)
                 && task.goal == input.goal
@@ -95,9 +89,7 @@ impl Engine {
             }
             return Err(Fault::Conflict("This run already belongs to a task"));
         }
-        if run.workflow == dux_protocol::workflow::CHAT
-            && spaces::project(&self.db, scope.space)?.is_some()
-        {
+        if run.workflow == dux_protocol::workflow::CHAT {
             return self.delegate_task(&run, scope.space, &input);
         }
         let chat = run.chat.as_mut().ok_or(Fault::Missing)?;
@@ -115,18 +107,16 @@ impl Engine {
         }
         let chat = run.chat.ok_or(Fault::Missing)?;
         let message = chat.messages.first().ok_or(Fault::Missing)?;
-        if run.workflow != dux_protocol::workflow::CHAT {
-            tx.query_row(
-                "SELECT 1 FROM code_runs WHERE run_id=?1 AND parent IS NULL AND
-                 schedule_id IS NULL AND NOT EXISTS(SELECT 1 FROM deliveries WHERE
-                 run=?1)",
-                [scope.run.0],
-                |_| Ok(()),
-            )
-            .optional()?
-            .ok_or(Fault::Conflict("Only an interactive run can create a task"))?;
-            topics::part(&tx, scope.space, message, message.id)?;
-        }
+        tx.query_row(
+            "SELECT 1 FROM code_runs WHERE run_id=?1 AND parent IS NULL AND
+             schedule_id IS NULL AND NOT EXISTS(SELECT 1 FROM deliveries WHERE
+             run=?1)",
+            [scope.run.0],
+            |_| Ok(()),
+        )
+        .optional()?
+        .ok_or(Fault::Conflict("Only an interactive run can create a task"))?;
+        topics::part(&tx, scope.space, message, message.id)?;
         let id = insert(
             &tx,
             scope.space,
@@ -254,7 +244,8 @@ pub(in crate::engine) fn cancel(db: &Connection, id: i64) -> Result<Vec<RunId>> 
     Ok(stopped)
 }
 
-/// Stops the coordinator and wakes the task for a fresh turn on resume or steer.
+/// Hands an instruction to a working coordinator. Otherwise stops it and wakes the task for a
+/// new turn, which continues from the saved steps.
 fn redirect(
     db: &Connection,
     task: &Task,
@@ -267,6 +258,14 @@ fn redirect(
         return Err(Fault::Conflict("Resume a blocked task"));
     }
     ensure_steerable(db, id)?;
+    if let Some(text) = &command.text
+        && let Some(owner) = task.coordinator
+        && chat::instruct(db, owner, text)?
+    {
+        db.execute("UPDATE tasks SET revision=revision+1 WHERE id=?1", [id])?;
+        events::emit(db, id, "task.steered", "user", None, json!({"text":text}))?;
+        return Ok(stopped);
+    }
     if let Some(owner) = task.coordinator
         && stop(db, owner)?
     {

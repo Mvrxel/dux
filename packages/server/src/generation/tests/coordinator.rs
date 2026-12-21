@@ -32,12 +32,24 @@ fn next(requests: &mpsc::Receiver<Request>, purpose: &str) -> Request {
     requests.recv_timeout(WAIT).expect(purpose)
 }
 
+fn prompted(request: &Request, role: &str) -> bool {
+    request
+        .body
+        .get("instructions")
+        .and_then(Value::as_str)
+        .is_some_and(|text| text.contains(role))
+}
+
 fn reply(request: &Request, text: &'static str) {
     request.output.blocking_send(text).expect("model output");
 }
 
 /// Sends a message and lets its responder hand the work to a coordinator.
-fn hand_over(client: &Client, requests: &mpsc::Receiver<Request>, space: i64) -> (Run, Request) {
+fn hand_over(
+    client: &Client,
+    requests: &mpsc::Receiver<Request>,
+    space: i64,
+) -> (Run, Request, Request) {
     let run = client
         .chat(space)
         .send(&Prompt::new("test", "Check sign-in"))
@@ -46,18 +58,14 @@ fn hand_over(client: &Client, requests: &mpsc::Receiver<Request>, space: i64) ->
     assert!(responder.body.to_string().contains("tasks.tell"));
     reply(&responder, HAND_OVER);
     let (a, b) = (next(requests, "first"), next(requests, "second"));
-    let (coordinator, responder) = if a
-        .body
-        .to_string()
-        .contains("You are working inside one task")
-    {
+    let (coordinator, responder) = if prompted(&a, dux_agent::COORDINATOR) {
         (a, b)
     } else {
         (b, a)
     };
     reply(&responder, say("I started on the login."));
     let run = wait(client, run.id, |r| r.status == Status::Completed);
-    (run, coordinator)
+    (run, responder, coordinator)
 }
 
 fn texts(client: &Client, space: i64) -> Vec<String> {
@@ -83,7 +91,7 @@ async fn a_separate_coordinator_does_the_work_and_only_the_responder_writes_to_t
     fixture(|home, requests| {
         let client = asking(home);
         let space = client.open_space(home, "login").expect("space").id;
-        let (run, coordinator) = hand_over(&client, &requests, space);
+        let (run, responder, coordinator) = hand_over(&client, &requests, space);
         assert!(coordinator.body.to_string().contains("Check sign-in"));
         let task = client
             .tasks(space)
@@ -99,8 +107,11 @@ async fn a_separate_coordinator_does_the_work_and_only_the_responder_writes_to_t
             matches!(r.status, Status::AwaitingApproval { .. })
         });
         client.decide(owner, true).expect("approve worker");
-        reply(&next(&requests, "worker"), DONE);
+        let worker = next(&requests, "worker");
+        assert!(prompted(&worker, dux_agent::WORKER), "{}", worker.body);
+        reply(&worker, DONE);
         let wake = next(&requests, "coordinator resumes");
+        assert!(prompted(&wake, dux_agent::COORDINATOR), "{}", wake.body);
         assert!(wake.body.to_string().contains("agent.settled"));
         reply(&wake, FINISH);
 
@@ -114,8 +125,14 @@ async fn a_separate_coordinator_does_the_work_and_only_the_responder_writes_to_t
         assert!(
             words
                 .body
-                .get("tools")
-                .is_none_or(|t| t.as_array().is_some_and(Vec::is_empty))
+                .to_string()
+                .contains(crate::engine::reports::HEADING)
+        );
+        let role = |r: &Request| r.body.get("instructions").cloned();
+        assert_eq!(
+            role(&words),
+            role(&responder),
+            "one agent talks to the user"
         );
         assert_eq!(
             texts(&client, space).len(),
@@ -129,6 +146,10 @@ async fn a_separate_coordinator_does_the_work_and_only_the_responder_writes_to_t
         assert_eq!(last.message.text, "Login is fixed, Safari included.");
         assert_eq!(last.message.reply_to, Some(task.origin));
         assert_eq!(last.task_ids, vec![task.id]);
+        let interface = Client::discover(home).expect("another client");
+        let live = interface.workspace(space).expect("live page");
+        let shown = live.page().messages.last().expect("a report is shown");
+        assert_eq!(shown.message.id, last.message.id);
         let done = client.tasks(space).get(task.id).expect("task");
         assert_eq!(done.state, dux_protocol::TaskState::Completed);
 
@@ -153,7 +174,7 @@ async fn the_users_words_reach_a_working_coordinator_before_it_can_finish() {
     fixture(|home, requests| {
         let client = Client::discover(home).expect("connect");
         let space = client.open_space(home, "login").expect("space").id;
-        let (_, coordinator) = hand_over(&client, &requests, space);
+        let (_, _, coordinator) = hand_over(&client, &requests, space);
         let task = client
             .tasks(space)
             .list()
@@ -207,7 +228,7 @@ async fn a_question_and_its_answer_travel_through_the_responder() {
     fixture(|home, requests| {
         let client = Client::discover(home).expect("connect");
         let space = client.open_space(home, "login").expect("space").id;
-        let (_, coordinator) = hand_over(&client, &requests, space);
+        let (_, _, coordinator) = hand_over(&client, &requests, space);
         reply(&coordinator, ASK);
         let words = next(&requests, "question");
         assert!(words.body.to_string().contains("Which browser matters?"));
@@ -238,10 +259,10 @@ async fn progress_reaches_the_user_while_the_coordinator_keeps_working() {
     fixture(|home, requests| {
         let client = Client::discover(home).expect("connect");
         let space = client.open_space(home, "login").expect("space").id;
-        let (_, coordinator) = hand_over(&client, &requests, space);
+        let (_, _, coordinator) = hand_over(&client, &requests, space);
         reply(&coordinator, REPORT);
         let (a, b) = (next(&requests, "first"), next(&requests, "second"));
-        let (words, coordinator) = if a.body.to_string().contains("its coordinator has something") {
+        let (coordinator, words) = if prompted(&a, dux_agent::COORDINATOR) {
             (a, b)
         } else {
             (b, a)
@@ -268,7 +289,7 @@ async fn a_report_survives_a_restart_and_a_silent_responder() {
     restarting_fixture(|home, requests, restart| {
         let client = Client::discover(home).expect("connect");
         let space = client.open_space(home, "login").expect("space").id;
-        let (_, coordinator) = hand_over(&client, &requests, space);
+        let (_, _, coordinator) = hand_over(&client, &requests, space);
         reply(&coordinator, FINISH);
         let _words = next(&requests, "announcement");
         client.stop(home).expect("stop mid-announcement");

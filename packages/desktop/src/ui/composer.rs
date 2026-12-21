@@ -9,7 +9,7 @@ impl Palette {
         let model_hint;
         let placeholder = if s.steering() {
             "Add an instruction"
-        } else if s.reply.is_some() {
+        } else if s.reply.is_some() || s.open_thread().is_some() {
             "Write a reply"
         } else if s.page.focus.is_some() {
             "Viewing earlier tasks"
