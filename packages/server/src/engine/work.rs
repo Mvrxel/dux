@@ -1,4 +1,4 @@
-use super::{Fault, Result, spaces, tasks, topics};
+use super::{Fault, Result, automations, spaces, tasks, topics};
 use dux_protocol::{
     SPACE_PAGE,
     live::WINDOW,
@@ -36,6 +36,7 @@ pub(crate) fn page(db: &mut Connection, space: i64, input: Read) -> Result<Page>
         .then(|| tasks::list(&tx, space, false))
         .transpose()?;
     let folder = spaces::folder(&tx, space)?;
+    let needs_you = automations::needs_you(&tx)?;
     tx.commit()?;
 
     let mut reuse = Vec::new();
@@ -74,6 +75,7 @@ pub(crate) fn page(db: &mut Connection, space: i64, input: Read) -> Result<Page>
         messages,
         reuse,
         folder,
+        needs_you,
     })
 }
 

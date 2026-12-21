@@ -66,6 +66,11 @@ pub(super) fn approvals(db: &Connection) -> Result<Approvals> {
     Ok(serde_json::from_str(&mode)?)
 }
 
+/// The model for work that nobody chose one for.
+pub(super) fn model(db: &Connection) -> Result<String> {
+    Ok(db.query_row("SELECT model FROM profile", [], |r| r.get(0))?)
+}
+
 fn validate_model(model: &str) -> Result<()> {
     if model.is_empty()
         || model.len() > 128

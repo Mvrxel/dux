@@ -242,6 +242,7 @@ impl Engine {
             messages: super::topics::recent(db, id, 0)?,
             tasks: self.tasks(id)?,
             folder: folder(db, id)?,
+            needs_you: super::automations::needs_you(db)?,
             space,
             names,
             entries,

@@ -62,8 +62,9 @@ pub(super) fn commands() -> Vec<Command> {
             .about("Create .dux/scripts/NAME.js from a private version")
             .arg(arg!(<script>)),
         Command::new("schedule")
-            .about("Schedule name@version on the server")
+            .about("Schedule a script or workflow name@version on the server")
             .arg(arg!(<script>))
+            .arg(arg!(--workflow "The name is a saved workflow"))
             .arg(arg!(<cron>))
             .arg(input)
             .arg(arg!(--timezone <ZONE>).default_value("UTC"))
@@ -240,9 +241,16 @@ pub(super) fn run(client: &Client, command: &str, args: &ArgMatches) -> Result<(
         "scripts" => println!("{}", code.scripts()?.join("\n")),
         "publish" => println!("{}", code.publish(get("script")?)?),
         "schedule" => {
+            let reference = Some(get("script")?.to_owned());
+            let (script, workflow) = if args.get_flag("workflow") {
+                (None, reference)
+            } else {
+                (reference, None)
+            };
             let schedule = Schedule {
                 request_id: Uuid::new_v4(),
-                script: get("script")?.into(),
+                script,
+                workflow,
                 cron: get("cron")?.into(),
                 timezone: get("timezone")?.into(),
                 notify: serde_json::from_value(json!(get("notify")?))?,

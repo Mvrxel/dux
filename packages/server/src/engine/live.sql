@@ -71,6 +71,16 @@ END;
 CREATE TEMP TRIGGER work_task AFTER UPDATE ON tasks BEGIN
     UPDATE work_heads SET revision=revision+1,tasks=tasks+1 WHERE space=NEW.space;
 END;
+-- Every Space shows what waits for the user anywhere, so these changes reach all of them.
+CREATE TEMP TRIGGER work_blocked AFTER UPDATE OF state ON tasks
+WHEN (OLD.state='blocked')!=(NEW.state='blocked') BEGIN
+    UPDATE work_heads SET revision=revision+1 WHERE space!=NEW.space;
+END;
+CREATE TEMP TRIGGER work_asking AFTER UPDATE OF snapshot ON runs
+WHEN (OLD.state='awaiting_approval')!=(NEW.state='awaiting_approval') BEGIN
+    UPDATE work_heads SET revision=revision+1
+        WHERE space!=(SELECT space_id FROM space_runs WHERE run_id=NEW.id);
+END;
 CREATE TEMP TRIGGER work_event AFTER INSERT ON task_events BEGIN
     UPDATE work_heads SET revision=revision+1,tasks=tasks+1
         WHERE space=(SELECT space FROM tasks WHERE id=NEW.task);

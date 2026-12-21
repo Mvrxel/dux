@@ -47,6 +47,7 @@ pub(super) fn snapshot(run: Option<Run>) -> Update {
     Update::Snapshot(
         Arc::new(SpaceSnapshot {
             folder: None,
+            needs_you: vec![],
             sequence: 0,
             messages: vec![],
             tasks: vec![],

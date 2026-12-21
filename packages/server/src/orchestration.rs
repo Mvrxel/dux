@@ -5,13 +5,15 @@ use axum::{
     routing::{get, post},
 };
 use dux_protocol::{
-    Definition, HistoryPage, Launch, SaveWorkflow, SearchHit, Task, TaskControl, Topic,
+    Automations, Definition, HistoryPage, Launch, SaveWorkflow, SearchHit, Task, TaskControl,
+    Topic, automation,
 };
 use std::time::Duration;
 
 pub(super) fn routes() -> Router<Host> {
     Router::new()
         .route("/capabilities", get(capabilities))
+        .route("/automations", get(automations))
         .route("/tasks", get(tasks))
         .route("/tasks/{id}", get(task))
         .route(
@@ -42,6 +44,63 @@ async fn capabilities(
 ) -> Result<Json<serde_json::Value>> {
     host.engine.call(move |e| e.directory(space)).await?;
     Ok(Json(host.code.capabilities()))
+}
+
+async fn automations(
+    State(host): State<Host>,
+    Path(space): Path<i64>,
+) -> Result<Json<Automations>> {
+    let (mut found, folder, saved) = host
+        .engine
+        .call(move |e| {
+            Ok((
+                e.automations(space)?,
+                e.current_folder(space)?,
+                e.scripts(space)?,
+            ))
+        })
+        .await?;
+    let skills = if let Some(folder) = folder {
+        tokio::task::spawn_blocking(move || crate::project::catalog(&folder))
+            .await
+            .map_err(|e| Fault::Storage(e.into()))??
+    } else {
+        Vec::new()
+    };
+    // Versions of one script count once.
+    let scripts = saved
+        .iter()
+        .map(|reference| automation::title(reference))
+        .collect::<std::collections::BTreeSet<_>>();
+    let items = [
+        (
+            "scripts",
+            "Scripts",
+            scripts.into_iter().collect::<Vec<_>>(),
+        ),
+        (
+            "skills",
+            "Skills",
+            skills.iter().map(|s| automation::title(&s.name)).collect(),
+        ),
+    ]
+    .into_iter()
+    .filter(|(.., names)| !names.is_empty())
+    .map(|(key, title, names)| automation::Item {
+        key: key.into(),
+        title: title.into(),
+        detail: names.join(", "),
+        ..automation::Item::default()
+    })
+    .collect::<Vec<_>>();
+    if !items.is_empty() {
+        found.sections.push(automation::Section {
+            key: "reusable".into(),
+            title: "What dux can reuse".into(),
+            items,
+        });
+    }
+    Ok(Json(found))
 }
 
 async fn tasks(State(host): State<Host>, Path(space): Path<i64>) -> Result<Json<Vec<Task>>> {

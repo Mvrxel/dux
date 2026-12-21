@@ -1,4 +1,6 @@
 pub mod approval;
+pub mod automation;
+pub use automation::{Automations, NeedsYou};
 pub mod device;
 pub mod live;
 pub mod turn;
@@ -250,6 +252,8 @@ pub struct SpaceSnapshot {
     pub space: Space,
     #[serde(default)]
     pub folder: Option<String>,
+    #[serde(default)]
+    pub needs_you: Vec<NeedsYou>,
     pub names: Vec<String>,
     pub entries: Vec<Entry>,
     pub focus: Option<RunId>,
