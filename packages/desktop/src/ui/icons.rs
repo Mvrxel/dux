@@ -96,3 +96,23 @@ pub static FOLDER: Icon = line(
     "folder",
     r#"<path d="M3 7.5A2.5 2.5 0 0 1 5.500 5h3.600l2.200 2.500h7.200A2.500 2.500 0 0 1 21 10v6.500a2.500 2.500 0 0 1-2.500 2.500h-13A2.500 2.500 0 0 1 3 16.500Z" stroke="currentColor" stroke-width="1.600" stroke-linejoin="round"/>"#,
 );
+pub static FLOW: Icon = line(
+    "flow",
+    r#"<g stroke="currentColor" stroke-width="1.7"><circle cx="5" cy="12" r="2.6"/><circle cx="19" cy="5.5" r="2.6"/><circle cx="19" cy="18.5" r="2.6"/><path d="M7.6 12H12V5.5h4.4M12 12v6.500h4.400"/></g>"#,
+);
+pub static CLOCK: Icon = line(
+    "clock",
+    r#"<circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.7"/><path d="M12 7v5l3.200 2" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>"#,
+);
+pub static BOLT: Icon = line(
+    "bolt",
+    r#"<path d="M13.500 3 5.500 13.500H12L10.500 21l8-10.500H12Z" stroke="currentColor" stroke-width="1.700" stroke-linejoin="round"/>"#,
+);
+pub static CODE: Icon = line(
+    "code",
+    r#"<path d="m8 6.500-5.500 5.500L8 17.500m8-11 5.500 5.500-5.500 5.500" stroke="currentColor" stroke-width="1.700" stroke-linecap="round" stroke-linejoin="round"/>"#,
+);
+pub static BOOK: Icon = line(
+    "book",
+    r#"<path d="M5 18V5.500A2 2 0 0 1 7 3.500h12v17H7.500A2.500 2.500 0 0 1 5 18Zm0 0a2.500 2.500 0 0 1 2.500-2.500H19" stroke="currentColor" stroke-width="1.700" stroke-linejoin="round"/>"#,
+);

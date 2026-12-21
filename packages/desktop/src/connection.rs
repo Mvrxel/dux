@@ -66,6 +66,7 @@ impl State {
                 focus: None,
                 previous: None,
                 next: None,
+                needs_you: vec![],
                 folder: None,
             },
         );

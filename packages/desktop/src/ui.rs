@@ -1,3 +1,4 @@
+mod automations;
 mod composer;
 mod connection;
 mod details;
@@ -5,6 +6,7 @@ mod icons;
 mod palette;
 mod reply;
 mod spaces;
+mod steps;
 mod transcript;
 mod work;
 
@@ -169,6 +171,12 @@ impl Palette {
         }
         if s.offline {
             bottom = bottom.child(self.note("Connection lost. Waiting for the dux server…"));
+        }
+        if work.is_none()
+            && s.page.focus.is_none()
+            && let Some(strip) = self.strip(s, cx.is_reduced_motion())
+        {
+            bottom = bottom.child(strip);
         }
         root = root.child(chat.child(bottom.child(self.composer(s, height))));
         if let Some(work) = work {

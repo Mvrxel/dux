@@ -19,6 +19,8 @@ enum Work {
     Connection,
     Details,
     Tasks,
+    Automations,
+    NeedsYou,
     Activity(RunId),
     Task(i64),
 }
@@ -53,6 +55,8 @@ struct State {
     catalog: Catalog,
     search: TextEdit,
     work: Option<Work>,
+    /// The panel to show once this Space has loaded.
+    opening: Option<(i64, Work)>,
     requested: Option<Query>,
     inspection: Option<Result<Inspection>>,
     expanded_handoff: Option<RunId>,
@@ -93,6 +97,7 @@ impl State {
             catalog: Catalog::Idle,
             search: TextEdit::default(),
             work: None,
+            opening: None,
             requested: None,
             inspection: None,
             expanded_handoff: None,
@@ -140,6 +145,10 @@ impl State {
     fn inspect_panel(&mut self) {
         let query = match self.work {
             Some(Work::Details) => Some(Query::Details),
+            // Any change of the work may have finished or started something that repeats.
+            Some(Work::Automations) => Some(Query::Automations {
+                revision: self.page.tasks.iter().map(|t| t.revision).sum(),
+            }),
             Some(Work::Activity(id)) => Some(Query::Run {
                 id,
                 revision: self.revision(id),
@@ -161,7 +170,14 @@ impl State {
         }
         // A helper reports often. Keep its last view on screen while the next one loads.
         let same = matches!((&query, &self.inspection),
-            (Some(Query::Run { id, .. }), Some(Ok(Inspection::Run(entry)))) if entry.run.id == *id);
+            (Some(Query::Run { id, .. }), Some(Ok(Inspection::Run(entry)))) if entry.run.id == *id)
+            || matches!(
+                (&query, &self.inspection),
+                (
+                    Some(Query::Automations { .. }),
+                    Some(Ok(Inspection::Automations(_)))
+                )
+            );
         if !same {
             self.inspection = None;
         }
@@ -281,7 +297,10 @@ impl State {
                 self.pending = false;
                 let sending = std::mem::take(&mut self.sending);
                 match result {
-                    Err(error) => self.error = Some(error.to_string()),
+                    Err(error) => {
+                        self.opening = None;
+                        self.error = Some(error.to_string());
+                    }
                     Ok(Some(page)) => {
                         if self.page.space.id != page.space.id {
                             self.drafts
@@ -302,6 +321,11 @@ impl State {
                         self.close_work();
                         self.panel_closed = closed;
                         self.menu = None;
+                        if let Some((space, work)) = self.opening.take()
+                            && space == self.page.space.id
+                        {
+                            self.open_work(work);
+                        }
                         tx.scroll_to_bottom("messages");
                     }
                     Ok(None) if sending => {
@@ -411,6 +435,21 @@ impl State {
             self.hint.clear();
         }
         self.work = Some(work);
+    }
+
+    /// Opens the work behind an item from any Space.
+    fn attend(&mut self, item: &dux_protocol::NeedsYou) {
+        let work = match (item.task, item.run) {
+            (Some(task), _) => Work::Task(task),
+            (None, Some(run)) => Work::Activity(run),
+            (None, None) => Work::Tasks,
+        };
+        if item.space.id == self.page.space.id {
+            self.open_work(work);
+        } else {
+            self.post(Command::Browse(item.space.id, None));
+            self.opening = self.pending.then_some((item.space.id, work));
+        }
     }
 
     fn close_work(&mut self) {

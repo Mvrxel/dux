@@ -20,8 +20,11 @@ pub(super) enum Handler {
 #[derive(Clone, Copy)]
 pub(super) enum WorkspaceOp {
     FsRead,
+    FsList,
     FsGlob,
     FsSearch,
+    FsEdit,
+    FsWrite,
     FsPatch,
     ShellExec,
     SkillsList,
@@ -56,6 +59,7 @@ const RESPONDER: &[&str] = &[
     "workflows.list",
     "workflows.get",
     "fs.read",
+    "fs.list",
     "fs.glob",
     "fs.search",
     "skills.list",
@@ -249,20 +253,38 @@ pub(super) const BUILTINS: &[Spec] = &[
     Spec {
         name: "fs.read",
         handler: Handler::Workspace(WorkspaceOp::FsRead),
-        signature: "(path) -> {path, text, hash}",
+        signature: "(path, {offset?, limit?}?) -> {path, text, hash?, nextOffset?}, offset and limit in lines, hash only for a complete file",
+        access: Read,
+    },
+    Spec {
+        name: "fs.list",
+        handler: Handler::Workspace(WorkspaceOp::FsList),
+        signature: "(path?) -> {name, type: 'file'|'directory'|'link'}[]",
         access: Read,
     },
     Spec {
         name: "fs.glob",
         handler: Handler::Workspace(WorkspaceOp::FsGlob),
-        signature: "(pattern) -> path[]",
+        signature: "(pattern, {path?}?) -> path[], up to 100, pattern relative to the project root",
         access: Read,
     },
     Spec {
         name: "fs.search",
         handler: Handler::Workspace(WorkspaceOp::FsSearch),
-        signature: "(literal, {glob}?) -> {path, line, text}[]",
+        signature: "(text, {regex?: boolean, glob?, path?}?) -> {path, line, text}[], up to 100",
         access: Read,
+    },
+    Spec {
+        name: "fs.edit",
+        handler: Handler::Workspace(WorkspaceOp::FsEdit),
+        signature: "(path, {oldText, newText, replaceAll?}[]) -> {path, hash}, each oldText must match the current file exactly once",
+        access: Approval(""),
+    },
+    Spec {
+        name: "fs.write",
+        handler: Handler::Workspace(WorkspaceOp::FsWrite),
+        signature: "(path, text, {expectedHash?}?) -> {path, hash}, creates a file and its directories, expectedHash replaces an existing file",
+        access: Approval(""),
     },
     Spec {
         name: "fs.patch",
@@ -273,7 +295,7 @@ pub(super) const BUILTINS: &[Spec] = &[
     Spec {
         name: "shell.exec",
         handler: Handler::Workspace(WorkspaceOp::ShellExec),
-        signature: "(command, {timeout}?) -> {stdout, stderr, code}, timeout in seconds",
+        signature: "(command, {timeout?, cwd?, maxBytes?}?) -> {stdout, stderr, code, signal, timedOut, truncated}, timeout in seconds up to 600, default 120",
         access: Approval(SHELL),
     },
     Spec {

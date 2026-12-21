@@ -3,6 +3,7 @@ pub mod automation;
 pub use automation::{Automations, NeedsYou};
 pub mod device;
 pub mod live;
+pub mod operation;
 pub mod turn;
 pub use turn::{AccountState, Approvals, Folder, PersonalSpace, Profile, Receipt, Turn};
 mod task;

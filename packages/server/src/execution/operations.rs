@@ -28,7 +28,7 @@ impl Runner<'_> {
             return Err("Operation unavailable in this space".into());
         }
         let builtin = BUILTINS.iter().find(|op| op.name == name);
-        let detail = self.approval_detail(&name, &args, builtin, readonly)?;
+        let (detail, args) = self.approval(&name, args, builtin, readonly).await?;
         let scope = self.scope;
         let label = approval::label(&name, &args);
         let operation = name.clone();
@@ -63,4 +63,14 @@ impl Runner<'_> {
 
 pub(super) fn names() -> impl Iterator<Item = &'static str> {
     BUILTINS.iter().map(|op| op.name)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn every_operation_is_described_in_plain_words() {
+        for name in super::names() {
+            assert!(dux_protocol::operation::known(name), "describe {name}");
+        }
+    }
 }

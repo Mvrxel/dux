@@ -8,8 +8,13 @@ use std::fmt;
 pub const PERSONAL: &str = include_str!("prompt/personal.md");
 pub const PROPOSALS: &str = include_str!("prompt/proposals.md");
 pub const RESPOND: &str = include_str!("prompt/respond.md");
+pub const AUTOMATIONS: &str = include_str!("prompt/automations.md");
 pub const ANNOUNCE: &str = include_str!("prompt/announce.md");
-pub const CODE: &str = include_str!("prompt/code.md");
+pub const CODE: &str = concat!(
+    include_str!("prompt/files.md"),
+    include_str!("prompt/code.md")
+);
+pub const FILES: &str = include_str!("prompt/files.md");
 
 pub struct CodeCall {
     pub id: String,
@@ -69,6 +74,7 @@ impl Agent for Dux {
         }
     }
 }
+
 /// Tells the model where its file and shell operations act.
 pub fn folder(directory: Option<&std::path::Path>) -> String {
     directory.map_or_else(

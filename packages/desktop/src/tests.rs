@@ -21,6 +21,7 @@ fn page(id: i64) -> SpaceSnapshot {
         previous: None,
         next: None,
         folder: None,
+        needs_you: vec![],
     }
 }
 
