@@ -793,7 +793,9 @@ impl Palette {
         }
         let latest = entry
             .activity
-            .last()
+            .iter()
+            // The operation starts after its approval, so it is still the latest work.
+            .rfind(|a| a.kind != ActivityKind::Approved)
             .filter(|_| run.status == Status::Generating)
             .map(|a| a.id);
         let lines = entry

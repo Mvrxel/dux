@@ -114,6 +114,14 @@ fn a_scheduled_workflow_runs_in_its_folder_once_and_stays_out_of_the_conversatio
     assert_eq!(build.directory.as_deref(), Some("/shop".as_ref()));
     assert!(e.ready().expect("one step at a time").is_none());
 
+    // Nobody wrote the request, so a safety check must not read it as the user's permission.
+    let scope = Scope {
+        space,
+        run: build.id,
+        attempt: build.attempt,
+    };
+    assert!(e.background(scope).expect("background").said.is_empty());
+
     // Moving the Space leaves work in progress where it began, and a schedule never overlaps itself.
     e.set_folder(space, Some("/later".into())).expect("move");
     assert!(e.due(at(due + 86_400)).expect("next day").is_none());

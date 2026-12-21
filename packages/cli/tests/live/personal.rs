@@ -54,6 +54,7 @@ fn personal_commands_share_the_profile_and_keep_projects_explicit() {
     assert_eq!(cli(&home, &["folder", "--space", name]).trim(), "No folder");
     assert_eq!(cli(&home, &["folder", "--clear"]).trim(), "No folder");
     assert_eq!(cli(&home, &["mode"]).trim(), "auto");
+    assert_eq!(cli(&home, &["mode", "full"]).trim(), "full");
     assert_eq!(cli(&home, &["mode", "ask"]).trim(), "ask");
     let links = read(&["projects", "--attach", project.to_str().expect("path")]);
     let project_id = links.pointer("/0/id").expect("linked project").to_string();

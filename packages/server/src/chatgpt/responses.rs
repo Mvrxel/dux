@@ -104,7 +104,7 @@ fn request_body(model: &str, request: &dux_agent::ModelRequest) -> Value {
     if model == super::GPT_6_3_ASTRA
         && let Some(fields) = body.as_object_mut()
     {
-        fields.insert("reasoning".into(), json!({"effort": "medium"}));
+        fields.insert("reasoning".into(), json!({"effort": request.effort}));
     }
     body
 }

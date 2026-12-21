@@ -242,6 +242,19 @@ fn settings_lead_to_the_folder_window_and_choose_whether_dux_asks() {
         queue.try_recv(),
         Ok(Command::Approvals(Approvals::Ask))
     ));
+    ui.update(|s, tx| {
+        s.receive(Event::ProjectChanged(Err("offline".into())), tx);
+    });
+    ui.frame(0.1);
+    assert!(says(
+        &ui,
+        "Routine work runs right away. A model checks other actions first, and dux asks you when it has a concern."
+    ));
+    ui.click("mode-full");
+    assert!(matches!(
+        queue.try_recv(),
+        Ok(Command::Approvals(Approvals::Full))
+    ));
 }
 
 fn step(id: &str, needs: &[&str], state: &str, run: Option<RunId>) -> dux_protocol::StepStatus {

@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    checks::{CLEAR, brief},
+    *,
+};
 use dux_protocol::{TaskState, automation::Outcome};
 
 /// Saves two steps, repeats them every night and starts them now.
@@ -21,6 +24,18 @@ async fn a_conversation_runs_a_workflow_and_keeps_it_for_later() {
         let first = requests.recv_timeout(WAIT).expect("conversation");
         assert!(first.body.to_string().contains("schedules.create"));
         first.output.blocking_send(SET_UP).expect("set up");
+
+        // Each lasting or costly change is checked against what the user asked for.
+        for operation in ["schedules.create", "hooks.on", "workflows.run"] {
+            let check = requests.recv_timeout(WAIT).expect("safety check");
+            let brief = brief(&check);
+            assert!(brief.to_string().contains(operation), "{brief}");
+            assert_eq!(
+                brief.get("user_messages"),
+                Some(&json!(["Check the release now and every night"]))
+            );
+            check.output.blocking_send(CLEAR).expect("clear");
+        }
 
         let build = requests.recv_timeout(WAIT).expect("first step");
         assert!(build.body.to_string().contains("Build it"));

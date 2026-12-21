@@ -1,10 +1,7 @@
 use super::{Engine, Fault, Result, chat, parse_uuid, spaces};
-use dux_protocol::{
-    ActivityKind, Approvals, Call, Decision, Execute, Program, Run, RunId, Save, Status,
-};
+use dux_protocol::{ActivityKind, Call, Decision, Execute, Program, Run, RunId, Save, Status};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
-use tokio::sync::oneshot;
 use uuid::Uuid;
 
 pub(super) fn schema(db: &Connection) -> Result<()> {
@@ -100,7 +97,7 @@ pub(super) fn program(db: &Connection, id: RunId) -> Result<Option<Execute>> {
 
 pub(super) fn abandon(db: &Connection, attempt: Uuid) -> Result<()> {
     db.execute("UPDATE code_ops SET state=CASE WHEN state='running' THEN 'uncertain' ELSE 'cancelled' END
-      WHERE state IN ('running','pending') AND call_id IN (SELECT id FROM code_calls WHERE attempt=?1)",[attempt.to_string()])?;
+      WHERE state IN ('running','pending','checking') AND call_id IN (SELECT id FROM code_calls WHERE attempt=?1)",[attempt.to_string()])?;
     db.execute(
         "UPDATE code_calls SET state='interrupted' WHERE state='running' AND attempt=?1",
         [attempt.to_string()],
@@ -108,7 +105,7 @@ pub(super) fn abandon(db: &Connection, attempt: Uuid) -> Result<()> {
     Ok(())
 }
 
-fn record(db: &Connection, run: &Run, kind: ActivityKind, label: &str) -> Result<()> {
+pub(super) fn record(db: &Connection, run: &Run, kind: ActivityKind, label: &str) -> Result<()> {
     spaces::record(db, run, kind, "Code", label, None)
 }
 
@@ -333,71 +330,6 @@ impl Engine {
             )
             .optional()?
             .ok_or(Fault::Missing)
-    }
-
-    pub(crate) fn begin_op(
-        &mut self,
-        scope: Scope,
-        call: Uuid,
-        name: String,
-        label: String,
-        detail: Option<std::result::Result<String, &'static str>>,
-    ) -> Result<(i64, Option<oneshot::Receiver<bool>>)> {
-        let mut run = self.active(scope)?;
-        // Read at every operation, so switching to Ask also covers work already running.
-        let detail = match super::personal::approvals(&self.db)? {
-            Approvals::Auto => None,
-            Approvals::Ask => detail.transpose().map_err(Fault::Invalid)?,
-        };
-        let tx = self.db.transaction()?;
-        if detail.is_some() && self.approvals.len() >= super::MAX_STREAMS {
-            return Err(Fault::Busy);
-        }
-        let approval = detail.as_ref().map(|_| Uuid::new_v4());
-        let state = if approval.is_some() {
-            "pending"
-        } else {
-            "running"
-        };
-        tx.execute(
-            "INSERT INTO code_ops(call_id,name,approval,state) VALUES(?1,?2,?3,?4)",
-            params![
-                call.to_string(),
-                name,
-                approval.map(|id| id.to_string()),
-                state
-            ],
-        )?;
-        let id = tx.last_insert_rowid();
-        record(&tx, &run, ActivityKind::Operation, &label)?;
-        if let (Some(approval), Some(detail)) = (approval, detail) {
-            run.status = Status::AwaitingApproval { approval };
-            run.draft = detail;
-            record(
-                &tx,
-                &run,
-                ActivityKind::ApprovalRequested,
-                &format!("Approve {name}? Inspect the operation before allowing it."),
-            )?;
-            super::save(&tx, &run)?;
-            if let Some(task) = super::tasks::membership(&tx, run.id)? {
-                super::events::emit(
-                    &tx,
-                    task,
-                    "approval.requested",
-                    "server",
-                    Some(run.id),
-                    serde_json::json!({"operation":name,"approval":approval}),
-                )?;
-            }
-        }
-        tx.commit()?;
-        let receiver = approval.map(|_| {
-            let (send, recv) = oneshot::channel();
-            self.approvals.insert(run.id, send);
-            recv
-        });
-        Ok((id, receiver))
     }
 
     pub(super) fn decide_code(&mut self, mut run: Run, decision: Decision) -> Result<Run> {
