@@ -37,6 +37,10 @@ impl Fixture {
         let (process, endpoint) = launch(&self.home, command, TIMEOUT, Duration::from_millis(25));
         let client = Client::discover(&self.home).expect("the server must be discoverable");
         client.health().expect("the private server must be ready");
+        // These tests cover the decisions a user makes. Auto mode has its own tests.
+        client
+            .set_approvals(dux_protocol::Approvals::Ask)
+            .expect("ask before effects");
         Server {
             _process: process,
             endpoint,

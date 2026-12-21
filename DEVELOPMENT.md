@@ -32,11 +32,35 @@ desktop window, with `/login` in the terminal, or with `dux login`. Type a
 question and press **Enter**. You can ask something else while dux works.
 An answer that arrives later quotes the original request.
 
+### Folders and approvals
+
+Give a Space a folder to work in. Click **Choose a folder** beside its name, or run
+`dux folder ~/code/shop --space Shop` with a path on the server. dux then reads
+the folder's `AGENTS.md`, edits files and runs commands there. Without a folder,
+a Space has no file or shell access. Changing the folder applies to new requests.
+Work already in progress, including its helpers, stays in the folder where it began.
+
+dux runs in **Auto** by default. It edits files, runs commands and starts helpers
+without asking. Commands use your OS account, so they can reach files outside
+the folder and use the network. To decide on each one, choose **Ask** in
+**Settings** or run `dux mode ask`. The change also covers work in progress.
+
+### Follow the work
+
+For a request with separate parts, dux starts helpers and keeps talking to you.
+**Work** shows each task with its helpers, what they are doing and what is
+waiting for you. In a wide window it stays beside the conversation. Open
+a helper to read its instructions, progress and result, add a hint, or stop it.
+The files it changed with `fs.edit`, `fs.write` or `fs.patch` are folded at the bottom. Changes made by
+shell commands are not listed there. A task can use up to 16 helpers. Stopping the original answer
+or the task stops its helpers too.
+
+### Spaces
+
 Use the left sidebar to find or create a personal Space. On small screens,
 open the current Space name first. In the terminal, use `/space Ideas`.
-Each personal Space keeps its own history. Main and personal Spaces have
-no working directory. Opening them never loads instructions from the folder
-you launched dux in.
+Each personal Space keeps its own history. Opening one never uses the folder
+you launched dux in. Only a folder you choose applies.
 
 ```sh
 dux --personal Ideas
@@ -53,18 +77,18 @@ Pass `--request-id UUID` to reuse an identity when retrying from a script.
 New profiles default to `gpt-6.3-astra` with `medium` reasoning effort.
 Set `DUX_MODEL` before creating a profile to start with a different model.
 To change the saved model, choose one available to your account in
-**Details** or use `/model NAME`. Reported token counts include helper
+**Settings** or use `/model NAME`. Reported token counts include helper
 calls when the provider supplies usage.
 
 ### Permissions in Main
 
-On a Linux host, connect a folder under **Details → Projects**, or run
-`dux projects --attach ./notes`. The model can see linked project names
-and paths. Reading a file requires a separate decision for that relative
+In **Ask** mode, a Space without a folder can still request a single action.
+Run `dux projects --attach ./notes` on a Linux host to link a project. The model
+can see linked project names and paths. Reading a file requires a separate decision for that relative
 path. An Analyst or Editor can use one model call with up to four selected
 messages from this Space. Each helper has no tools. The owner receives
-the findings and writes the public reply. Use a project window for edits,
-shell commands and saved automations.
+the findings and writes the public reply. Use a project window for schedules
+and saved workflows.
 
 Inspect the request and choose **Allow once** or **Reject**. In the
 terminal use **F7** or **F8**. Typing “yes” sends an ordinary message.
@@ -94,21 +118,21 @@ between a desktop on one machine and a server on another.
 ## Desktop
 
 Pass a folder, as in `dux .`, to open a project. Use `dux --space NAME`
-to open a named project Space in the current folder. The button at the top right opens **Details**. On narrow
-windows it covers the conversation. Close it with **×** or **Esc** to
+to open a named project Space in the current folder. The buttons at the top right open **Work** and **Settings**. On narrow
+windows the panel covers the conversation. Close it with **×** or **Esc** to
 return to your draft.
 
-- **Details** lets you choose a model and theme. **System** follows changes
+- **Settings** lets you choose a folder, approvals, a model and a theme. **System** follows changes
   to your desktop appearance by default. Choose **Light** or **Dark** to
   override it. The choice is saved in your local dux profile.
-- **Details** also shows the space's routines and
+- **Settings** also shows the space's routines and
   recent topics when available. Token counts cover the displayed runs with
   reported usage. They do not measure your remaining subscription allowance.
 - **Work** lists server tasks by goal and standalone runs in the current
   view. Search filters this list. Choose a row to see a task summary or
   a run's history.
-- Expand **Activity** in a task to see its recent events and workflow steps.
-  Select a coordinator or worker to focus its run.
+- Expand **Everything that happened** in a task to see its recent events and
+  workflow steps. Select a helper to open its run.
 
 Project windows start in **Local** mode. Try the sample handoff or type a goal.
 Press **Enter** to send and **Shift+Enter** for a new line. Use the arrow on
@@ -116,7 +140,7 @@ an unfinished handoff to add instructions.
 Review the draft or operation before choosing **Approve** or **Reject**.
 Click a collapsed `handoff.md` to read it again.
 
-For model chat, run `dux login` in a shell. Choose a model in **Details**
+For model chat, run `dux login` in a shell. Choose a model under the message box
 or type `/model`. Choose **Local** to return to offline tasks.
 Hover over a recent public message or tab to its reply arrow to quote
 that specific message. A quoted reply uses the selected model and leaves
@@ -472,8 +496,9 @@ The worker uses a Linux syscall allowlist, a 32 MiB JavaScript heap, a CPU
 limit and a three-second timeout between host calls. The host checks each
 operation. A single call supports up to 64 operations including nested scripts.
 Source is limited to 32 KiB and results to 16 KiB. An attempt that answers
-you is bounded to 12 model steps and 16 top-level calls. A coordinator or
-worker gets 40 steps and 64 calls, and is told when three steps remain.
+you is bounded to 12 model steps and 16 top-level calls. A coordinator,
+a helper or a conversation with a folder gets 40 steps and 64 calls, and is
+told when three steps remain.
 
 - `fs.read`, `fs.list`, `fs.glob` and `fs.search` work under the project root.
   They use Linux `openat2` and reject links, credentials and the dux profile.
@@ -490,9 +515,10 @@ worker gets 40 steps and 64 calls, and is told when three steps remain.
 - `fs.edit(path, [{oldText, newText}])` replaces exact text and keeps the
   file's line endings. `fs.write(path, text)` creates a file and its missing
   directories. To replace a whole file, pass `{expectedHash: file.hash}` from
-  a complete `fs.read` to `fs.write` or `fs.patch`. The approval shows the
-  resulting lines. If the file changes while you decide, nothing is written.
-- `shell.exec(command, {timeout, cwd})` runs an approved command in bash with
+  a complete `fs.read` to `fs.write` or `fs.patch`. In **Ask** mode the
+  approval shows the resulting lines. If the file changes while you decide,
+  nothing is written.
+- `shell.exec(command, {timeout, cwd})` runs a command in bash with
   the server user's OS permissions. It gets the server's `PATH`, home, user,
   locale, time zone and temporary directory. Other variables, such as provider
   keys, are not passed on. The timeout is 120 seconds unless you set up to 600.
@@ -502,7 +528,8 @@ worker gets 40 steps and 64 calls, and is told when three steps remain.
   command can access files outside the project and use the network. Inspect
   the exact command and the repository code it invokes before approving.
 - Operations requested by JavaScript that change files, run shell commands,
-  manage schedules or start or steer agents require a fresh decision.
+  manage schedules or start or steer agents require a fresh decision in **Ask**
+  mode. In **Auto**, the default, they run immediately.
   Approvals are single-use. Cancelling or steering a model attempt retires
   its pending decision. A restart interrupts active attempts and preserves
   uncertain effects for inspection. Check the workspace before rerunning.
@@ -597,6 +624,9 @@ commands. The live protocol and work cursors stay the same.
 | --- | --- |
 | `GET /profile` | Server ID, profile generation, Main ID, features, model and account state. |
 | `PUT /profile/model` | Set the model for future personal turns with `{"model":"MODEL"}`. |
+| `PUT /profile/approvals` | Choose `{"approvals":"auto"}` or `"ask"`. Read the current value from `GET /profile`. |
+| `PUT /spaces/{space}/folder` | Set the folder for new requests with `{"directory":"/path"}`, or `null` to remove it. |
+| `GET /spaces/{space}/runs/{id}` | One run and its recent activity, including helpers. |
 | `POST /spaces` | Send a UUID `request_id` and `name` to create a personal Space. |
 | `POST /spaces/{space}/turns` | Send a UUID `request_id`, UTF-8 `text` up to 16 KiB and optional `reply_to` and `attention`. A committed receipt returns HTTP 202 and the request, message, run and attempt IDs. |
 | `GET /spaces/{space}/projects` | List linked projects. |

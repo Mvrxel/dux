@@ -64,6 +64,29 @@ async fn decide(
     host.change(move |engine| engine.decide(id, input)).await
 }
 
+/// Resolves a folder on this machine to its canonical path.
+pub(crate) async fn canonical(directory: std::path::PathBuf) -> Result<std::path::PathBuf> {
+    tokio::task::spawn_blocking(move || {
+        if !directory.is_absolute() || !directory.is_dir() {
+            return Err(Fault::Invalid("Supply an absolute project directory"));
+        }
+        directory
+            .canonicalize()
+            .map_err(|e| Fault::Storage(e.into()))
+    })
+    .await
+    .map_err(|e| Fault::Storage(e.into()))?
+}
+
+async fn entry(
+    State(host): State<Host>,
+    Path((space, id)): Path<(i64, RunId)>,
+) -> Result<Json<dux_protocol::Entry>> {
+    host.engine
+        .call(move |e| e.entry(space, id).map(Json))
+        .await
+}
+
 async fn open_space(
     State(host): State<Host>,
     Json(input): Json<crate::turns::SpaceInput>,
@@ -74,18 +97,7 @@ async fn open_space(
         }
         crate::turns::SpaceInput::Project(value) => value,
     };
-    input = tokio::task::spawn_blocking(move || {
-        if !input.directory.is_absolute() || !input.directory.is_dir() {
-            return Err(Fault::Invalid("Supply an absolute project directory"));
-        }
-        input.directory = input
-            .directory
-            .canonicalize()
-            .map_err(|e| Fault::Storage(e.into()))?;
-        Ok(input)
-    })
-    .await
-    .map_err(|e| Fault::Storage(e.into()))??;
+    input.directory = canonical(input.directory).await?;
     host.change(move |engine| engine.open_space(input)).await
 }
 
@@ -202,6 +214,15 @@ pub(crate) fn routes(host: Host, accounts: Router) -> Router {
         )
         .route("/v1/profile", get(crate::turns::profile))
         .route("/v1/profile/model", axum::routing::put(crate::turns::model))
+        .route(
+            "/v1/profile/approvals",
+            axum::routing::put(crate::turns::approvals),
+        )
+        .route(
+            "/v1/spaces/{space}/folder",
+            axum::routing::put(crate::turns::folder),
+        )
+        .route("/v1/spaces/{space}/runs/{id}", get(entry))
         .route(
             "/v1/spaces/{space}/turns",
             post(crate::turns::admit).layer(DefaultBodyLimit::max(128 * 1024)),

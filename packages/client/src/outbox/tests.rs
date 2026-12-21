@@ -5,6 +5,7 @@ use dux_protocol::AccountState;
 fn encrypted_messages_survive_restart_and_only_open_in_their_own_profile() {
     let home = tempfile::tempdir().expect("private client profile");
     let mut profile = Profile {
+        approvals: Default::default(),
         main_space_id: 1,
         server_id: Uuid::new_v4(),
         generation: Uuid::new_v4(),
@@ -59,6 +60,7 @@ fn lost_http_receipt_is_reconciled_after_client_restart() {
     };
     endpoint.publish(home.path()).expect("publish");
     let profile = Profile {
+        approvals: Default::default(),
         main_space_id: 1,
         server_id: Uuid::new_v4(),
         generation: Uuid::new_v4(),

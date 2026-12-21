@@ -35,6 +35,7 @@ pub(crate) fn page(db: &mut Connection, space: i64, input: Read) -> Result<Page>
     let tasks = (input.tasks != Some(tasks_revision))
         .then(|| tasks::list(&tx, space, false))
         .transpose()?;
+    let folder = spaces::folder(&tx, space)?;
     tx.commit()?;
 
     let mut reuse = Vec::new();
@@ -72,6 +73,7 @@ pub(crate) fn page(db: &mut Connection, space: i64, input: Read) -> Result<Page>
         sequence,
         messages,
         reuse,
+        folder,
     })
 }
 

@@ -46,7 +46,9 @@ impl Command {
 /// Decides what a run may do and who reads its text.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Part {
-    /// Answers a user message and hands work to a coordinator.
+    /// Answers the user in Main or another personal space, and runs its own helpers.
+    Conversation,
+    /// Answers a user message in a project and hands work to a coordinator.
     Responder,
     /// Words what a coordinator reported. It has no tools.
     Announcer,
@@ -64,7 +66,10 @@ pub(crate) struct Generation {
     pub model: String,
     pub usage: Option<Usage>,
     pub opened: bool,
+    /// The folder this run works in, fixed when the run was admitted.
     pub directory: Option<std::path::PathBuf>,
+    pub personal: bool,
+    pub auto: bool,
     pub skills: Vec<String>,
     pub history: Vec<Vec<Message>>,
     pub current: Vec<Message>,

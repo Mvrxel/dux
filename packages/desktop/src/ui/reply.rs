@@ -17,10 +17,7 @@ const DOT: &[Beat] = &[
     Beat::new(1.2).opacity(0.45),
 ];
 
-/// A reply that follows another in the same turn tucks under it.
-pub(super) const CONTINUED: [f32; 4] = [7.0, 21.0, 21.0, 21.0];
-
-fn open_link(s: &mut State, url: &str, tx: &mut Tx) {
+pub(super) fn open_link(s: &mut State, url: &str, tx: &mut Tx) {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         s.error = Some("dux only opens web links.".into());
     } else if let Err(error) = tx.open_url(url) {
@@ -29,19 +26,18 @@ fn open_link(s: &mut State, url: &str, tx: &mut Tx) {
 }
 
 impl Palette {
-    /// The bubble around one message. A reply's tail points left, the user's right.
+    /// The user's words sit in a bubble. A reply reads as plain text on the page.
     pub(super) fn shell(&self, user: bool, width: f32) -> El {
-        col()
-            .max_w(width)
-            .corners(if user {
-                [21.0, 21.0, 7.0, 21.0]
-            } else {
-                [21.0, 21.0, 21.0, 7.0]
-            })
-            .px(16.0)
-            .py(10.0)
-            .fill(if user { self.outgoing } else { self.surface })
-            .shadow(1.0, 3.0, self.shadow)
+        let body = col().max_w(width);
+        if user {
+            body.radius(14.0)
+                .px(14.0)
+                .py(9.0)
+                .fill(self.surface)
+                .border(1.0, self.edge)
+        } else {
+            body
+        }
     }
 
     /// An assistant message drawn as Markdown. `live` marks text that is still arriving, so
@@ -87,15 +83,8 @@ impl Palette {
     }
 
     /// The answer a chat run is producing. The row keeps the message's key, so the bubble
-    /// stays mounted from the first dot to the settled reply. `continued` joins it to the
-    /// reply above, as a second message in the same turn.
-    pub(super) fn live(
-        &self,
-        entry: &Entry,
-        width: f32,
-        continued: bool,
-        reduced: bool,
-    ) -> Option<El> {
+    /// stays mounted from the first dot to the settled reply.
+    pub(super) fn live(&self, entry: &Entry, width: f32, reduced: bool) -> Option<El> {
         let run = &entry.run;
         let chat = run.chat.as_ref()?;
         if !matches!(run.status, Status::Generating | Status::Queued) {
@@ -107,11 +96,6 @@ impl Palette {
                 self.answer(&run.workflow, message, width, true)
             }
             _ => self.typing(reduced),
-        };
-        let body = if continued {
-            body.corners(CONTINUED)
-        } else {
-            body
         };
         let key = answer.map_or_else(
             || format!("typing-{}", run.id),

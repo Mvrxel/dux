@@ -31,10 +31,13 @@ You <-> Responder <-> Coordinator <-> Workers
 A report is never lost. If the responder fails or the server restarts during the
 announcement, the server publishes the report as filed. The same path tells you
 when a task stops without a decision or needs more authorized turns. Starting a
-coordinator allows it one model turn. Delegating further still needs approval.
+coordinator allows it one model turn. In Ask mode, delegating further needs
+approval.
 
 Tasks started by a script without a model publish their replies as written. In
-Main and personal Spaces one agent still answers and does the approved steps.
+Main and personal Spaces one agent answers and coordinates its own helpers.
+`tasks.tell` works there too. If that work stops while you are not looking at
+it, the same report tells you.
 
 ## Personal turns
 
@@ -60,8 +63,18 @@ current question and can request exact UTF-8 chunks with `space.read`.
 The original public messages stay in SQLite. This process makes no extra
 model request.
 
-In Main, `dux.code` exposes conversation reads, `tasks.create`,
-`projects.list` and `tasks.propose`. A proposal parks the run and releases
+In Main and other personal Spaces, `dux.code` exposes conversation reads,
+tasks, helpers and, when the Space has a folder, files, shell, skills and scripts.
+A model that starts a helper without a task gets one automatically. It can
+`return tasks.wait()` or answer in plain text while helpers work. Either way the
+server resumes it with their results, and its answer quotes the original request.
+A helper that finds every slot taken waits up to two minutes. Only the
+model's own text answers a conversation, so `tasks.complete`, `tasks.fail`,
+`tasks.block`, `tasks.report` and `chat.reply` are absent there. Schedules, workflows, hooks and
+check watches need a project Space.
+
+In **Ask** mode, a Space without a folder also has `projects.list` and
+`tasks.propose`. A proposal parks the run and releases
 the worker. The server checks the action again when the user allows it and
 before execution. Each proposal identifies one file read or one bounded
 helper call. A completed result is retained for the answering model.
@@ -108,7 +121,7 @@ await agent.spawn({ task: "Check Safari", peers: [fix.id] })
 return tasks.wait()
 ```
 
-Approving delegation, a workflow launch or a check watch can authorize up to
+Delegation, a workflow launch or a check watch authorizes up to
 three follow-up turns. A question continuation uses the same budget.
 Waiting releases the JavaScript process. A worker reply settles after its
 descendants finish. The default join waits for all required work. A failure,

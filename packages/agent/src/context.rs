@@ -54,11 +54,6 @@ fn cost(messages: &[Message]) -> usize {
 
 pub(super) fn build(ctx: Context<'_>, tools: Tools) -> Result<ModelRequest, Error> {
     let system = if tools == Tools::Personal {
-        if ctx.project.is_some() || !ctx.skills.is_empty() {
-            return Err(Error(
-                "A personal conversation cannot load project instructions.",
-            ));
-        }
         crate::PERSONAL
     } else if tools == Tools::None {
         crate::ANNOUNCE

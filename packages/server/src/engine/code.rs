@@ -1,5 +1,7 @@
 use super::{Engine, Fault, Result, chat, parse_uuid, spaces};
-use dux_protocol::{ActivityKind, Call, Decision, Execute, Program, Run, RunId, Save, Status};
+use dux_protocol::{
+    ActivityKind, Approvals, Call, Decision, Execute, Program, Run, RunId, Save, Status,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 use tokio::sync::oneshot;
@@ -339,9 +341,14 @@ impl Engine {
         call: Uuid,
         name: String,
         label: String,
-        detail: Option<String>,
+        detail: Option<std::result::Result<String, &'static str>>,
     ) -> Result<(i64, Option<oneshot::Receiver<bool>>)> {
         let mut run = self.active(scope)?;
+        // Read at every operation, so switching to Ask also covers work already running.
+        let detail = match super::personal::approvals(&self.db)? {
+            Approvals::Auto => None,
+            Approvals::Ask => detail.transpose().map_err(Fault::Invalid)?,
+        };
         let tx = self.db.transaction()?;
         if detail.is_some() && self.approvals.len() >= super::MAX_STREAMS {
             return Err(Fault::Busy);

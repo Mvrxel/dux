@@ -54,12 +54,13 @@ pub(super) fn file(
 }
 
 /// Tells the user that a task stopped and needs them, using the run that asked for the work.
-/// A personal Space shows the stopped turn itself and has no separate responder.
+/// In a personal Space the stopped turn speaks for itself unless helpers were involved.
 pub(super) fn stopped(db: &Connection, task: i64, text: &str) -> Result<()> {
     let run = db
         .query_row(
             "SELECT p.run FROM tasks t JOIN parts p ON p.id=t.origin JOIN spaces s ON s.id=t.space
-             WHERE t.id=?1 AND s.directory IS NOT NULL",
+             WHERE t.id=?1 AND (s.directory IS NOT NULL
+                OR EXISTS(SELECT 1 FROM members WHERE task=t.id AND role='worker'))",
             [task],
             |r| Ok(RunId(r.get(0)?)),
         )

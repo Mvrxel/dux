@@ -1,4 +1,5 @@
 mod replies;
+mod work;
 
 use super::*;
 use dux_protocol::{Entry, Run, Space, Status};
@@ -19,6 +20,7 @@ fn page(id: i64) -> SpaceSnapshot {
         focus: None,
         previous: None,
         next: None,
+        folder: None,
     }
 }
 
@@ -389,10 +391,10 @@ fn desktop_follows_live_system_changes_unless_overridden() {
         },
     );
     let light = background(&mut ui);
-    assert_eq!(light, rune::Color::srgb(0xf5f4f1));
+    assert_eq!(light, rune::Color::srgb(0xf0f0ef));
     ui.set_system_dark(true);
     let dark = background(&mut ui);
-    assert_eq!(dark, rune::Color::srgb(0x161617));
+    assert_eq!(dark, rune::Color::srgb(0x0c0c0c));
     ui.update(|s, _| s.scheme = ColorScheme::Light);
     assert_eq!(background(&mut ui), light);
     ui.set_system_dark(false);

@@ -1,7 +1,7 @@
 //! Reads task membership, ownership and the views clients and coordinators see.
 
 use crate::engine::{Engine, Fault, Result, code, events, parse_uuid, spaces, workflows};
-use dux_protocol::{RunId, StepStatus, Task};
+use dux_protocol::{Helper, RunId, StepStatus, Task};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
@@ -45,13 +45,17 @@ pub(in crate::engine) fn view(db: &Connection, space: i64, id: i64, detail: bool
             .query_map([id], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?,
         workers: vec![],
+        helpers: helpers(db, id)?,
+        started_at: db.query_row(
+            "SELECT (SELECT unixepoch(a.at) FROM activity a JOIN parts p ON p.run=a.run_id
+                WHERE p.id=t.origin ORDER BY a.id LIMIT 1) FROM tasks t WHERE t.id=?1",
+            [id],
+            |r| r.get(0),
+        )?,
         steps: vec![],
         events: vec![],
     };
-    task.workers = db
-        .prepare("SELECT run FROM members WHERE task=?1 AND role='worker' ORDER BY run")?
-        .query_map([id], |r| Ok(RunId(r.get(0)?)))?
-        .collect::<rusqlite::Result<_>>()?;
+    task.workers = task.helpers.iter().map(|h| h.run_id).collect();
     if detail {
         task.steps = db
             .prepare("SELECT name,state,run FROM steps WHERE task=?1 ORDER BY rowid")?
@@ -66,6 +70,54 @@ pub(in crate::engine) fn view(db: &Connection, space: i64, id: i64, detail: bool
         task.events = events::latest(db, id, 12)?;
     }
     Ok(task)
+}
+
+fn helpers(db: &Connection, task: i64) -> Result<Vec<Helper>> {
+    let mut stmt = db.prepare(
+        "SELECT m.run, m.parent, r.task,
+            json_object('state',r.state,'approval',r.snapshot->>'$.approval'),
+            (SELECT message FROM activity WHERE run_id=m.run AND kind='operation' ORDER BY id DESC LIMIT 1),
+            CASE WHEN r.state='completed' THEN substr(r.snapshot->>'$.chat.messages[#-1].text',1,240) END,
+            (SELECT max(id) FROM activity WHERE run_id=m.run),
+            (SELECT unixepoch(at) FROM activity WHERE run_id=m.run ORDER BY id LIMIT 1)
+         FROM members m JOIN runs r ON r.id=m.run
+         WHERE m.task=?1 AND m.role='worker' ORDER BY m.run",
+    )?;
+    let mut rows = stmt.query([task])?;
+    let mut helpers = Vec::new();
+    while let Some(r) = rows.next()? {
+        helpers.push(Helper {
+            run_id: RunId(r.get(0)?),
+            parent: r.get::<_, Option<i64>>(1)?.map(RunId),
+            goal: r.get(2)?,
+            status: serde_json::from_str(&r.get::<_, String>(3)?)?,
+            operation: r.get(4)?,
+            result: r
+                .get::<_, Option<String>>(5)?
+                .and_then(|text| text.trim().lines().next().map(str::to_owned)),
+            revision: r.get(6)?,
+            started_at: r.get(7)?,
+        });
+    }
+    Ok(helpers)
+}
+
+/// Reports whether this run helps a coordinator instead of speaking to the user.
+pub(in crate::engine) fn is_worker(db: &Connection, run: RunId) -> Result<bool> {
+    Ok(db
+        .prepare("SELECT 1 FROM members WHERE run=?1 AND role='worker'")?
+        .exists([run.0])?)
+}
+
+/// The run whose message started this task.
+pub(in crate::engine) fn first_owner(db: &Connection, task: i64) -> Result<Option<RunId>> {
+    Ok(db
+        .query_row(
+            "SELECT run FROM members WHERE task=?1 AND role='owner' ORDER BY run LIMIT 1",
+            [task],
+            |r| Ok(RunId(r.get(0)?)),
+        )
+        .optional()?)
 }
 
 /// Builds the task board a member run sees; only the coordinator gets events and steering.

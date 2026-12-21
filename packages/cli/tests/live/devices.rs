@@ -99,6 +99,49 @@ fn paired_devices_are_scoped_revocable_and_pinned_across_restarts() {
     };
     assert_eq!(decide(&worker), 403);
     assert_eq!(decide(&approver), 404);
+    // Without approvals a message can run commands, so work access is not enough to send one.
+    let turn = |agent: &ureq::Agent| {
+        agent
+            .post(url(port, "spaces/1/turns"))
+            .send_json(json!({"request_id":Uuid::new_v4(),"text":"Hello"}))
+            .expect("turn")
+            .status()
+    };
+    let ask = |agent: &ureq::Agent| {
+        agent
+            .put(url(port, "profile/approvals"))
+            .send_json(json!({"approvals":"ask"}))
+            .expect("mode")
+            .status()
+    };
+    let folder = |agent: &ureq::Agent| {
+        agent
+            .put(url(port, "spaces/1/folder"))
+            .send_json(json!({"directory":root.path()}))
+            .expect("folder")
+            .status()
+    };
+    let control = |agent: &ureq::Agent, action: &str| {
+        agent
+            .post(url(port, &format!("spaces/1/tasks/9/{action}")))
+            .send_json(json!({"request_id":Uuid::new_v4(),"expected_revision":1,"text":null}))
+            .expect("task control")
+            .status()
+    };
+    assert_eq!(turn(&worker), 403);
+    // The approver gets past access and stops at the missing ChatGPT account.
+    assert_eq!(turn(&approver), 409);
+    assert_eq!(control(&worker, "resume"), 403);
+    assert_eq!(control(&worker, "cancel"), 404);
+    assert_eq!(control(&reader, "cancel"), 403);
+    for agent in [&reader, &worker] {
+        assert_eq!(ask(agent), 403);
+        assert_eq!(folder(agent), 403);
+    }
+    assert_eq!(folder(&approver), 200);
+    assert_eq!(ask(&approver), 200);
+    assert_eq!(turn(&worker), 409);
+    assert_eq!(turn(&reader), 403);
     owner.stop(&home).expect("stop private server");
     server.expect_success();
     let (_again, _) = serve(&home);

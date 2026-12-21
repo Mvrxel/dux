@@ -24,12 +24,15 @@ fn visible(text: &str) -> String {
     result
 }
 
+/// Text to approve, or why it cannot be shown. The reason only matters when the user is asked.
+pub(super) type Detail = Result<String, &'static str>;
+
 /// What the user reads before deciding. It must show the whole effect or refuse to ask.
-pub(super) fn detail(name: &str, warning: &str, body: &str) -> Result<String, String> {
+fn detail(name: &str, warning: &str, body: &str) -> Detail {
     let hidden = |c| matches!(c, '\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}');
     let text = visible(body);
     if text.len() > LIMIT || body.contains(hidden) {
-        return Err("Operation too large or uses hidden direction controls".into());
+        return Err("Operation too large or uses hidden direction controls");
     }
     Ok(format!("{name}{warning}\n{text}"))
 }
@@ -55,7 +58,7 @@ impl Runner<'_> {
         args: Vec<Value>,
         spec: Option<&Spec>,
         readonly: bool,
-    ) -> Result<(Option<String>, Vec<Value>), String> {
+    ) -> Result<(Option<Detail>, Vec<Value>), String> {
         Ok(match spec {
             Some(Spec { access: Read, .. }) => (None, args),
             _ if readonly => return Err("Plugins can only read project files".into()),
@@ -65,8 +68,8 @@ impl Runner<'_> {
                 handler,
                 ..
             }) => match self.preview(*handler, &args).await? {
-                Some((body, args)) => (Some(detail(name, warning, &body)?), args),
-                None => (Some(detail(name, warning, &body(name, &args)?)?), args),
+                Some((body, args)) => (Some(detail(name, warning, &body)), args),
+                None => (Some(detail(name, warning, &body(name, &args)?)), args),
             },
             None if self.host.code.plugins.operations.contains_key(name) => (None, args),
             None => return Err("Unknown operation".into()),
@@ -83,6 +86,7 @@ pub(super) fn label(name: &str, args: &[Value]) -> String {
             | "fs.write"
             | "fs.patch"
             | "fs.glob"
+            | "fs.search"
             | "shell.exec"
             | "scripts.run"
             | "skills.load"
@@ -109,7 +113,7 @@ mod tests {
     fn an_approval_cannot_hide_part_of_a_command() {
         let show = |command: &str| {
             body("shell.exec", &[json!(command), json!({"cwd":"src"})])
-                .and_then(|text| detail("shell.exec", "", &text))
+                .and_then(|text| detail("shell.exec", "", &text).map_err(Into::into))
         };
         assert_eq!(
             show("ls\r\u{1b}[2K\nrm -r x\u{200b}").as_deref(),

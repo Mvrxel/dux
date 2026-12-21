@@ -50,9 +50,7 @@ impl Engine {
         let boundary = topics::sequence(&tx, space)?;
         let request = serde_json::to_string(&prompt)?;
         let id = RunId(tx.query_row("SELECT coalesce(max(id),0)+1 FROM runs", [], |r| r.get(0))?);
-        let mut run = new_run(id, prompt, workflow::CHAT, true);
-        run.task = run.task.split_whitespace().collect::<Vec<_>>().join(" ");
-        run.task.truncate(run.task.floor_char_boundary(512));
+        let run = new_run(id, prompt, workflow::CHAT, true);
         let chat = run.chat.as_ref().ok_or(Fault::Missing)?;
         let result = Receipt {
             request_id: key,

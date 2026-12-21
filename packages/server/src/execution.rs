@@ -60,6 +60,8 @@ struct Runner<'a> {
     remaining: usize,
     model: &'a str,
     part: Part,
+    personal: bool,
+    auto: bool,
 }
 
 fn message(fault: Fault) -> String {
@@ -105,6 +107,8 @@ impl Host {
             remaining: 64,
             model: &job.model,
             part: job.part,
+            personal: job.personal,
+            auto: job.auto,
         };
         let (source, provider, input) = if let Some((id, source)) = source {
             (source, Some(id), json!({}))

@@ -47,6 +47,55 @@ pub(super) fn project(db: &Connection, space: i64) -> Result<Option<String>> {
     .ok_or(Fault::Missing)
 }
 
+/// The folder a conversation gives to its next request.
+pub(super) fn folder(db: &Connection, space: i64) -> Result<Option<String>> {
+    if let Some(directory) = project(db, space)? {
+        return Ok(Some(directory));
+    }
+    Ok(db
+        .query_row(
+            "SELECT directory FROM folders WHERE space=?1",
+            [space],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// The folder this run started in. A later change to its space leaves the run alone.
+pub(super) fn run_folder(db: &Connection, space: i64, run: RunId) -> Result<Option<String>> {
+    if let Some(directory) = project(db, space)? {
+        return Ok(Some(directory));
+    }
+    Ok(db
+        .query_row(
+            "SELECT directory FROM run_folders WHERE run=?1",
+            [run.0],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// Pins the folder for a new run. Work inside a task stays where the task began.
+pub(super) fn pin_folder(
+    db: &Connection,
+    space: i64,
+    run: RunId,
+    within: Option<RunId>,
+) -> Result<()> {
+    if let Some(prior) = within {
+        db.execute(
+            "INSERT INTO run_folders SELECT ?1,directory FROM run_folders WHERE run=?2",
+            params![run.0, prior.0],
+        )?;
+    } else {
+        db.execute(
+            "INSERT INTO run_folders SELECT ?1,directory FROM folders WHERE space=?2",
+            params![run.0, space],
+        )?;
+    }
+    Ok(())
+}
+
 pub(super) fn owner(db: &Connection, run: RunId) -> Result<Option<i64>> {
     Ok(db
         .query_row(
@@ -136,6 +185,33 @@ impl Engine {
         Ok(Space { id, name })
     }
 
+    pub(crate) fn set_folder(&mut self, space: i64, directory: Option<String>) -> Result<()> {
+        if project(&self.db, space)?.is_some() {
+            return Err(Fault::Conflict("This space already belongs to a project"));
+        }
+        let tx = self.db.transaction()?;
+        tx.execute("DELETE FROM folders WHERE space=?1", [space])?;
+        if let Some(directory) = directory {
+            tx.execute(
+                "INSERT INTO folders VALUES(?1,?2)",
+                params![space, directory],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// One run with its recent activity, including work kept out of the conversation.
+    pub(crate) fn entry(&self, space: i64, id: RunId) -> Result<Entry> {
+        if owner(&self.db, id)? != Some(space) {
+            return Err(Fault::Missing);
+        }
+        window(&self.db, space, Some(id), &[])?
+            .entries
+            .pop()
+            .ok_or(Fault::Missing)
+    }
+
     pub fn space(&self, id: i64, focus: Option<RunId>) -> Result<SpaceSnapshot> {
         let db = &self.db;
         let path = project(db, id)?;
@@ -165,6 +241,7 @@ impl Engine {
             sequence: super::topics::sequence(db, id)?,
             messages: super::topics::recent(db, id, 0)?,
             tasks: self.tasks(id)?,
+            folder: folder(db, id)?,
             space,
             names,
             entries,

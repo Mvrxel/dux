@@ -66,6 +66,7 @@ impl State {
                 focus: None,
                 previous: None,
                 next: None,
+                folder: None,
             },
         );
         state.connection.load(&state.home)?;

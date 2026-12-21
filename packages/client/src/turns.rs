@@ -1,5 +1,7 @@
 use crate::{Client, Result, check, outbox::Outbox};
-use dux_protocol::{AccountState, PersonalSpace, Profile, Receipt, Space, Turn};
+use dux_protocol::{
+    AccountState, Approvals, Entry, PersonalSpace, Profile, Receipt, RunId, Space, Turn,
+};
 use uuid::Uuid;
 
 use dux_protocol::{
@@ -33,6 +35,17 @@ impl Client {
         )
     }
 
+    /// Decides what a conversation is waiting for. A proposal keeps its own record.
+    /// Other operations wait on the run itself.
+    pub fn answer_conversation(&self, run: RunId, decision: Decision) -> Result<()> {
+        if self.approval(decision.approval).is_ok() {
+            self.answer_personal(decision)?;
+        } else {
+            self.answer(run, decision)?;
+        }
+        Ok(())
+    }
+
     pub fn projects(&self, space: i64) -> Result<Vec<Space>> {
         self.get_json(&format!("spaces/{space}/projects"))
     }
@@ -46,13 +59,34 @@ impl Client {
     }
 
     pub fn select_model(&self, model: &str) -> Result<()> {
+        self.put("profile/model", &serde_json::json!({"model":model}))
+    }
+
+    pub fn set_approvals(&self, mode: Approvals) -> Result<()> {
+        self.put("profile/approvals", &serde_json::json!({"approvals":mode}))
+    }
+
+    /// Chooses the folder on the server where new requests in this space work.
+    pub fn set_folder(&self, space: i64, directory: Option<&std::path::Path>) -> Result<()> {
+        self.put(
+            &format!("spaces/{space}/folder"),
+            &serde_json::json!({"directory":directory}),
+        )
+    }
+
+    /// One run and its recent activity, including a helper's private work.
+    pub fn entry(&self, space: i64, id: RunId) -> Result<Entry> {
+        self.get_json(&format!("spaces/{space}/runs/{id}"))
+    }
+
+    fn put(&self, route: &str, input: &serde_json::Value) -> Result<()> {
         check(
-            "profile/model",
+            route,
             self.agent
-                .put(self.url("profile/model"))
+                .put(self.url(route))
                 .header("Authorization", self.authorization())
                 .header("Content-Type", "application/json")
-                .send(serde_json::to_vec(&serde_json::json!({"model":model}))?)?,
+                .send(serde_json::to_vec(input)?)?,
         )?;
         Ok(())
     }

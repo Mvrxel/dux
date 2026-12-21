@@ -24,6 +24,8 @@ pub struct Page {
     pub sequence: i64,
     pub messages: Vec<ChatPart>,
     pub reuse: Vec<Uuid>,
+    #[serde(default)]
+    pub folder: Option<String>,
     pub tasks_revision: i64,
     pub tasks: Option<Vec<Task>>,
 }

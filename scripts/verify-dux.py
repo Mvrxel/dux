@@ -108,9 +108,9 @@ class Session:
                     check=True, timeout=5,
                 )
 
-    def api(self, path, payload=None, expected=200, *, quiet=False):
+    def api(self, path, payload=None, expected=200, *, quiet=False, method=None):
         endpoint = json.loads(self.endpoint.read_text())
-        method = "POST" if payload is not None else "GET"
+        method = method or ("POST" if payload is not None else "GET")
         headers = {"Authorization": f"Bearer {endpoint['token']}", "Content-Type": "application/json"}
         connection = HTTPConnection("127.0.0.1", endpoint["port"], timeout=5)
         try:
@@ -251,6 +251,7 @@ def code_mode(session):
     session.capture("code-start", "Started #")
     session.press("Escape")
     session.capture("code-rerun", "Run readme@1", "README.md", "Completed")
+    session.api("profile/approvals", {"approvals": "ask"}, method="PUT")
     command = execute('return (await shell.exec("printf verified")).stdout')
     session.capture("code-approval", f"#{command}", "shell.exec", "printf verified", "Approve")
     session.send("y")
@@ -350,7 +351,7 @@ def desktop(binary):
                     raise SystemExit(f"Wrong theme selection for {mode}")
                 elements = {e.get("key"): e for e in result["elements"]}
                 dark = result["dark_system"] if mode == "system" else mode == "dark"
-                color = "#161617ff" if dark else "#f5f4f1ff"
+                color = "#0c0c0cff" if dark else "#f0f0efff"
                 if elements["desktop"]["fill"] != color or elements["composer"]["text"] != draft:
                     raise SystemExit(f"Wrong palette or lost draft in {mode}")
                 restored = capture(f"{mode}-restored", "desktop", "logo")
@@ -359,15 +360,15 @@ def desktop(binary):
                     raise SystemExit(f"Theme did not survive a restart in {mode}")
 
         def check_work():
-            work = [tap("details", 0.05), tap("work", 0.35)]
+            work = [tap("work", 0.05)]
             panel = capture("work", "work-panel", "open-1", "open-2", "search-tasks",
                             steps=work)
             rects = {e["key"]: e["rect"] for e in panel["elements"] if e.get("key")}
-            if abs(rects["chat"][2] - rects["work-panel"][0]) > 1:
+            if not 0 <= rects["work-panel"][0] - sum(rects["chat"][::2]) <= 12:
                 raise SystemExit("Work should open to the right of the conversation")
             search = [*work, tap("search-tasks", 0.45), write("release", 0.55)]
             capture("search", "open-2", absent=["open-1"], steps=search)
-            capture("detail", "work-panel", "events-2", "work",
+            capture("detail", "work-panel", "events-2", "work-back",
                     steps=[*search, tap("open-2", 0.7)])
             capture("narrow-work", "work-panel", "events-2", size="390x620",
                     steps=[*work, tap("open-2", 0.48)])
@@ -411,7 +412,7 @@ def desktop(binary):
             capture("quoted", "stop-reply", steps=[tap(quote), write("Which version?")])
             capture("topics", f"topic-{task['topics'][0]}", steps=[tap("details")])
             open_task = f"task-open-{task['id']}"
-            work = [tap("details"), tap("work", 0.39)]
+            work = [tap("work", 0.39)]
             capture("tasks", open_task, steps=work, absent=[f"open-{run['id']}"])
             steps = [*work, tap(open_task, 0.6)]
             summary_view = capture("task-summary", "toggle-activity", steps=steps)
@@ -456,6 +457,12 @@ def desktop(binary):
                     size="390x700", absent=["personal-spaces"])
             capture("personal-space", "composer", "space-0", "space-filter", personal=True,
                     steps=[tap("space-filter"), write("Ideas"), tap("create-space", 0.5)])
+            main = json.loads(session.api("profile"))["main_space_id"]
+            session.api(f"spaces/{main}/folder", {"directory": str(project)}, method="PUT")
+            chosen = capture("folder", "clear-folder", "project-path", "approvals", personal=True,
+                             steps=[tap("details")])
+            if not any("atlas" in e.get("text", "") for e in chosen["elements"]):
+                raise SystemExit("The chosen folder is missing from settings")
             capture("empty", "composer", "commands", "example", "details",
                     absent=["work-panel", "model", "models", "command-list"])
             if session.api("health") != "dux":
@@ -500,6 +507,9 @@ def desktop(binary):
             wait_run(2, "rejected")
             session.api("runs/2/handoff", expected=409)
             if sys.platform == "linux":
+                if json.loads(session.api("profile"))["approvals"] != "auto":
+                    raise SystemExit("A new profile should run without approvals")
+                session.api("profile/approvals", {"approvals": "ask"}, method="PUT")
                 operation = json.loads(session.api(f"spaces/{space['id']}/code", {
                     "op": "eval", "request_id": str(uuid.uuid4()), "input": {},
                     "source": 'return (await shell.exec("printf verified")).stdout',

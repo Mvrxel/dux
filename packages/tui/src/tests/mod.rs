@@ -46,6 +46,7 @@ pub(super) fn snapshot(run: Option<Run>) -> Update {
     use dux_protocol::{Entry, Space, SpaceSnapshot};
     Update::Snapshot(
         Arc::new(SpaceSnapshot {
+            folder: None,
             sequence: 0,
             messages: vec![],
             tasks: vec![],

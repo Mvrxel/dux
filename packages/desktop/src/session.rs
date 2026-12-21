@@ -4,8 +4,8 @@ use dux_client::{
     workspace::{Selection, Text, Update, Workspace},
 };
 use dux_protocol::{
-    Account, Attention, Control, Decision, Model, Prompt, RunId, Scheduled, SpaceSnapshot, Start,
-    Steer, Task, Topic,
+    Account, Approvals, Attention, Control, Decision, Entry, Model, Prompt, RunId, Scheduled,
+    SpaceSnapshot, Start, Steer, Task, TaskControl, Topic,
 };
 use rune::Waker;
 use std::{
@@ -29,7 +29,11 @@ pub enum Command {
     Send(Message, Uuid),
     Login,
     Space(String),
-    Project(i64, Project),
+    Unlink(i64, i64),
+    Folder(i64, Option<PathBuf>),
+    Approvals(Approvals),
+    Task(i64, i64, i64, TaskAction),
+    Steer(i64, RunId, String),
     Model(String),
     Decide(RunId, Decision),
     Cancel(i64, RunId, Control),
@@ -37,9 +41,10 @@ pub enum Command {
     Browse(i64, Option<RunId>),
 }
 
-pub enum Project {
-    Attach(PathBuf),
-    Detach(i64),
+#[derive(Clone, Copy, PartialEq)]
+pub enum TaskAction {
+    Stop,
+    Resume,
 }
 
 impl Command {
@@ -93,24 +98,37 @@ impl Command {
                 }
             }
             Self::Login => return Err("Use the sign-in worker".into()),
-            Self::Project(space, change) => {
-                let (project_id, attached) = match change {
-                    Project::Attach(path) => {
-                        if !path.is_absolute() {
-                            return Err("Enter the full path to a project folder.".into());
-                        }
-                        (client.open_project(&path)?.id, true)
-                    }
-                    Project::Detach(id) => (id, false),
-                };
+            Self::Unlink(space, project_id) => {
                 client.link_project(
                     space,
                     dux_protocol::approval::ProjectLink {
                         project_id,
-                        attached,
+                        attached: false,
                         request_id: Uuid::new_v4(),
                     },
                 )?;
+            }
+            Self::Folder(space, folder) => {
+                if folder.as_ref().is_some_and(|path| !path.is_absolute()) {
+                    return Err("Enter the full path to a folder.".into());
+                }
+                client.set_folder(space, folder.as_deref())?;
+            }
+            Self::Approvals(mode) => client.set_approvals(mode)?,
+            Self::Task(space, id, revision, action) => {
+                let control = TaskControl {
+                    request_id: Uuid::new_v4(),
+                    expected_revision: revision,
+                    text: None,
+                };
+                let tasks = client.tasks(space);
+                match action {
+                    TaskAction::Stop => tasks.cancel(id, &control)?,
+                    TaskAction::Resume => tasks.resume(id, &control)?,
+                };
+            }
+            Self::Steer(space, id, text) => {
+                client.steer(space, id, Steer::new(text))?;
             }
             Self::Space(name) => {
                 let space = client.personal_space(&name)?.id;
@@ -119,7 +137,7 @@ impl Command {
             Self::Model(model) => client.select_model(&model)?,
             Self::Decide(id, decision) => {
                 if personal {
-                    client.answer_personal(decision)?;
+                    client.answer_conversation(id, decision)?;
                 } else {
                     client.answer(id, decision)?;
                 }
@@ -151,11 +169,14 @@ pub enum Event {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Query {
     Details,
+    Run { id: RunId, revision: Option<i64> },
     Task { id: i64, revision: i64 },
 }
 
 pub enum Inspection {
+    Run(Entry),
     Details {
+        mode: Option<Approvals>,
         approvals: Vec<dux_protocol::approval::Approval>,
         projects: Vec<dux_protocol::Space>,
         topics: Vec<Topic>,
@@ -168,7 +189,13 @@ impl Query {
     fn load(self, client: &Client, space: i64, personal: bool) -> Result<Inspection> {
         let tasks = client.tasks(space);
         Ok(match self {
+            Self::Run { id, .. } => Inspection::Run(client.entry(space, id)?),
             Self::Details => Inspection::Details {
+                mode: if personal {
+                    Some(client.profile()?.approvals)
+                } else {
+                    None
+                },
                 approvals: if personal {
                     client.pending_approvals(space)?
                 } else {
@@ -267,7 +294,10 @@ impl Session {
                     }
                     continue;
                 }
-                let project = matches!(command, Command::Project(..));
+                let project = matches!(
+                    command,
+                    Command::Unlink(..) | Command::Folder(..) | Command::Approvals(_)
+                );
                 let browsing = matches!(command, Command::Browse(..) | Command::Space(_));
                 let result = target
                     .client()

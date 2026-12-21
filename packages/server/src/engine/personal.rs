@@ -1,5 +1,5 @@
 use super::{Engine, Fault, Result, parse_uuid, receipts, spaces};
-use dux_protocol::{AccountState, PersonalSpace, Profile, Space};
+use dux_protocol::{AccountState, Approvals, PersonalSpace, Profile, Space};
 use rusqlite::{Connection, params};
 use uuid::Uuid;
 
@@ -59,6 +59,13 @@ pub(super) fn unused(db: &Connection, key: Uuid) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn approvals(db: &Connection) -> Result<Approvals> {
+    let mode: String = db.query_row("SELECT json_quote(approvals) FROM settings", [], |r| {
+        r.get(0)
+    })?;
+    Ok(serde_json::from_str(&mode)?)
+}
+
 fn validate_model(model: &str) -> Result<()> {
     if model.is_empty()
         || model.len() > 128
@@ -87,13 +94,27 @@ impl Engine {
             generation: parse_uuid(&generation)?,
             main_space_id,
             model,
+            approvals: approvals(&self.db)?,
             account,
             features: vec![
                 "turns".into(),
                 "personal_spaces".into(),
                 "durable_approvals".into(),
+                "folders".into(),
             ],
         })
+    }
+
+    pub(crate) fn set_approvals(&mut self, mode: Approvals) -> Result<()> {
+        self.db.execute(
+            "UPDATE settings SET approvals=json_extract(?1,'$')",
+            [serde_json::to_string(&mode)?],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn approvals_mode(&self) -> Result<Approvals> {
+        approvals(&self.db)
     }
 
     pub(crate) fn select_model(&mut self, model: String) -> Result<()> {
