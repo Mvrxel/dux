@@ -73,6 +73,7 @@ struct Runner<'a> {
     remaining: usize,
     model: &'a str,
     part: Part,
+    report: bool,
     personal: bool,
     auto: bool,
 }
@@ -124,6 +125,7 @@ impl Host {
             remaining: 64,
             model: &job.model,
             part: job.part,
+            report: job.report,
             personal: job.personal,
             auto: job.auto,
         };

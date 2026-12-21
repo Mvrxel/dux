@@ -3,6 +3,7 @@ mod connection;
 mod folders;
 mod picker;
 mod session;
+mod threads;
 mod ui;
 
 use dux_client::Client;
@@ -66,6 +67,8 @@ struct State {
     inspection: Option<Result<Inspection>>,
     expanded_handoff: Option<RunId>,
     reply: Option<Reply>,
+    /// A message whose thread fills the conversation, without everything said in between.
+    thread: Option<Uuid>,
     attention: Option<Attention>,
     model: Option<String>,
     pending: bool,
@@ -110,6 +113,7 @@ impl State {
             inspection: None,
             expanded_handoff: None,
             reply: None,
+            thread: None,
             attention: None,
             model: None,
             pending: false,
@@ -207,7 +211,8 @@ impl State {
 
     /// Changes when the run does something, so an open view knows to reload.
     fn revision(&self, id: RunId) -> Option<i64> {
-        let helper = self.page.tasks.iter().flat_map(|t| &t.helpers);
+        let tasks = self.page.tasks.iter();
+        let helper = tasks.flat_map(|t| t.helpers.iter().chain(&t.lead));
         helper
             .filter(|h| h.run_id == id)
             .find_map(|h| h.revision)
@@ -223,6 +228,18 @@ impl State {
             self.hint.clear();
             self.post(Command::Steer(self.page.space.id, id, text));
         }
+    }
+
+    /// Shows one thread alone. A draft stays, and sending it continues the thread.
+    fn show_thread(&mut self, id: Uuid, tx: &mut Tx) {
+        self.thread = Some(id);
+        self.reply = None;
+        tx.scroll_to_bottom("messages");
+        tx.focus("composer", false);
+    }
+
+    fn open_thread(&self) -> Option<Vec<&dux_protocol::ChatPart>> {
+        threads::thread(&self.page.messages, self.thread?)
     }
 
     fn steering(&self) -> bool {
@@ -332,6 +349,7 @@ impl State {
                         self.page = page;
                         self.offline = false;
                         self.reply = None;
+                        self.thread = None;
                         let closed = self.panel_closed;
                         self.close_work();
                         self.panel_closed = closed;
@@ -414,7 +432,12 @@ impl State {
                 }
                 (None, Some(id))
             }
-            None => (None, None),
+            // Writing in an open thread continues it.
+            None => (
+                None,
+                self.open_thread()
+                    .and_then(|thread| thread.last().map(|part| part.message.id)),
+            ),
         };
         let model = if target.is_none() {
             self.model.clone()
@@ -490,6 +513,8 @@ impl State {
             self.close_menu(tx);
         } else if self.work.is_some() {
             self.close_work();
+        } else if self.thread.is_some() && self.reply.is_none() {
+            self.thread = None;
         } else {
             self.reply = None;
             self.error = None;

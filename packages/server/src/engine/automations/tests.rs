@@ -73,6 +73,11 @@ fn finish(engine: &mut Engine, job: &Generation, text: &str) {
         .expect("finish");
 }
 
+/// The message that started a responder.
+fn said(job: &Generation) -> &str {
+    &job.current.last().expect("message").text
+}
+
 fn next(engine: &mut Engine) -> Generation {
     engine.ready().expect("ready").expect("work to do")
 }
@@ -135,7 +140,11 @@ fn a_scheduled_workflow_runs_in_its_folder_once_and_stays_out_of_the_conversatio
 
     finish(&mut e, &safari, "Safari works");
     let announcement = next(&mut e);
-    assert!(announcement.board.to_string().contains("Safari works"));
+    assert!(said(&announcement).contains("Safari works"));
+    assert!(
+        said(&announcement).contains(r#""messages":[]"#),
+        "nobody wrote the request, so it must not read as the user's words"
+    );
     finish(&mut e, &announcement, "The release is ready.");
     let page = e.space(space, None).expect("page");
     let texts = page
@@ -144,6 +153,8 @@ fn a_scheduled_workflow_runs_in_its_folder_once_and_stays_out_of_the_conversatio
         .map(|m| m.message.text.as_str())
         .collect::<Vec<_>>();
     assert_eq!(texts, ["The release is ready."]);
+    let quote = page.messages.first().and_then(|m| m.quote.as_ref());
+    assert_eq!(quote.expect("the routine").text, "Release checks");
     assert!(e.topics(space).expect("topics").is_empty());
 
     assert!(e.due(at(due + 86_400)).expect("next day").is_none());
@@ -168,7 +179,7 @@ fn a_queued_launch_survives_a_restart_and_starts_once() {
     let mut e = open();
     // The only thing left to do is telling the user. The interrupted step never repeats by itself.
     let announcement = next(&mut e);
-    assert!(announcement.board.to_string().contains("interrupted"));
+    assert!(said(&announcement).contains("interrupted"));
     assert!(e.ready().expect("no repeated model call").is_none());
     let task = e.tasks(space).expect("tasks").remove(0);
     assert_eq!(task.state, TaskState::Blocked);
@@ -195,7 +206,7 @@ fn a_failed_check_starts_its_workflow_once_and_a_passing_one_does_not() {
     e.progress(first.id, first.attempt, Progress::Failed("No access"))
         .expect("fail");
     let announcement = next(&mut e);
-    assert!(announcement.board.to_string().contains("No access"));
+    assert!(said(&announcement).contains("No access"));
     finish(&mut e, &announcement, "Triage failed.");
     next(&mut e);
     assert_eq!(e.tasks(space).expect("tasks").len(), 2);

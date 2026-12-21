@@ -1,12 +1,27 @@
 use super::*;
-use dux_protocol::{ActivityKind, Control, Decision, Entry, Message, Role, Status, workflow};
+use crate::threads;
+use dux_client::chat::apart;
+use dux_protocol::{
+    ActivityKind, ChatPart, Control, Decision, Entry, Message, Role, Status, workflow,
+};
 use rune::{GrowthSpec, Spring};
+use uuid::Uuid;
 
 /// Rows take their new height at once, so the newest words are never cut off below the view.
 const ROWS: GrowthSpec = GrowthSpec {
     spring: Spring::NONE,
     edge: rune::edge::FEATHER,
 };
+
+/// One message with what stands right above and below it. A long list needs a key and the full
+/// height of each row.
+fn exchange(id: Uuid) -> El {
+    col()
+        .key(format!("exchange-{id}"))
+        .w_full()
+        .gap(16.0)
+        .arrives_whole()
+}
 
 impl Palette {
     pub(super) fn messages(&self, s: &State, width: f32, reduced: bool) -> El {
@@ -15,7 +30,7 @@ impl Palette {
         let id = s.page.space.id;
         if let Some(previous) = s.page.previous {
             list = list.child(
-                row().w_full().center().child(
+                row().key("earlier-tasks").w_full().center().child(
                     self.button("earlier", "Earlier tasks")
                         .px(12.0)
                         .child(self.note("Earlier tasks"))
@@ -49,55 +64,56 @@ impl Palette {
 
     fn timeline(&self, s: &State, mut list: El, room: f32, reduced: bool) -> El {
         let width = room - 36.0;
+        let thread = s.open_thread();
+        let all: Vec<&ChatPart> = s.page.messages.iter().collect();
+        let shown = thread.as_ref().unwrap_or(&all);
         let mut last: Option<&Message> = None;
-        for part in &s.page.messages {
+        for part in shown {
             let message = &part.message;
-            // A reply names its question only when the two are apart. A second message in
+            let mut row = exchange(message.id);
+            // A reply shows its question only when the two are apart. A second message in
             // the same turn follows the first without repeating it.
-            if let Some(id) = message.reply_to
-                && last.is_none_or(|prior| prior.id != id && prior.reply_to != Some(id))
-                && let Some(origin) = s.page.messages.iter().find(|p| p.message.id == id)
+            if let (Some(id), Some(quote)) = (message.reply_to, &part.quote)
+                && apart(last, id)
             {
-                let excerpt = origin
-                    .message
-                    .text
-                    .lines()
-                    .next()
-                    .unwrap_or_default()
-                    .chars()
-                    .take(78)
-                    .collect::<String>();
-                let space = s.page.space.id;
-                let target = origin.message.run_id;
-                list = list.child(
-                    self.button(&format!("origin-{}", message.id), "Open original message")
-                        .gap(7.0)
-                        .px(9.0)
-                        .max_w(width)
-                        .child(icon(&REPLY, 14.0).color(self.muted))
-                        .child(self.note(&excerpt).min_w(0.0).shrink().truncate())
-                        .on_press(move |s: &mut State| {
-                            s.post(Command::Browse(space, Some(target)))
-                        }),
-                );
+                row = row.child(self.quote(message, &quote.text, width));
             }
             let text = &message.text;
-            list = list.child(
-                self.public_message(workflow::CHAT, message, text, width)
-                    .arrives_whole(),
-            );
+            row = row.child(self.public_message(workflow::CHAT, message, text, width));
+            if thread.is_none() && message.role == Role::User {
+                let replies = threads::later(shown, message.id);
+                if replies > 0 {
+                    row = row.child(self.replies(message.id, replies));
+                }
+            }
+            list = list.child(row);
             last = Some(message);
         }
         for entry in &s.page.entries {
             let run = &entry.run;
-            if run.status == Status::Completed {
+            if run.status == Status::Completed
+                || thread
+                    .as_ref()
+                    .is_some_and(|thread| !threads::follows(&s.page, thread, entry))
+            {
                 continue;
             }
-            if let Some(live) = self.live(entry, width, reduced) {
-                list = list.child(live.arrives_whole());
+            if let Some(live) = self.live(entry, width, reduced)
+                && let Some(answer) = run.chat.as_ref().and_then(|chat| chat.messages.last())
+            {
+                let mut row = exchange(answer.id);
+                if let Some(id) = answer.reply_to
+                    && let Some(question) = shown.iter().find(|p| p.message.id == id)
+                {
+                    if apart(last, id) {
+                        row = row.child(self.quote(answer, &question.message.text, width));
+                    }
+                    last = Some(answer);
+                }
+                list = list.child(row.child(live));
             }
             if let Some(reason) = run.chat.as_ref().and_then(|chat| chat.error.as_ref()) {
-                list = list.child(self.warning(reason));
+                list = list.child(self.warning(reason).key(format!("error-{}", run.id)));
             }
             if !run.draft.is_empty() {
                 list = list.child(self.draft(entry, width).key(format!("draft-{}", run.id)));
@@ -107,6 +123,64 @@ impl Palette {
             }
         }
         list
+    }
+
+    /// What a message answers: a coloured bar and the first line of that message, right above it.
+    /// It stands on the side of the message below and opens the whole thread.
+    fn quote(&self, message: &Message, value: &str, width: f32) -> El {
+        let id = message.id;
+        let words = value.replace(['*', '`', '#'], "");
+        let words = words.trim().lines().next().unwrap_or_default();
+        let quote = row()
+            .key(format!("origin-{id}"))
+            .role("button")
+            .label("Open thread")
+            .focusable(true)
+            .center_y()
+            .gap(9.0)
+            .max_w(width * 0.82)
+            .radius(4.0)
+            .focus_ring(1.5, 2.0, self.accent)
+            .child(el().size(2.5, 18.0).radius(1.25).fill(self.accent))
+            .child(self.note(words).truncate().min_w(0.0).shrink())
+            .on_press(move |s: &mut State, tx: &mut Tx| s.show_thread(id, tx));
+        let row = row().w_full().mb(-10.0);
+        if message.role == Role::User {
+            row.justify_end().child(quote)
+        } else {
+            row.child(quote)
+        }
+    }
+
+    /// Leads from a message to the answers that came after something else was said.
+    fn replies(&self, id: Uuid, count: usize) -> El {
+        let words = if count == 1 {
+            "1 more reply".to_owned()
+        } else {
+            format!("{count} more replies")
+        };
+        row().w_full().justify_end().mt(-26.0).child(
+            self.button(&format!("thread-{id}"), "Open thread")
+                .h(22.0)
+                .px(8.0)
+                .child(self.note(&words))
+                .on_press(move |s: &mut State, tx: &mut Tx| s.show_thread(id, tx)),
+        )
+    }
+
+    /// Names the open thread and leads back to the whole conversation.
+    pub(super) fn thread_bar(&self) -> El {
+        row().w_full().max_w(792.0).px(16.0).pb(4.0).child(
+            self.button("close-thread", "Back to all messages")
+                .px(8.0)
+                .gap(6.0)
+                .child(icon(&BACK, 13.0).color(self.muted))
+                .child(self.label("All messages").color(self.muted))
+                .on_press(|s: &mut State, tx: &mut Tx| {
+                    s.thread = None;
+                    tx.scroll_to_bottom("messages");
+                }),
+        )
     }
 
     fn bubble(&self, value: &str, user: bool, width: f32) -> El {
@@ -143,7 +217,7 @@ impl Palette {
                 tx.focus("composer", false);
             });
         let line = row()
-            .pb(if message.role == Role::User {
+            .mb(if message.role == Role::User {
                 14.0
             } else {
                 0.0
@@ -175,12 +249,12 @@ impl Palette {
             .gap(if run.chat.is_some() { 4.0 } else { 12.0 })
             .key(format!("task-{id}"));
         if let Some(chat) = &run.chat {
-            let public = s
-                .page
-                .messages
-                .iter()
-                .map(|p| &p.message)
-                .filter(|m| m.run_id == id);
+            let public = s.page.messages.iter().map(|p| &p.message).filter(|m| {
+                // A report comes from a run of its own and answers a message of this one.
+                m.run_id == id
+                    || (m.role == Role::Assistant
+                        && chat.messages.iter().any(|c| Some(c.id) == m.reply_to))
+            });
             // Public parts the run no longer lists keep their place in the public order: an
             // opening sealed before a tool call, or a notification published after the run.
             let place = |m: &Message| s.page.messages.iter().position(|p| p.message.id == m.id);

@@ -9,10 +9,7 @@ use crate::execution::{
 };
 use crate::{
     Fault,
-    engine::{
-        chat::{Command, Part},
-        code::Admission,
-    },
+    engine::{chat::Command, code::Admission},
     project,
 };
 use dux_codemode::Job;
@@ -326,23 +323,6 @@ impl Runner<'_> {
         }
     }
 
-    /// Gives a conversation's work a task even when the model skips tasks.create, so it can be followed.
-    pub(in crate::execution) async fn track(&self) -> Result<(), String> {
-        let scope = self.scope;
-        let axum::Json(()) = self
-            .host
-            .change(move |e| {
-                if e.current(scope)?.is_none() {
-                    let goal = e.active(scope)?.task;
-                    e.create_task(scope, crate::engine::tasks::Create::new(goal))?;
-                }
-                Ok(())
-            })
-            .await
-            .map_err(message)?;
-        Ok(())
-    }
-
     async fn spawn_agent(&self, request: Spawn) -> Output {
         let scope = self.scope;
         let host = self.host;
@@ -361,9 +341,6 @@ impl Runner<'_> {
             Some(input) => format!("{} · {input}", request.task),
             None => request.task,
         };
-        if self.part == Part::Conversation {
-            self.track().await?;
-        }
         let key = Uuid::new_v4();
         let mut changes = host.changed.subscribe();
         let deadline = tokio::time::Instant::now() + SPAWN_WAIT;

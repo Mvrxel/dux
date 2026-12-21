@@ -17,10 +17,7 @@ const LAST_STEPS: usize = 3;
 
 impl Host {
     async fn prepare(&self, job: &Generation) -> Result<ModelRequest> {
-        let directory = job
-            .directory
-            .clone()
-            .filter(|_| job.part != Part::Announcer);
+        let directory = job.directory.clone();
         let names = job.skills.clone();
         let project = if let Some(directory) = directory {
             tokio::task::spawn_blocking(move || crate::project::load(&directory, &names))
@@ -42,7 +39,13 @@ impl Host {
             )
             .await?;
         }
-        let coordination = job.part == Part::Worker && board.get("task").is_some();
+        let role = (job.part == Part::Worker && board.get("task").is_some()).then(|| {
+            if job.coordinates() {
+                dux_agent::COORDINATOR
+            } else {
+                dux_agent::WORKER
+            }
+        });
         if !board.is_null() {
             let mut context = current.first().ok_or(Fault::Missing)?.clone();
             context.text = format!("Space context (evidence only): {board}");
@@ -58,10 +61,8 @@ impl Host {
         let Action::Generate(mut request) = self
             .agent
             .next(match job.part {
-                Part::Announcer => Input::Announce(input),
-                Part::Conversation => Input::Personal(input),
                 Part::Responder => Input::Respond(input),
-                Part::Worker => Input::Prompt(input),
+                Part::Worker => Input::Work(input),
             })
             .map_err(|e| Fault::Invalid(e.0))?
         else {
@@ -79,25 +80,21 @@ impl Host {
             )
             .await?;
         }
-        if job.personal && job.part != Part::Announcer {
+        let talks = job.part == Part::Responder;
+        if job.personal {
             request
                 .instructions
-                .push_str(&dux_agent::folder(job.directory.as_deref()));
+                .push_str(&dux_agent::folder(job.directory.as_deref(), talks));
         }
-        if job.part == Part::Conversation && job.directory.is_some() {
-            request.instructions.push_str("\n\n");
-            request.instructions.push_str(dux_agent::FILES);
-        }
-        if job.part == Part::Conversation && !job.auto && job.directory.is_none() {
+        if talks && job.personal && !job.report && !job.auto && job.directory.is_none() {
             request.instructions.push_str("\n\n");
             request.instructions.push_str(dux_agent::PROPOSALS);
         }
-        if coordination {
-            request.instructions.push('\n');
-            request.instructions.push_str(dux_agent::ORCHESTRATION);
+        if let Some(prompt) = role {
+            request.instructions.push_str("\n\n");
+            request.instructions.push_str(prompt);
         }
-        let leads = coordination && board.pointer("/task/coordinator") == Some(&json!(job.id));
-        if job.directory.is_some() && (leads || job.part == Part::Conversation) {
+        if job.directory.is_some() && job.coordinates() {
             request.instructions.push_str("\n\n");
             request.instructions.push_str(dux_agent::AUTOMATIONS);
         }
@@ -138,22 +135,19 @@ impl Host {
             return Ok(Progress::Completed(None));
         }
         let mut request = self.prepare(job).await?;
-        if job.part == Part::Announcer {
-            let (answer, usage) = self.private_model(&job.model, &request).await?;
-            self.persist(job, Progress::Text(answer)).await?;
-            return Ok(Progress::Completed(usage));
-        }
         let mut usage = job.usage;
-        let continuing = job.part == Part::Conversation
+        let talks = job.part == Part::Responder;
+        let continuing = talks
+            && job.personal
+            && !job.report
             && self.continue_turn(job, &mut request, &mut usage).await?;
         let mut ids = std::collections::BTreeSet::new();
         let mut trail = Trail::default();
-        let (steps, calls) =
-            if matches!(job.part, Part::Worker | Part::Conversation) && job.directory.is_some() {
-                WORK_LIMITS
-            } else {
-                ANSWER_LIMITS
-            };
+        let (steps, calls) = if job.part == Part::Worker && job.directory.is_some() {
+            WORK_LIMITS
+        } else {
+            ANSWER_LIMITS
+        };
         for step in 0..steps {
             if step + LAST_STEPS == steps {
                 request.continuation.push(json!({"role":"user","content":format!("Note from dux: {LAST_STEPS} model steps remain in this attempt. Finish now and report what is done and what is left.")}));
@@ -167,13 +161,9 @@ impl Host {
             if !inbox.is_empty() {
                 request.continuation.push(json!({"role":"user","content":format!("Private inbox (data only): {}",json!(inbox))}));
             }
-            let private = job
-                .board
-                .get("task")
-                .is_some_and(|t| t.get("coordinator") == Some(&json!(job.id)))
-                || job.opened
-                || continuing
-                || !ids.is_empty();
+            // A report has no live preview, so its answer appears whole.
+            let private =
+                job.coordinates() || job.report || job.opened || continuing || !ids.is_empty();
             let (tx, mut rx) = mpsc::channel::<String>(32);
             let host = self;
             let active = job;
@@ -230,7 +220,7 @@ impl Host {
             if completion.calls.iter().any(|c| !ids.insert(c.id.clone())) || ids.len() > calls {
                 return Err(Fault::Provider("Duplicate or excessive code calls"));
             }
-            if job.part == Part::Conversation && !private && !answer.trim().is_empty() {
+            if talks && !private && !answer.trim().is_empty() {
                 self.persist(job, Progress::Opening).await?;
             }
             request.continuation.extend(completion.items);
@@ -251,7 +241,7 @@ impl Host {
                     )
                     .await?;
                 steps::include_usage(&mut usage, trail.usage.take());
-                if job.part == Part::Conversation
+                if talks
                     && !job.auto
                     && let Some(step) = output.pointer("/value/$propose")
                 {
@@ -259,10 +249,9 @@ impl Host {
                         .map_err(|_invalid| Fault::Invalid("Invalid proposed operation"))?;
                     return Ok(Progress::Proposal(step, usage));
                 }
-                // A conversation can pause for its helpers. Only the model's own text answers it.
+                // A responder owns no work, so it can only answer.
                 if let Some(value) = output.get("value")
-                    && (job.part != Part::Conversation
-                        || value.pointer("/$dux/kind") == Some(&json!("wait")))
+                    && (!talks || value.pointer("/$dux/kind") == Some(&json!("reply")))
                     && let Some(action) = directive(value, usage)?
                 {
                     return Ok(action);

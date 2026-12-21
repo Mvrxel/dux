@@ -44,7 +44,7 @@
   for (const kind of ["wait", "complete", "fail", "block"]) {
     if (bindings.tasks?.[kind]) bindings.tasks[kind] = options => ({ $dux: { ...options, kind } })
   }
-  if (bindings.chat?.reply) bindings.chat.reply = parts => ({ $dux: { kind: "reply", parts } })
+  if (bindings.chat?.reply) bindings.chat.reply = (parts, options) => ({ $dux: { to: options?.to, kind: "reply", parts } })
   const run = new AsyncFunction("input", ...Object.keys(bindings), '"use strict";\n' + source)
   return JSON.stringify((await run(input, ...Object.values(bindings))) ?? null)
 })

@@ -1,4 +1,4 @@
-use crate::{Message, RunId, Status};
+use crate::{Message, Role, RunId, Status};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -26,6 +26,16 @@ pub struct ChatPart {
     pub group_id: Uuid,
     pub task_ids: Vec<i64>,
     pub topic_ids: Vec<i64>,
+    /// The message this one answers, which can be older than the page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quote: Option<Quote>,
+}
+
+/// The start of a message that another one answers.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Quote {
+    pub role: Role,
+    pub text: String,
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone)]
@@ -102,6 +112,9 @@ pub struct Task {
     pub workers: Vec<RunId>,
     #[serde(default)]
     pub helpers: Vec<Helper>,
+    /// The coordinator's current turn, which can also do the work itself.
+    #[serde(default)]
+    pub lead: Option<Helper>,
     /// Unix seconds on the server.
     #[serde(default)]
     pub started_at: Option<i64>,

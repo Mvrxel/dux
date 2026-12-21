@@ -138,6 +138,9 @@ impl Palette {
                 self.welcome()
             });
         } else {
+            if s.open_thread().is_some() {
+                chat = chat.child(self.thread_bar());
+            }
             chat = chat.child(self.messages(s, available, cx.is_reduced_motion()));
         }
         let mut bottom = col()

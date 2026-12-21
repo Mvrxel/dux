@@ -91,3 +91,9 @@ impl DraftFocus {
         }
     }
 }
+
+/// Whether a reply to `target` needs to name it. A reply that follows its question, or another
+/// answer to the same question, already reads in place.
+pub fn apart(last: Option<&dux_protocol::Message>, target: uuid::Uuid) -> bool {
+    last.is_none_or(|prior| prior.id != target && prior.reply_to != Some(target))
+}

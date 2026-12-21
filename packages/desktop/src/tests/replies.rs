@@ -1,7 +1,7 @@
 //! How a personal reply looks while it arrives and after it settles.
 
 use super::*;
-use dux_protocol::{Chat, ChatPart, Message as Part, Role};
+use dux_protocol::{Chat, ChatPart, Message as Part, Quote, Role};
 
 const RUN: RunId = RunId(9);
 
@@ -16,10 +16,20 @@ fn part(role: Role, reply_to: Option<Uuid>, text: &str) -> Part {
 }
 
 fn publish(page: &mut SpaceSnapshot, message: &Part) {
+    let answered = page
+        .messages
+        .iter()
+        .map(|p| &p.message)
+        .find(|m| Some(m.id) == message.reply_to);
+    let quote = answered.map(|m| Quote {
+        role: m.role,
+        text: m.text.clone(),
+    });
     page.messages.push(ChatPart {
         group_id: message.id,
         task_ids: vec![],
         topic_ids: vec![],
+        quote,
         message: message.clone(),
     });
 }
@@ -227,6 +237,117 @@ fn a_focused_turn_keeps_its_opening_between_the_question_and_the_answer() {
             .1
     };
     assert!(top(&question) < top(&opening) && top(&opening) < top(&answer));
+}
+
+#[test]
+fn a_late_answer_quotes_its_question_and_opens_a_thread_without_the_rest() {
+    let login = part(Role::User, None, "Fix the login");
+    let started = part(Role::Assistant, Some(login.id), "On it.");
+    let weather = part(Role::User, None, "What about the weather?");
+    let sunny = part(Role::Assistant, Some(weather.id), "Sunny.");
+    let safari = part(Role::User, None, "Safari too");
+    let noted = part(Role::Assistant, Some(safari.id), "Passed on.");
+    let aside = part(Role::User, None, "Thanks");
+    let fixed = part(
+        Role::Assistant,
+        Some(safari.id),
+        "Fixed in **both** browsers.",
+    );
+    let (mut ui, queue) = answering(&login, &started, Uuid::new_v4());
+    ui.update(|s, _| {
+        s.page.entries.first_mut().expect("the run").run.status = Status::Completed;
+        for message in [&started, &weather, &sunny, &safari, &noted, &aside, &fixed] {
+            publish(&mut s.page, message);
+        }
+        // The correction was passed on to the work that the first message started.
+        for part in &mut s.page.messages {
+            if [login.id, started.id, safari.id, noted.id, fixed.id].contains(&part.message.id) {
+                part.task_ids = vec![5];
+            }
+        }
+    });
+    ui.frame(0.4);
+    let bubble = |m: &Part| format!("message-{}", m.id);
+    let quote = |m: &Part| format!("origin-{}", m.id);
+    for message in [&started, &sunny, &noted] {
+        assert!(ui.find(&quote(message)).is_none(), "{}", message.text);
+    }
+    let (_, above) = ui.find(&quote(&fixed)).expect("a quote");
+    assert!(above < ui.find(&bubble(&fixed)).expect("the answer").1);
+    assert_eq!(
+        drawn(&ui).iter().filter(|t| *t == "Safari too").count(),
+        2,
+        "the message and its quote"
+    );
+    assert!(drawn(&ui).contains(&"1 more reply".to_owned()));
+    assert!(ui.find(&format!("thread-{}", login.id)).is_none());
+
+    ui.click(&format!("thread-{}", safari.id));
+    ui.frame(0.4);
+    for message in [&login, &started, &safari, &noted, &fixed] {
+        assert!(ui.find(&bubble(message)).is_some(), "{}", message.text);
+    }
+    for message in [&weather, &sunny, &aside] {
+        assert!(ui.find(&bubble(message)).is_none(), "{}", message.text);
+    }
+
+    ui.update(|s, tx| {
+        s.input = TextEdit::new("And Firefox?");
+        s.send(tx);
+    });
+    assert!(
+        matches!(queue.try_recv(), Ok(Command::Send(m, _)) if m.reply_to == Some(fixed.id)),
+        "writing in a thread continues it"
+    );
+    ui.update(|s, tx| {
+        s.receive(Event::Done(Ok(None)), tx);
+    });
+    ui.frame(0.1);
+    assert!(ui.find("close-thread").is_some(), "the thread stays open");
+    ui.update(|s, tx| {
+        let escape = KeyEvent {
+            key: Key::Escape,
+            mods: Default::default(),
+        };
+        s.key(&escape, tx);
+    });
+    ui.frame(0.4);
+    assert!(ui.find("close-thread").is_none());
+    assert!(ui.find(&bubble(&weather)).is_some());
+}
+
+#[test]
+fn an_answer_in_progress_names_an_earlier_question() {
+    let question = part(Role::User, None, "What changed?");
+    let answer = part(Role::Assistant, Some(question.id), "");
+    let (mut ui, _queue) = answering(&question, &answer, Uuid::new_v4());
+    let quote = format!("origin-{}", answer.id);
+    assert!(ui.find(&quote).is_none());
+    ui.update(|s, _| publish(&mut s.page, &part(Role::User, None, "And the weather?")));
+    ui.frame(0.4);
+    assert!(ui.find(&quote).is_some() && ui.find("typing").is_some());
+}
+
+#[test]
+fn a_directory_space_shows_a_report_under_the_message_it_answers() {
+    let question = part(Role::User, None, "Fix the login");
+    let answer = part(Role::Assistant, Some(question.id), "On it.");
+    let mut report = part(Role::Assistant, Some(question.id), "Login works again.");
+    report.run_id = RunId(12);
+    let (mut ui, _queue) = answering(&question, &answer, Uuid::new_v4());
+    ui.update(|s, _| {
+        s.personal = false;
+        publish(&mut s.page, &answer);
+        publish(&mut s.page, &report);
+        s.page.entries.first_mut().expect("the run").run.status = Status::Completed;
+    });
+    ui.frame(0.4);
+    let top = |part: &Part| {
+        ui.find(&format!("message-{}", part.id))
+            .expect("each public message is drawn")
+            .1
+    };
+    assert!(top(&question) < top(&answer) && top(&answer) < top(&report));
 }
 
 #[test]
