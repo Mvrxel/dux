@@ -27,9 +27,23 @@ The server keeps working.
 
 ## Personal conversations
 
-Run `dux` or `dux --tui` to open **Main**. Sign in with ChatGPT in the
-desktop window, with `/login` in the terminal, or with `dux login`. Type a
-question and press **Enter**. You can ask something else while dux works.
+The first time you run `dux`, the window takes you through three steps.
+
+1. **Sign in with ChatGPT.** dux opens your browser and waits. If the browser is on
+   another computer, copy the link, sign in there, then paste the address of the
+   page that did not open. **Connect a VM** runs dux on
+   [another computer](CONNECTION.md) instead.
+2. **Pick a folder.** The list holds up to four git repositories from your home folder,
+   the ones used last. Choose any other folder, or start without one.
+3. **Choose when dux asks you.** The preview shows what each mode does with four
+   example actions. See [Folders and approvals](#folders-and-approvals).
+
+dux then opens the project with a few things to ask for. The steps are not shown
+again. If your account is signed out later, your conversations stay open and a line
+above the message box offers to sign in.
+
+Run `dux` or `dux --tui` to open **Main**. In the terminal, sign in with `/connect`
+or run `dux login`. Type a question and press **Enter**. You can ask something else while dux works.
 The agent that talks to you stays free, because a separate coordinator does the work.
 
 An answer that arrives after something else was said names the message it answers
@@ -704,6 +718,7 @@ commands. The live protocol and work cursors stay the same.
 | `PUT /profile/model` | Set the model for future personal turns with `{"model":"MODEL"}`. |
 | `PUT /profile/approvals` | Choose `{"approvals":"auto"}`, `"ask"` or `"full"`. Read the current value from `GET /profile`. |
 | `PUT /spaces/{space}/folder` | Set the folder for new requests with `{"directory":"/path"}`, or `null` to remove it. |
+| `GET /repositories` | Up to four git repositories under the home folder, the ones used last first. |
 | `GET /spaces/{space}/runs/{id}` | One run and its recent activity, including helpers. |
 | `POST /spaces` | Send a UUID `request_id` and `name` to create a personal Space. |
 | `POST /spaces/{space}/turns` | Send a UUID `request_id`, UTF-8 `text` up to 16 KiB and optional `reply_to` and `attention`. A committed receipt returns HTTP 202 and the request, message, run and attempt IDs. |

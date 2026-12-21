@@ -371,44 +371,60 @@ impl Palette {
             )
     }
 
+    /// An empty conversation, with a few things to ask for. They fill the message box, so the
+    /// user can change one before sending it.
     pub(super) fn personal_welcome(&self, s: &State) -> El {
-        let mut view = col()
+        let project = s.page.folder.as_deref().map(folder_name);
+        let title = project.map_or_else(
+            || "What should we get done?".into(),
+            |name| format!("What should we do in {name}?"),
+        );
+        let ideas = if project.is_some() {
+            [
+                "Explain how this project works",
+                "Run the tests and fix what fails",
+                "Find a small bug and fix it",
+            ]
+        } else {
+            [
+                "Help me compare two options",
+                "Help me plan my week",
+                "Explain something I am stuck on",
+            ]
+        };
+        let mut list = col().max_w(440.0).w_full().gap(2.0).child(
+            text(title)
+                .font(TextStyle::new(24.0, 600.0).lh(31.0).tracking(-0.65))
+                .color(self.ink)
+                .px(12.0)
+                .pb(12.0)
+                .wrap_anywhere(),
+        );
+        for (index, idea) in ideas.into_iter().enumerate() {
+            list = list.child(
+                self.button(&format!("idea-{index}"), idea)
+                    .w_full()
+                    .h(40.0)
+                    .px(12.0)
+                    .hover(self.selected)
+                    .child(self.label(idea).shrink().min_w(0.0).truncate())
+                    .child(spacer())
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        if !s.pending && s.input.text.is_empty() {
+                            s.input = TextEdit::new(idea);
+                            s.begin_draft();
+                        }
+                        tx.focus("composer", false);
+                    }),
+            );
+        }
+        col()
             .w_full()
             .min_h(0.0)
             .grow(1.0)
             .shrink()
             .center()
-            .gap(12.0)
             .px(22.0)
-            .child(
-                text("What should we get done?")
-                    .font(TextStyle::new(24.0, 600.0).tracking(-0.65))
-                    .color(self.ink),
-            );
-        if s.setup_required && s.connection.active().is_some() {
-            return view.child(
-                self.note("Sign in to ChatGPT on your dux server to start a conversation.")
-                    .wrap_anywhere(),
-            );
-        }
-        if s.setup_required {
-            view = view
-                .child(self.note("Connect ChatGPT to start a conversation."))
-                .child(
-                    self.button("sign-in", "Sign in with ChatGPT")
-                        .fill(self.ink)
-                        .px(18.0)
-                        .h(38.0)
-                        .child(self.label("Sign in with ChatGPT").color(self.background))
-                        .on_press(|s: &mut State| s.post(Command::Login)),
-                )
-                .child(
-                    self.button("welcome-connect", "Connect to an existing dux")
-                        .px(14.0)
-                        .child(self.label("Connect to an existing dux").color(self.muted))
-                        .on_press(|s: &mut State| s.open_work(Work::Connection)),
-                );
-        }
-        view
+            .child(list)
     }
 }

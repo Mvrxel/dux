@@ -29,3 +29,9 @@ pub struct Listing {
     /// Some folders were left out to keep the reply small.
     pub partial: bool,
 }
+
+/// Full paths of the git repositories the server's account used last, newest first.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Repositories {
+    pub folders: Vec<String>,
+}

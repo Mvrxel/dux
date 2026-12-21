@@ -74,7 +74,8 @@ fn perform(
     }
     let login = client.login()?;
     let hint = match chatgpt::open_browser(&login) {
-        Ok(()) => "Continue with ChatGPT in your browser.".to_owned(),
+        Ok(true) => "Continue with ChatGPT in your browser.".to_owned(),
+        Ok(false) => "Open the link below in your browser to continue.".to_owned(),
         Err(error) => format!("Cannot launch the browser ({error}). Open the link below."),
     };
     proxy.send(Reply::Waiting {

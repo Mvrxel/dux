@@ -6,6 +6,7 @@ pub mod live;
 mod outbox;
 pub mod tasks;
 mod turns;
+pub use turns::SignInRequired;
 pub mod workspace;
 
 use dux_local::{Endpoint, try_server_lock};

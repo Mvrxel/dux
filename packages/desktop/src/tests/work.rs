@@ -364,3 +364,28 @@ fn work_that_waits_in_another_space_opens_there() {
     state.receive(Event::Done(Ok(Some(page(2)))), &mut Tx::default());
     assert!(state.work == Some(Work::Task(9)));
 }
+
+#[test]
+fn the_note_about_work_shows_once_after_the_guide() {
+    use crate::guide::Progress;
+    let home = env::temp_dir().join(format!("dux-test-{}", Uuid::new_v4()));
+    std::fs::create_dir(&home).expect("private profile");
+    let (mut ui, _queue) = window(
+        task(TaskState::Active, helper(Status::Generating, 1)),
+        1120.0,
+    );
+    assert!(
+        ui.find("got-it").is_none(),
+        "someone who knows dux is left alone"
+    );
+    ui.update(|s, _| {
+        s.home = home.clone();
+        s.progress = Progress::Started;
+    });
+    ui.frame(0.4);
+    ui.click("got-it");
+    ui.frame(0.8);
+    assert!(ui.find("first-work").is_none());
+    assert_eq!(Progress::load(&home).expect("saved"), Progress::Done);
+    std::fs::remove_dir_all(&home).expect("remove the test profile");
+}

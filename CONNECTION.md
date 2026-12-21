@@ -10,13 +10,15 @@ You need a working, trusted SSH connection to your server and the dux CLI
 installed there. If someone manages your server, ask them for the saved SSH
 name and have them complete [server setup](#server-setup) first.
 
-1. Open dux. Choose **Connect to an existing dux** on the welcome screen.
+1. Open dux. Choose **Connect a VM** on the first screen.
    If you're already using Main, open the panel in the top right and choose
    **Settings → Connection**.
 2. Select your saved computer or type its SSH name or address. Choose **Connect**.
 3. If dux offers **Set up and connect**, this starts the service on the
    server and enables it after reboot. Use this on your own server.
-4. Main opens with the conversations on that server. The desktop, terminal
+4. If that dux is signed out of ChatGPT, copy the command from the window, run it in
+   a terminal on this computer and open the link it prints. Then choose **I signed in**.
+5. Main opens with the conversations on that server. The desktop, terminal
    and CLI share this choice. Reopen other windows to use the new connection.
 
 **Disconnect** returns you to the conversations on this computer. The server

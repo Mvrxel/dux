@@ -5,13 +5,14 @@ use dux_client::{
 };
 use dux_protocol::{
     Account, Approvals, Attention, Automations, Control, Decision, Entry, Listing, Model, Prompt,
-    RunId, SpaceSnapshot, Start, Steer, Task, TaskControl, Topic,
+    Repositories, RunId, SpaceSnapshot, Start, Steer, Task, TaskControl, Topic,
 };
 use rune::Waker;
 use std::{
     path::PathBuf,
-    sync::mpsc::{self, Receiver, SyncSender},
+    sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
     thread,
+    time::Duration,
 };
 use uuid::Uuid;
 
@@ -27,7 +28,14 @@ pub struct Message {
 
 pub enum Command {
     Send(Message, Uuid),
-    Login,
+    /// Signs in on this computer. The user's answers follow in the channel, and closing it
+    /// gives up.
+    Login(Uuid, Receiver<Answer>),
+    /// Reads the account of a server where the user signed in with a command.
+    Account(Uuid),
+    Repositories,
+    /// Saves when dux asks, then opens the first project.
+    Begin(PathBuf, Approvals),
     /// Opens a project, or adds a named space to it.
     Project(PathBuf, Option<String>),
     Create(String),
@@ -43,6 +51,20 @@ pub enum Command {
     Browse(i64, Option<RunId>),
 }
 
+/// What the user does while the sign-in page is open.
+pub enum Answer {
+    Open,
+    Paste(String),
+}
+
+/// The sign-in page, for a user who has to open it by hand.
+pub struct Link {
+    pub url: String,
+    pub opened: bool,
+    /// Why the last pasted address was refused.
+    pub refused: Option<String>,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum TaskAction {
     Stop,
@@ -52,7 +74,10 @@ pub enum TaskAction {
 impl Command {
     /// The subscription answers these with the page of the space they open.
     pub fn navigates(&self) -> bool {
-        matches!(self, Self::Browse(..) | Self::Project(..) | Self::Create(_))
+        matches!(
+            self,
+            Self::Browse(..) | Self::Project(..) | Self::Create(_) | Self::Begin(..)
+        )
     }
 
     fn perform(
@@ -104,7 +129,14 @@ impl Command {
                     )?;
                 }
             }
-            Self::Login => return Err("Use the sign-in worker".into()),
+            Self::Login(..) | Self::Account(_) | Self::Repositories => {
+                return Err("This request has its own worker".into());
+            }
+            Self::Begin(folder, mode) => {
+                client.set_approvals(mode)?;
+                let space = client.add_project(&folder, None)?.id;
+                select.try_send(Selection { space, focus: None })?;
+            }
             Self::Unlink(space, project_id) => {
                 client.link_project(
                     space,
@@ -164,7 +196,9 @@ impl Command {
 
 pub enum Event {
     ProjectChanged(Result<()>),
-    SignIn(Result<()>),
+    Link(Uuid, Link),
+    SignIn(Uuid, Result<Account>),
+    Repositories(Result<Repositories>),
     Live(SpaceSnapshot),
     Text(Vec<Text>),
     Offline,
@@ -298,20 +332,46 @@ impl Session {
         });
         thread::spawn(move || {
             for command in queue {
-                if matches!(command, Command::Login) {
-                    let profile = target.clone();
-                    let publish = emit.clone();
-                    thread::spawn(move || {
-                        let outcome = Event::SignIn(login(&profile));
-                        if publish(outcome).is_err() {
-                            eprintln!("Sign-in window closed");
-                        }
-                    });
-                    if emit(Event::Done(Ok(None))).is_err() {
-                        break;
+                let command = match command {
+                    // Neither a disk nor a person in a browser may hold up the queue.
+                    Command::Repositories => {
+                        let (profile, publish) = (target.clone(), emit.clone());
+                        thread::spawn(move || {
+                            let found = profile.client().and_then(|client| client.repositories());
+                            if publish(Event::Repositories(found)).is_err() {
+                                eprintln!("Setup window closed");
+                            }
+                        });
+                        continue;
                     }
-                    continue;
-                }
+                    Command::Login(attempt, answers) => {
+                        let (profile, publish) = (target.clone(), emit.clone());
+                        thread::spawn(move || {
+                            let outcome = login(&profile, &answers, |link| {
+                                publish(Event::Link(attempt, link))
+                            });
+                            if let Some(outcome) = outcome.transpose()
+                                && publish(Event::SignIn(attempt, outcome)).is_err()
+                            {
+                                eprintln!("Sign-in window closed");
+                            }
+                        });
+                        if emit(Event::Done(Ok(None))).is_err() {
+                            break;
+                        }
+                        continue;
+                    }
+                    Command::Account(attempt) => {
+                        let account = target.client().and_then(|client| client.account());
+                        if emit(Event::SignIn(attempt, account)).is_err()
+                            || emit(Event::Done(Ok(None))).is_err()
+                        {
+                            break;
+                        }
+                        continue;
+                    }
+                    command => command,
+                };
                 let project = matches!(
                     command,
                     Command::Unlink(..) | Command::Folder(..) | Command::Approvals(_)
@@ -352,23 +412,49 @@ fn load_models(target: &dux_client::connection::Target) -> Result<Vec<Model>> {
     client.models()
 }
 
-fn login(target: &dux_client::connection::Target) -> Result<()> {
+/// Waits until the user finishes in the browser. Returns nothing when they gave up.
+fn login(
+    target: &dux_client::connection::Target,
+    answers: &Receiver<Answer>,
+    report: impl Fn(Link) -> Result<()>,
+) -> Result<Option<Account>> {
     let client = target.client()?;
     let login = client.login()?;
-    dux_client::chatgpt::open_browser(&login)?;
+    // A browser that fails to start leaves the link to copy, the same as having none.
+    let open = || {
+        dux_client::chatgpt::open_browser(&login).unwrap_or_else(|error| {
+            eprintln!("Could not open the browser: {error}");
+            false
+        })
+    };
+    let show = |opened, refused| {
+        report(Link {
+            url: login.url.clone(),
+            opened,
+            refused,
+        })
+    };
+    let mut opened = open();
+    show(opened, None)?;
     loop {
-        thread::sleep(std::time::Duration::from_secs(1));
-        if let Some(account) = client.login_result(login.id)? {
-            if matches!(
-                account,
-                Account::Connected {
-                    plan_enabled: true,
-                    ..
-                }
-            ) {
-                return Ok(());
+        match answers.recv_timeout(Duration::from_millis(500)) {
+            Ok(Answer::Open) => {
+                opened = open();
+                show(opened, None)?;
             }
-            return Err("Enable ChatGPT plan access to send messages.".into());
+            Ok(Answer::Paste(address)) => {
+                if let Err(error) = client.submit_redirect(login.id, address) {
+                    show(opened, Some(error.to_string()))?;
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => (),
+            Err(RecvTimeoutError::Disconnected) => {
+                client.cancel_login(login.id)?;
+                return Ok(None);
+            }
+        }
+        if let Some(account) = client.login_result(login.id)? {
+            return Ok(Some(account));
         }
     }
 }
