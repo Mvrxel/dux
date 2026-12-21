@@ -9,7 +9,28 @@ type Worker = { id: RunId; result(): Promise<string>; steer(text: string): Promi
 type TaskView = Task & { events: readonly TaskEvent[]; remainingTurns: number }
 type Wait = { until: "all" | "any" } | { question: string }
 type SearchHit = { messageId: MessageId; excerpt: string; topics: TopicId[] }
+type Edit = { oldText: string; newText: string; replaceAll?: boolean }
+type Written = { path: string; hash: string }
 declare global {
+  /** Paths are relative to the project root. */
+  const fs: {
+    /** `offset` and `limit` count lines from 1. Only a complete file has a `hash`. */
+    read(path: string, options?: { offset?: number; limit?: number }): Promise<{ path: string; text: string; hash?: string; nextOffset?: number }>
+    list(path?: string): Promise<{ name: string; type: "file" | "directory" | "link" }[]>
+    glob(pattern: string, options?: { path?: string }): Promise<string[]>
+    search(text: string, options?: { regex?: boolean; glob?: string; path?: string }): Promise<{ path: string; line: number; text: string }[]>
+    /** Every `oldText` must match the current file exactly once unless `replaceAll` is set. */
+    edit(path: string, edits: readonly Edit[]): Promise<Written>
+    /** Creates a file and its directories. Pass `expectedHash` to replace an existing file. */
+    write(path: string, text: string, options?: { expectedHash?: string }): Promise<Written>
+    patch(path: string, text: string, options: { expectedHash: string }): Promise<Written>
+  }
+  const shell: {
+    /** Runs bash in the project. `timeout` is in seconds, 120 by default and 600 at most. */
+    exec(command: string, options?: { timeout?: number; cwd?: string; maxBytes?: number }): Promise<{
+      stdout: string; stderr: string; code: number | null; signal: number | null; timedOut: boolean; truncated: boolean
+    }>
+  }
   const workflows: {
     list(): Promise<string[]>
     get(reference: string): Promise<Definition>

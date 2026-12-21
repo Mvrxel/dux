@@ -150,5 +150,6 @@ fn answer(run: &Run) -> Value {
 const SHELL: &str = "await shell.exec('printf x >> executions.txt'); return {done: true};";
 
 mod approvals;
+mod effects;
 mod files;
 mod scripts;
