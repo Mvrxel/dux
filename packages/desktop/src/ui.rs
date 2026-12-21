@@ -3,6 +3,7 @@ mod composer;
 mod connection;
 mod details;
 mod folders;
+mod guide;
 mod icons;
 mod palette;
 mod reply;
@@ -38,6 +39,13 @@ fn short_path(path: &str) -> String {
         (Some(""), Some("home" | "Users"), Some(_), Some(rest)) => format!("~/{rest}"),
         _ => path.to_owned(),
     }
+}
+
+/// The last part of a path, which is what people call the folder.
+fn folder_name(path: &str) -> &str {
+    path.rsplit('/')
+        .find(|part| !part.is_empty())
+        .unwrap_or(path)
 }
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -102,6 +110,9 @@ impl Palette {
                     .child(row().pl(17.0).child(icon(&LOGO, 32.0)))
                     .child(self.connection(s)),
             );
+        }
+        if let Some(guide) = &s.guide {
+            return self.guide(root, s, guide, (width, height), cx.is_reduced_motion());
         }
         let narrow = width < 690.0;
         let work = s.work.or_else(|| {
@@ -182,6 +193,9 @@ impl Palette {
         }
         if let Some(error) = &s.error {
             bottom = bottom.child(self.warning(error));
+        }
+        if s.personal && s.signed_out {
+            bottom = bottom.child(self.signed_out());
         }
         if s.offline {
             bottom = bottom.child(self.note("Connection lost. Waiting for the dux server…"));
@@ -289,7 +303,7 @@ impl Palette {
                     .truncate(),
             );
         }
-        if s.personal && !s.setup_required {
+        if s.personal {
             let path = s.page.folder.as_deref().map(short_path);
             bar = bar.child(
                 self.button("folder", "Choose a folder for this space")

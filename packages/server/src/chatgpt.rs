@@ -274,7 +274,8 @@ impl Registration {
 
 impl Authorization {
     fn callback(&self, url: &str) -> Result<Option<Callback>> {
-        let invalid = Fault::Invalid("Paste the full callback URL for this sign-in.");
+        let invalid =
+            Fault::Invalid("Paste the whole address of that page, starting with http://127.0.0.1.");
         let query = url
             .trim()
             .strip_prefix(&self.redirect)

@@ -57,6 +57,14 @@ pub fn device_defaults<'a>(saved: Option<&'a Pairing>, host: &str) -> (&'a str, 
     (name, Access::Approve)
 }
 
+/// What to type on this computer to sign in on a server. Account changes stay on the server,
+/// so a paired window cannot make them.
+pub fn login_command(host: &str) -> String {
+    format!(
+        r#"ssh -t {host} 'PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH" dux login --no-browser'"#
+    )
+}
+
 pub fn saved(home: &Path) -> Result<Option<Pairing>> {
     match fs::read(home.join("connection.json")) {
         Ok(data) => Ok(Some(serde_json::from_slice(&data)?)),

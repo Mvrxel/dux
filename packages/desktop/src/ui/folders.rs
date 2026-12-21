@@ -80,7 +80,7 @@ impl Palette {
     pub(super) fn browser(&self, s: &State, browser: &Browser, width: f32, height: f32) -> El {
         let (title, verb) = match browser.goal {
             Goal::Project => ("Add a project", "Add"),
-            Goal::Space(_) => ("Choose a folder", "Use"),
+            Goal::Space(_) | Goal::Guide => ("Choose a folder", "Use"),
         };
         let target = browser.target();
         let name = target

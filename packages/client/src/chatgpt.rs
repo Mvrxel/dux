@@ -43,11 +43,14 @@ impl Client {
     }
 }
 
-pub fn open_browser(login: &Login) -> std::io::Result<()> {
-    if env::var_os("SSH_CONNECTION").is_none() && env::var_os("SSH_TTY").is_none() {
-        open::that_detached(&login.url)?;
+/// Opens the sign-in page. Over SSH the browser is on another computer, so nothing opens and
+/// this returns false.
+pub fn open_browser(login: &Login) -> std::io::Result<bool> {
+    if env::var_os("SSH_CONNECTION").is_some() || env::var_os("SSH_TTY").is_some() {
+        return Ok(false);
     }
-    Ok(())
+    open::that_detached(&login.url)?;
+    Ok(true)
 }
 
 pub fn model_list(models: &[Model]) -> String {

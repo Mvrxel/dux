@@ -34,9 +34,14 @@ fn save(home: &Path, scheme: ColorScheme) -> io::Result<()> {
         ColorScheme::Light => "light",
         ColorScheme::Dark => "dark",
     };
-    let temp = home.join(format!(".{FILE}-{}", Uuid::new_v4()));
-    fs::write(&temp, name)?;
-    if let Err(err) = fs::rename(&temp, home.join(FILE)) {
+    store(home, FILE, name)
+}
+
+/// Replaces a small preference file in one step, so a crash leaves the old or the new one.
+pub fn store(home: &Path, file: &str, value: &str) -> io::Result<()> {
+    let temp = home.join(format!(".{file}-{}", Uuid::new_v4()));
+    fs::write(&temp, value)?;
+    if let Err(err) = fs::rename(&temp, home.join(file)) {
         fs::remove_file(temp)?;
         return Err(err);
     }

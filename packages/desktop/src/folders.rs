@@ -11,6 +11,8 @@ pub enum Goal {
     Project,
     /// Move this space to the folder.
     Space(i64),
+    /// Pick the first project. The guide opens it after one more question.
+    Guide,
 }
 
 pub struct Browser {
@@ -134,7 +136,7 @@ impl State {
     pub fn browse(&mut self, goal: Goal, tx: &mut Tx) {
         let folder = match goal {
             Goal::Space(_) => self.page.folder.as_deref(),
-            Goal::Project => None,
+            Goal::Project | Goal::Guide => None,
         };
         let start = folder
             .and_then(|f| parent(&format!("{f}/")).map(str::to_owned))
@@ -207,10 +209,14 @@ impl State {
         if let Some(browser) = &self.browser
             && let Some(path) = browser.target()
         {
-            self.post(match browser.goal {
-                Goal::Project => Command::Project(path.into(), None),
-                Goal::Space(space) => Command::Folder(space, Some(path.into())),
-            });
+            match browser.goal {
+                Goal::Project => self.post(Command::Project(path.into(), None)),
+                Goal::Space(space) => self.post(Command::Folder(space, Some(path.into()))),
+                Goal::Guide => {
+                    self.browser = None;
+                    self.choose_folder(path);
+                }
+            }
         }
     }
 

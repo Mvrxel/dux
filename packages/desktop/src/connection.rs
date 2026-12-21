@@ -3,7 +3,7 @@ use dux_client::{
     connection::{self, Pairing},
     workspace::Workspace,
 };
-use dux_protocol::{AccountState, Profile, Space, SpaceSnapshot};
+use dux_protocol::{Profile, Space, SpaceSnapshot};
 use rune::{TextEdit, Waker};
 use std::{
     path::PathBuf,
@@ -178,14 +178,14 @@ impl State {
                 let mut next = Self::new(self.home.clone(), loaded.stream.page().clone());
                 next.personal = true;
                 next.scheme = self.scheme;
-                next.setup_required = loaded.profile.account == AccountState::SetupRequired;
-                next.model = Some(loaded.profile.model);
                 next.stream = Some(loaded.stream);
                 next.connection.hosts = std::mem::take(&mut self.connection.hosts);
                 next.connection.saved = loaded.pairing;
                 if let Some(pairing) = &next.connection.saved {
                     next.connection.host = TextEdit::new(&pairing.host);
                 }
+                next.greet(&loaded.profile);
+                next.model = Some(loaded.profile.model);
                 if let Some(wake) = self.connection.wake.take() {
                     next.setup(wake);
                 }

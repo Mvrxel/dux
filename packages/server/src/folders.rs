@@ -4,16 +4,34 @@ use axum::{
     Json,
     extract::{Query, State},
 };
-use dux_protocol::{Listing, OpenProject, Space};
+use dux_protocol::{Listing, OpenProject, Repositories, Space};
 use serde::Deserialize;
 use std::{
+    collections::VecDeque,
     io,
     path::{Path, PathBuf},
+    time::{Duration, Instant, SystemTime},
 };
 
 const MAX_PATH: usize = 4096;
 const MAX_SCAN: usize = 10_000;
 const MAX_FOLDERS: usize = 1000;
+/// Repositories offered to someone who has no project yet.
+const MAX_REPOSITORIES: usize = 4;
+/// How far below home to look, as in `~/code/github.com/someone/project`.
+const DEPTH: usize = 4;
+const LOOKING: Duration = Duration::from_secs(1);
+/// Folders in home that hold no projects, or that macOS guards with a question to the user.
+const PRIVATE: [&str; 8] = [
+    "Desktop",
+    "Documents",
+    "Downloads",
+    "Library",
+    "Movies",
+    "Music",
+    "Pictures",
+    "Public",
+];
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -84,6 +102,66 @@ fn list(directory: &Path) -> Result<Listing> {
     })
 }
 
+/// When someone last staged, committed or switched branches here. None without a repository of
+/// its own: a linked worktree has a file named `.git` and belongs to another folder.
+fn last_used(folder: &Path) -> Option<SystemTime> {
+    let git = folder.join(".git");
+    let time = |path: &Path| path.metadata().and_then(|m| m.modified()).ok();
+    if !git.symlink_metadata().ok()?.is_dir() {
+        return None;
+    }
+    time(&git.join("HEAD")).max(time(&git.join("index")))
+}
+
+/// Looks through home, nearest folders first, until it has seen enough or runs out of time.
+/// This is a suggestion, so a folder it cannot read is left out.
+fn repositories(home: &Path) -> Repositories {
+    let started = Instant::now();
+    let mut found = Vec::new();
+    let mut scanned = 0_usize;
+    let mut queue = VecDeque::from([(home.to_owned(), 0)]);
+    while let Some((folder, depth)) = queue.pop_front() {
+        if depth > 0
+            && let Some(used) = last_used(&folder)
+        {
+            found.extend(folder.to_str().map(|path| (used, path.to_owned())));
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            scanned += 1;
+            if scanned > MAX_SCAN || started.elapsed() > LOOKING {
+                queue.clear();
+                break;
+            }
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let skip = name.starts_with('.')
+                || matches!(&*name, "node_modules" | "target" | "vendor")
+                || (depth == 0 && PRIVATE.contains(&&*name));
+            if depth < DEPTH && !skip && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                queue.push_back((entry.path(), depth + 1));
+            }
+        }
+    }
+    found.sort_by(|a, b| b.cmp(a));
+    found.truncate(MAX_REPOSITORIES);
+    Repositories {
+        folders: found.into_iter().map(|(_, path)| path).collect(),
+    }
+}
+
+pub(crate) async fn suggest() -> Result<Json<Repositories>> {
+    tokio::task::spawn_blocking(|| {
+        let home = resolve("~", std::env::var_os("HOME").map(PathBuf::from))?;
+        Ok(Json(repositories(&home)))
+    })
+    .await
+    .map_err(|e| Fault::Storage(e.into()))?
+}
+
 pub(crate) async fn browse(Query(input): Query<Browse>) -> Result<Json<Listing>> {
     tokio::task::spawn_blocking(move || {
         let home = std::env::var_os("HOME").map(PathBuf::from);
@@ -133,6 +211,45 @@ mod tests {
                 Err(Fault::Invalid("This folder does not exist."))
             ));
         }
+    }
+
+    #[test]
+    fn suggestions_are_the_repositories_used_last() {
+        let home = tempfile::tempdir().expect("home");
+        let seed = |path: &str, age: u64| {
+            let git = home.path().join(path).join(".git");
+            std::fs::create_dir_all(&git).expect("repository");
+            let head = std::fs::File::create(git.join("HEAD")).expect("head");
+            let used = SystemTime::now() - Duration::from_secs(age * 3600);
+            head.set_modified(used).expect("age");
+        };
+        seed("code/old", 9);
+        seed("code/shop", 1);
+        seed("code/shop/examples/nested", 0);
+        seed("src/github.com/someone/site", 2);
+        seed("notes", 3);
+        seed("code/api", 4);
+        for hidden in [
+            ".cache/tool",
+            "Documents/taxes",
+            "code/app/node_modules/dep",
+        ] {
+            seed(hidden, 0);
+        }
+        seed("a/b/c/d/too-deep", 0);
+        let linked = home.path().join("code/worktree");
+        std::fs::create_dir(&linked).expect("worktree");
+        std::fs::write(linked.join(".git"), "gitdir: elsewhere").expect("link");
+
+        let expected = [
+            "code/shop",
+            "src/github.com/someone/site",
+            "notes",
+            "code/api",
+        ];
+        let paths = expected.map(|path| home.path().join(path).to_string_lossy().into_owned());
+        assert_eq!(repositories(home.path()).folders, paths);
+        assert!(repositories(&home.path().join("gone")).folders.is_empty());
     }
 
     #[test]

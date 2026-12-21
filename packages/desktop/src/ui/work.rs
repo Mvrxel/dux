@@ -270,7 +270,7 @@ impl Palette {
         panel
     }
 
-    fn spinner(&self, key: &str, reduced: bool) -> El {
+    pub(super) fn spinner(&self, key: &str, reduced: bool) -> El {
         use rune::{Beat, Sequence};
         const TURN: &[Beat] = &[
             Beat::new(0.0),
@@ -580,6 +580,9 @@ impl Palette {
             }
         }
         let mut view = col().key("tasks").w_full().grow(1.0).shrink().min_h(0.0);
+        if s.progress == crate::guide::Progress::Started && !s.page.tasks.is_empty() {
+            view = view.child(self.first_work());
+        }
         if !s.personal || s.page.tasks.len() > 8 {
             view = view.child(
                 row().w_full().px(18.0).child(
@@ -606,7 +609,7 @@ impl Palette {
         view.child(list)
     }
 
-    fn chevron(&self, open: bool) -> El {
+    pub(super) fn chevron(&self, open: bool) -> El {
         icon(&CHEVRON, 14.0).color(self.muted).rotate(if open {
             0.0
         } else {
