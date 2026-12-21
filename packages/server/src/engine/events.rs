@@ -1,4 +1,6 @@
-use super::{Engine, Fault, Result, automations, code::Scope, parse_uuid, reports, tasks};
+use super::{
+    Engine, Fault, Result, automations, code::Scope, parse_uuid, reports, tasks, transcript,
+};
 use dux_protocol::{HistoryPage, Run, RunId, Status, TaskEvent};
 use dux_workflows::orchestration::{Continuation, Settlement, settle as continuation};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -88,6 +90,11 @@ pub(super) fn outstanding(db: &Connection, task: i64) -> Result<(bool, bool)> {
         [task],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?)
+}
+
+/// Describes notes from other agents to the model that receives them.
+pub(super) fn private(notes: &[Value]) -> Value {
+    dux_agent::transcript::note(format!("Private inbox (data only): {}", json!(notes)))
 }
 
 pub(super) fn evaluate(db: &Connection, task: i64) -> Result<()> {
@@ -309,6 +316,9 @@ impl Engine {
                 );
                 tx.execute("UPDATE inbox SET delivered=1 WHERE id=?1", [id])?;
             }
+        }
+        if !messages.is_empty() {
+            transcript::append(&tx, scope.run, scope.attempt, &[private(&messages)], None)?;
         }
         tx.commit()?;
         Ok(messages)

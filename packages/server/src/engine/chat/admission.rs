@@ -1,6 +1,6 @@
 //! Admits a prompt as a new run, or releases a queued run, and returns its generation job.
 
-use super::{Generation, history::generation};
+use super::{Generation, history::generation, restart};
 use crate::engine::{
     Engine, Fault, Result, code, events, live, save, spaces, tasks, topics, validate_task,
     workflows::{self, Link},
@@ -102,8 +102,12 @@ impl Engine {
         Ok((run, deferred.is_none().then_some(job)))
     }
 
-    /// Starts a queued run: a worker whose question was answered or a deferred prompt.
+    /// Starts a queued run: a worker whose question was answered, a deferred prompt or work that
+    /// continues after a restart.
     pub(in crate::engine) fn release(&mut self, space: i64, id: RunId) -> Result<Generation> {
+        if restart::waiting(&self.db, id)? {
+            return self.restart(space, id);
+        }
         let mut run = self.get(Some(id))?.ok_or(Fault::Missing)?;
         let tx = self.db.transaction()?;
         run.status = Status::Generating;

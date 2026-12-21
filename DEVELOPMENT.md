@@ -181,7 +181,7 @@ existing work running. To change a worker's instructions, focus the worker
 and use its instruction arrow.
 While dux answers, the send arrow becomes **Stop** for the newest response
 on screen. Type a message to bring the arrow back and keep talking. Use
-**Resume** under a stopped response to continue that attempt. Replies draw
+**Resume** under a stopped response to continue from its last finished step. Replies draw
 as Markdown, and a reply that is still arriving shows three dots until its
 first words land.
 
@@ -406,20 +406,23 @@ look up a specific task.
 Sending a new question starts an independent run. In model chat **Ctrl+R**
 quotes a specific message. Asking about progress leaves the original work
 running. Use `/focus ID` and **Ctrl+R** on an active worker to steer it directly.
-The server archives the partial reply, replaces the stream and ignores late
-updates for the old attempt. The worker keeps its number. Activity records
-attempt changes and token counts when the provider supplies them.
+The instruction joins after the current step, so a running command finishes
+first. Use `/cancel` to stop at once. If the worker waits for an approval,
+steering withdraws the request and starts a new attempt instead. Activity
+records instructions, attempt changes and token counts when the provider
+supplies them.
 
 See [Space orchestration](ORCHESTRATION.md) for Task controls, event history,
 workflow definitions, subscriptions and authenticated connectors.
 
 `/cancel` stops the focused response. Its partial text stays in the space.
-`/resume` starts a fresh model request after cancellation, interruption or
-failure, using the same model, user instructions and selected skills. Each
-attempt reads current project instructions. Starting a new attempt may use
+`/resume` continues after cancellation, interruption or failure with the same
+model, user instructions, selected skills and [saved steps](ORCHESTRATION.md#saved-steps).
+Each attempt reads current project instructions. Starting a new attempt may use
 more of your plan. A task allows up to 32 attempts, including the first one.
 
 ```rust
+// Read before the next model call. The attempt stays the same.
 let revised = chat.steer(task.id, &Steer::new("Only the server tests"))?;
 if let Some(reply) = revised.chat {
     let stop = Control::new(reply.attempt_id);
@@ -431,8 +434,8 @@ if let Some(reply) = revised.chat {
 
 Retry the same control with the same request ID. The server rejects a
 new control for a superseded attempt. Closing a terminal leaves the server
-running. Restarting the server preserves partial replies and requires a
-deliberate resume.
+running. After a server restart, unfinished replies continue by themselves
+from their last finished step.
 
 ### Project instructions and skills
 
@@ -581,8 +584,8 @@ steps remain.
 - Codex helpers run in Codex's own read-only sandbox. dux does not see their
   commands.
 - Approvals are single-use. Cancelling or steering a model attempt retires
-  its pending decision. A restart interrupts active attempts and preserves
-  uncertain effects for inspection. Check the workspace before rerunning.
+  its pending decision. A restart starts a new attempt and never repeats an
+  uncertain effect. The model is told to inspect the workspace first.
   Direct scripts can be cancelled and run again explicitly with new input.
 - The server stores source, inputs and returned data locally. Keep secrets
   out of them. A completed tool call sends its bounded result or error and
@@ -642,8 +645,8 @@ each package uses with `dependency-name.workspace = true`. Keep one root lockfil
 
 Opening dux starts one local server per profile. Quitting disconnects the
 client and leaves the server running. After a server restart, unfinished
-offline workflows resume automatically. The server marks active model requests
-interrupted to avoid repeating a paid call.
+offline workflows resume automatically. Active model work sends its last
+request again and continues from its saved steps, up to ten restarts per run.
 
 On Unix, the default profile is `$XDG_STATE_HOME/dux` or `~/.local/state/dux`.
 On Windows it is `%LOCALAPPDATA%\dux`. Set `DUX_HOME` to an absolute private
@@ -719,9 +722,9 @@ Local clients send authenticated HTTP requests under `/v1`.
 | `POST /spaces/{space}/schedules` | Send `request_id`, `script`, `cron`, and optional `input`, `timezone` and `notify`. |
 | `POST /spaces/{space}/schedules/{id}/remove` | Disable future occurrences. |
 | `POST /spaces/{space}/runs` | Send `task`, `workflow` and a UUID `request_id`. Returns the run. |
-| `POST /spaces/{space}/runs/{id}/steer` | Send `text` and a UUID `request_id` to update an unfinished task. Returns the updated run. |
+| `POST /spaces/{space}/runs/{id}/steer` | Send `text` and a UUID `request_id` to add an instruction to an unfinished task. Running model work reads it at its next step and keeps its attempt. Returns the updated run. |
 | `POST /spaces/{space}/runs/{id}/cancel` | Send a UUID `request_id` and the current `attempt_id` to stop generation. |
-| `POST /spaces/{space}/runs/{id}/resume` | Send a new UUID `request_id` and the stopped `attempt_id` to begin a fresh attempt. |
+| `POST /spaces/{space}/runs/{id}/resume` | Send a new UUID `request_id` and the stopped `attempt_id` to begin a new attempt from the saved steps. |
 
 Both space reads accept `?focus=RUN_ID` to end the page at that task. The
 `previous` and `next` fields identify adjacent tasks outside the page. Omit

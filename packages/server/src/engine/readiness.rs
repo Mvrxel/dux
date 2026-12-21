@@ -38,6 +38,9 @@ impl Engine {
     }
 
     fn pending_work(&mut self) -> Result<Option<Generation>> {
+        if let Some((space, id)) = self.stopped_run()? {
+            return self.release(space, id).map(Some);
+        }
         if let Some(report) = reports::next(&self.db)? {
             return self.admit_link(
                 report.space,

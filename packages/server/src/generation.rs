@@ -2,7 +2,7 @@ mod respond;
 pub(crate) mod steps;
 use crate::{
     Engine, Fault, Host, Result,
-    engine::chat::{Command, Generation, Progress},
+    engine::chat::{Command, Generation, Progress, UNREAD},
 };
 use axum::{
     Json,
@@ -20,6 +20,9 @@ pub(crate) struct Completion {
     pub items: Vec<Value>,
     pub calls: Vec<CodeCall>,
 }
+
+/// What a provider returns when it refuses the request itself.
+pub(crate) const REFUSED: &str = "Request rejected. Check your model with /models.";
 
 pub(crate) trait ModelProvider: Send + Sync {
     fn account(&self) -> BoxFuture<'_, Result<dux_protocol::AccountState>>;
@@ -134,62 +137,92 @@ impl Host {
             .await
     }
 
-    async fn generate(self, job: Generation) {
+    async fn generate(self, mut job: Generation) {
         let mut shutdown = self.shutdown.subscribe();
-        let work = self.respond(&job);
-        let result = tokio::select! {
-            biased;
-            _ = shutdown.wait_for(|stop| *stop) => return,
-            result = work => result,
-        };
-        let update = match result {
-            Ok(progress) => progress,
-            Err(Fault::Provider(reason) | Fault::Conflict(reason) | Fault::Invalid(reason)) => {
-                Progress::Failed(reason)
-            }
-            Err(error) => {
-                eprintln!("Failed to generate a response: {error:?}");
-                Progress::Failed("Could not generate the reply.")
-            }
-        };
-        let decision = matches!(update, Progress::Directive(..) | Progress::Proposal(..));
-        if let Err(error) = self.persist(&job, update).await {
-            if decision
-                && let Err(failure) = self
-                    .persist(
-                        &job,
-                        Progress::Failed("Task decision refused. Inspect required work."),
-                    )
+        loop {
+            let work = self.respond(&job);
+            let result = tokio::select! {
+                biased;
+                _ = shutdown.wait_for(|stop| *stop) => return,
+                result = work => result,
+            };
+            let update = match result {
+                Ok(progress) => progress,
+                Err(Fault::Provider(reason) | Fault::Conflict(reason) | Fault::Invalid(reason)) => {
+                    Progress::Failed(reason)
+                }
+                Err(error) => {
+                    eprintln!("Failed to generate a response: {error:?}");
+                    Progress::Failed("Could not generate the reply.")
+                }
+            };
+            let (decision, usage) = match &update {
+                Progress::Directive(_, usage) | Progress::Proposal(_, usage) => (true, *usage),
+                Progress::Completed(usage) => (false, *usage),
+                _ => (false, None),
+            };
+            let Err(error) = self.persist(&job, update).await else {
+                return;
+            };
+            let failed = if matches!(error, Fault::Conflict(UNREAD)) {
+                let scope = job.scope();
+                match self
+                    .insist(move |engine| engine.reopen(scope, usage, decision))
                     .await
+                {
+                    Ok(next) => {
+                        self.changed.send_replace(());
+                        job = next;
+                        continue;
+                    }
+                    Err(error) => {
+                        eprintln!("Could not continue with new instructions: {error:?}");
+                        Some("Could not continue with your instructions.")
+                    }
+                }
+            } else {
+                eprintln!("Could not finish generation: {error:?}");
+                decision.then_some("Task decision refused. Inspect required work.")
+            };
+            if let Some(reason) = failed
+                && let Err(failure) = self.persist(&job, Progress::Failed(reason)).await
             {
-                eprintln!("Could not record decision failure: {failure:?}")
+                eprintln!("Could not record the failure: {failure:?}")
             }
-            eprintln!("Could not finish generation: {error:?}");
+            return;
         }
     }
 
     pub(crate) async fn persist(&self, job: &Generation, update: Progress) -> Result<()> {
-        let (id, attempt) = (job.id, job.attempt);
+        let (id, attempt, space) = (job.id, job.attempt, job.space);
         let partial = matches!(update, Progress::Text(_));
-        let (text, space) = (self.text.clone(), job.space);
-        let changed = self.changed.clone();
+        let (text, changed) = (self.text.clone(), self.changed.clone());
+        self.insist(move |engine| {
+            engine.progress(id, attempt, update)?;
+            if partial {
+                match text.send(space) {
+                    Ok(_) | Err(tokio::sync::broadcast::error::SendError(_)) => {}
+                }
+            } else {
+                changed.send_replace(());
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    /// Waits for room when client requests fill the engine's queue. A step that already
+    /// happened must not be lost, and the wait slows the provider down.
+    pub(crate) async fn insist<T: Send + 'static>(
+        &self,
+        execute: impl FnOnce(&mut Engine) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
         let (send, receive) = tokio::sync::oneshot::channel();
         let mut job: crate::Job<Engine> = Box::new(move |engine| {
-            let result = engine.progress(id, attempt, update);
-            if result.is_ok() {
-                if partial {
-                    match text.send(space) {
-                        Ok(_) | Err(tokio::sync::broadcast::error::SendError(_)) => {}
-                    }
-                } else {
-                    changed.send_replace(());
-                }
-            }
-            if send.send(result).is_err() {
+            if send.send(execute(engine)).is_err() {
                 eprintln!("Generation stopped during a write");
             }
         });
-        // Apply backpressure to the provider when client requests fill the worker queue.
         loop {
             match self.engine.0.try_send(job) {
                 Ok(()) => break,

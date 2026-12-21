@@ -3,7 +3,7 @@ use super::{
     code::{Admission, Scope},
     events,
     receipts::{prior, receipt},
-    reports, spaces, tasks, topics,
+    reports, spaces, tasks, topics, transcript,
 };
 use dux_protocol::{
     ActivityKind, Chat, Definition, Launch, Message, Notification, Role, Run, RunId, SaveWorkflow,
@@ -80,6 +80,11 @@ pub(super) fn attach(db: &Connection, run: &Run, admission: &Admission) -> Resul
             (*task, "worker", "[]".into())
         }
         Some(Link::Owner(task)) => {
+            let previous: Option<i64> =
+                db.query_row("SELECT owner FROM tasks WHERE id=?1", [task], |r| r.get(0))?;
+            if let Some(previous) = previous {
+                transcript::hand_over(db, RunId(previous), run)?;
+            }
             if db.execute("UPDATE tasks SET owner=?2,state='active',wake=0,waiting=NULL,turns=turns-1,revision=revision+1,
                 cursor=(SELECT coalesce(max(seq),0) FROM task_events WHERE task=?1)
                 WHERE id=?1 AND wake=1 AND turns>0 AND state='waiting'",params![task,run.id.0])?!=1{return Err(Fault::Conflict("Coordinator already active"))}

@@ -18,8 +18,6 @@ use uuid::Uuid;
 
 /// How long one safety check may take, including the wait for a free model slot.
 const CHECK: Duration = Duration::from_secs(45);
-/// Operations remembered as evidence for later checks in the same run.
-const REMEMBERED: usize = 64;
 
 const LIMIT: usize = 32 * 1024;
 
@@ -104,12 +102,7 @@ impl Runner<'_> {
             Err(error) => json!({"error":error}),
         };
         let entry = json!({"operation":name,"input":args,"output":output});
-        if self.trail.seen.len() >= REMEMBERED {
-            self.trail.seen.pop_front();
-        }
-        self.trail
-            .seen
-            .push_back(review::clip(&entry.to_string(), review::EXCERPT).into_owned());
+        self.trail.keep(&entry.to_string());
     }
 
     /// Asks a model about an effect. Returns what the user should know before deciding, or

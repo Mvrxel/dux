@@ -245,7 +245,7 @@ fn work_an_older_server_left_with_the_answering_run_is_reported_and_can_continue
         params![job.id.0, task.id],
     )
     .expect("old owner");
-    e.interrupt_chat().expect("restart");
+    e.recover_chat().expect("restart");
 
     let report = e.ready().expect("ready").expect("report");
     assert!(report.report);

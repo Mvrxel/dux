@@ -216,10 +216,15 @@ async fn queued_turn_survives_restart_and_a_cancelled_turn_never_reaches_the_pro
             .chat(space)
             .cancel(dropped.run_id, &Control::new(dropped.attempt_id))
             .expect("cancel queued");
-        first.stop(home).expect("stop");
-        restart.blocking_send(()).expect("restart");
-        let next = requests.recv_timeout(WAIT).expect("recover new work only");
-        let second = Client::discover(home).expect("reconnect");
+        let second = rerun(&first, home, &restart);
+        for n in 0..8 {
+            let held = requests.recv_timeout(WAIT).expect("continue held work");
+            let body = held.body.to_string();
+            assert!(body.contains(&format!("Check {n}")), "{body}");
+            assert!(!body.contains("Do this after restart"));
+            held.output.blocking_send(DONE).expect("finish held work");
+        }
+        let next = requests.recv_timeout(WAIT).expect("then the queued turn");
         assert_eq!(
             second.profile().expect("same profile").server_id,
             p.server_id

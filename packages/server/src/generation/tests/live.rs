@@ -1,7 +1,6 @@
-use super::{DONE, HELLO, WAIT, attempt, fixture, restarting_fixture, wait};
+use super::{DONE, HELLO, WAIT, attempt, fixture, rerun, restarting_fixture, wait};
 use dux_client::{Client, live::Live};
 use dux_protocol::{Control, Prompt, Status, Steer};
-use std::time::Instant;
 
 pub(super) fn catch_up(live: &mut Live, client: &Client) {
     let current = client.home(live.view().focus).expect("current view");
@@ -103,11 +102,20 @@ async fn switching_steering_and_cancelling_cannot_restore_an_old_preview() {
             .chat(a)
             .steer(run.id, &Steer::new("Now change it"))
             .expect("steer");
-        let _call = requests.recv_timeout(WAIT).expect("new attempt");
+        catch_up(&mut live, &client);
+        let active = live.view().active.first().expect("same preview");
+        assert_eq!(active.message.text, "Hello");
+        first.output.blocking_send(DONE).expect("finish the answer");
+        let _call = requests.recv_timeout(WAIT).expect("next step");
         catch_up(&mut live, &client);
         let active = live.view().active.first().expect("new preview");
         assert_eq!(active.attempt_id, attempt(&next));
         assert!(active.message.text.is_empty());
+        let said = live.view().history.iter().map(|p| p.message.text.as_str());
+        assert_eq!(
+            said.collect::<Vec<_>>(),
+            ["Private to a", "Now change it", "Hello world"]
+        );
         client
             .chat(a)
             .cancel(run.id, &Control::new(attempt(&next)))
@@ -126,7 +134,7 @@ async fn switching_steering_and_cancelling_cannot_restore_an_old_preview() {
 }
 
 #[tokio::test]
-async fn restart_restores_public_history_and_retires_unfinished_previews() {
+async fn a_restart_keeps_public_history_and_replaces_the_unfinished_preview() {
     restarting_fixture(|home, requests, restart| {
         let client = Client::discover(home).expect("server");
         let space = client.open_space(home, "default").expect("space").id;
@@ -140,18 +148,17 @@ async fn restart_restores_public_history_and_retires_unfinished_previews() {
             r.chat.as_ref().is_some_and(|c| c.answer() == "Hello")
         });
         let live = client.live(space).expect("connected during shutdown");
-        client.stop(home).expect("shut down with open websocket");
-        restart.blocking_send(()).expect("restart");
-        let start = Instant::now();
-        while !home.join("server.json").exists() {
-            assert!(start.elapsed() < WAIT);
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        let client = Client::discover(home).expect("restarted server");
+        let old = attempt(&run);
+        let client = rerun(&client, home, &restart);
+        let again = requests.recv_timeout(WAIT).expect("continued by itself");
         let recovered = client.resume_live(&live.into_view()).expect("recover");
-        assert!(recovered.view().active.is_empty());
         assert_eq!(recovered.view().history.len(), 1);
         assert_eq!(recovered.view(), &client.home(space).expect("new view"));
+        let preview = recovered.view().active.first().expect("a fresh preview");
+        assert!(preview.message.text.is_empty() && preview.attempt_id != old);
+        assert_eq!(recovered.view().active.len(), 1);
+        again.output.blocking_send(DONE).expect("finish");
+        wait(&client, run.id, |r| r.status == Status::Completed);
         assert!(requests.try_recv().is_err());
     })
     .await;

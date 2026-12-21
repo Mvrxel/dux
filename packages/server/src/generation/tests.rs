@@ -1,7 +1,13 @@
 mod live;
 mod main;
 mod workspace;
-use axum::{Json, Router, body::Body, http::HeaderMap, routing::post};
+use axum::{
+    Json, Router,
+    body::Body,
+    http::{HeaderMap, StatusCode},
+    response::IntoResponse,
+    routing::post,
+};
 use dux_client::Client;
 use dux_protocol::{Control, Prompt, Run, RunId, Status, Steer};
 use futures_util::stream;
@@ -20,6 +26,9 @@ use uuid::Uuid;
 const WAIT: Duration = Duration::from_secs(5);
 const HELLO: &str = "event: response.output_text.delta\r\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Hello\"}\r\n\r\n";
 const DONE: &str = "data: {\"type\":\"response.output_text.delta\",\"delta\":\" world\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":42,\"output_tokens\":2}}}\n\n";
+
+/// Reasoning the model service does not accept back.
+const REFUSED_REASONING: &str = "expired-reasoning";
 
 struct Request {
     body: Value,
@@ -50,12 +59,16 @@ async fn restarting_fixture(
                     headers.get("authorization").expect("bearer credential"),
                     "Bearer example"
                 );
+                if body.to_string().contains(REFUSED_REASONING) {
+                    return StatusCode::BAD_REQUEST.into_response();
+                }
                 let (output, rx) = channel::channel::<&'static str>(8);
                 send.try_send(Request { body, output })
                     .expect("request captured");
                 Body::from_stream(stream::unfold(rx, |mut rx| async move {
                     rx.recv().await.map(|s| (Ok::<_, Infallible>(s), rx))
                 }))
+                .into_response()
             },
         ),
     );
@@ -122,6 +135,18 @@ fn asking(home: &Path) -> Client {
     client
 }
 
+/// Stops the server and connects to the one that takes its place.
+fn rerun(client: &Client, home: &Path, restart: &channel::Sender<()>) -> Client {
+    client.stop(home).expect("stop the server");
+    restart.blocking_send(()).expect("start the next server");
+    let start = Instant::now();
+    while !home.join("server.json").exists() {
+        assert!(start.elapsed() < WAIT, "restart timed out");
+        thread::sleep(Duration::from_millis(10));
+    }
+    Client::discover(home).expect("the next server")
+}
+
 fn wait(client: &Client, id: RunId, matches: impl Fn(&Run) -> bool) -> Run {
     let start = Instant::now();
     loop {
@@ -185,5 +210,7 @@ mod coordinator;
 #[cfg(target_os = "linux")]
 mod plugins;
 mod streaming;
+#[cfg(target_os = "linux")]
+mod transcript;
 #[cfg(target_os = "linux")]
 mod workers;

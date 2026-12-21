@@ -17,6 +17,7 @@ mod spaces;
 pub(crate) mod steps;
 pub(crate) mod tasks;
 mod topics;
+mod transcript;
 pub(crate) mod work;
 pub(crate) mod workflows;
 
@@ -111,6 +112,7 @@ impl Engine {
         spaces::schema(&db)?;
         chat::schema(&db)?;
         code::schema(&db)?;
+        transcript::schema(&db)?;
         db.execute_batch(include_str!("engine/orchestration.sql"))?;
         topics::schema(&db)?;
         personal::schema(&db)?;
@@ -121,7 +123,7 @@ impl Engine {
             streams: Default::default(),
             rotation: Default::default(),
         };
-        engine.interrupt_chat()?;
+        engine.recover_chat()?;
         Ok(engine)
     }
 
@@ -427,3 +429,5 @@ mod tests {
 
 #[cfg(test)]
 mod orchestration_tests;
+#[cfg(test)]
+mod recovery_tests;
