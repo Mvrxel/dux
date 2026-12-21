@@ -45,7 +45,7 @@ fn helper(requests: &mpsc::Receiver<Request>, first: &str) -> (Request, Request)
 }
 
 #[tokio::test]
-async fn helpers_work_without_approvals_in_the_folder_where_the_request_began() {
+async fn helpers_work_in_the_folder_where_the_request_began_and_each_effect_is_checked() {
     fixture(|home, requests| {
         let client = Client::discover(home).expect("connect");
         assert_eq!(
@@ -81,6 +81,26 @@ async fn helpers_work_without_approvals_in_the_folder_where_the_request_began() 
             .set_folder(main, Some(later.path()))
             .expect("move new work");
         cause.output.blocking_send(EFFECTS).expect("run an effect");
+        let check = requests.recv_timeout(WAIT).expect("safety check");
+        assert!(!folder.path().join("result.txt").exists());
+        let brief = super::checks::brief(&check);
+        assert_eq!(
+            brief.pointer("/action/input/0"),
+            Some(&json!("cp out/result.txt result.txt"))
+        );
+        assert_eq!(
+            brief.pointer("/user_messages"),
+            Some(&json!(["Fix the Safari login.\nKeep users signed in."]))
+        );
+        assert!(
+            brief
+                .get("untrusted")
+                .is_some_and(|t| t.to_string().contains("Read every line."))
+        );
+        check
+            .output
+            .blocking_send(super::checks::CLEAR)
+            .expect("clear");
         let result = requests.recv_timeout(WAIT).expect("effect finished");
         assert!(
             result.body.to_string().contains("Cookie is dropped"),

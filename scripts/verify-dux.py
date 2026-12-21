@@ -514,7 +514,7 @@ def desktop(binary):
             session.api("runs/2/handoff", expected=409)
             if sys.platform == "linux":
                 if json.loads(session.api("profile"))["approvals"] != "auto":
-                    raise SystemExit("A new profile should run without approvals")
+                    raise SystemExit("A new profile should start in Auto")
                 session.api("profile/approvals", {"approvals": "ask"}, method="PUT")
                 operation = json.loads(session.api(f"spaces/{space['id']}/code", {
                     "op": "eval", "request_id": str(uuid.uuid4()), "input": {},

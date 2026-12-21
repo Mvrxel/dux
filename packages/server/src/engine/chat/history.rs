@@ -105,7 +105,7 @@ pub(super) fn generation(db: &Connection, space: i64, run: &Run) -> Result<Gener
             .exists([run.id.0])?,
         directory: spaces::run_folder(db, space, run.id)?.map(Into::into),
         personal: spaces::project(db, space)?.is_none(),
-        auto: personal::approvals(db)? == Approvals::Auto,
+        auto: personal::approvals(db)? != Approvals::Ask,
         skills: chat.skills.clone(),
         history,
         current,
