@@ -167,7 +167,8 @@ mod tests {
                 .is_empty(),
             "nothing came before the first message"
         );
-        for (run, then) in seen {
+        // The newest first, so that no run can rely on what an older one just stored.
+        for (run, then) in seen.into_iter().rev() {
             let now = history(&engine.db, space, run).expect("a run that continues");
             assert_eq!(now, then, "every run reads what it read at first");
         }
