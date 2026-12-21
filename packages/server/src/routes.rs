@@ -227,6 +227,8 @@ pub(crate) fn routes(host: Host, accounts: Router) -> Router {
             "/v1/spaces/{space}/turns",
             post(crate::turns::admit).layer(DefaultBodyLimit::max(128 * 1024)),
         )
+        .route("/v1/folders", get(crate::folders::browse))
+        .route("/v1/projects", post(crate::folders::open))
         .route("/v1/spaces", post(open_space))
         .route("/v1/spaces/{space}", get(space))
         .route("/v1/spaces/{space}/events", get(space_events))

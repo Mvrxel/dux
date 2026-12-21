@@ -133,6 +133,44 @@ async fn both_interfaces_apply_only_new_text_and_keep_the_final_quote_and_activi
 }
 
 #[tokio::test]
+async fn open_windows_follow_projects_added_and_moved_elsewhere() {
+    fixture(|home, _requests| {
+        let client = Client::discover(home).expect("server");
+        let main = client.profile().expect("profile").main_space_id;
+        let mut reader = Reader::open(home, main);
+        let shop = tempfile::tempdir().expect("folder");
+        let site = tempfile::tempdir().expect("folder");
+        let path = |dir: &tempfile::TempDir| {
+            let path = dir.path().canonicalize().expect("path");
+            path.to_str().expect("UTF-8").to_owned()
+        };
+        let space = client.add_project(shop.path(), None).expect("project");
+        let shows = |p: &dux_protocol::SpaceSnapshot, folder: Option<String>| {
+            p.spaces
+                .iter()
+                .any(|s| s.id == space.id && s.folder == folder)
+        };
+        reader.until(|p| shows(p, Some(path(&shop))));
+        client
+            .set_folder(space.id, Some(site.path()))
+            .expect("move the space");
+        reader.until(|p| shows(p, Some(path(&site))));
+        client.set_folder(space.id, None).expect("leave projects");
+        reader.until(|p| shows(p, None));
+        let error = client
+            .folders(&format!("{}/gone & more/", path(&shop)))
+            .expect_err("missing folder");
+        assert_eq!(error.to_string(), "This folder does not exist.");
+        std::fs::create_dir(shop.path().join("ąę & 50%")).expect("unusual name");
+        let listing = client.folders(&path(&shop)).expect("list");
+        assert_eq!(listing.folders, ["ąę & 50%"]);
+        let inner = client.folders(&format!("{}/ąę & 50%/", path(&shop)));
+        assert!(inner.expect("open unusual name").folders.is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_background_approval_replaces_the_token_and_survives_switching_and_pinning() {
     fixture(|home, _requests| {
         let client = Client::discover(home).expect("server");

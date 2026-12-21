@@ -151,3 +151,54 @@ fn a_failed_main_task_keeps_the_queue_moving_without_a_separate_report() {
         .expect("accept");
     assert!(e.ready().expect("ready").is_some());
 }
+
+#[test]
+fn projects_reuse_names_but_never_repeat_one_inside_a_project() {
+    let mut e = Engine::open(Connection::open_in_memory().expect("database")).expect("engine");
+    let main = e
+        .profile(AccountState::Ready)
+        .expect("profile")
+        .main_space_id;
+    let mut open = |folder: &str, name: Option<&str>| {
+        e.open_project(Uuid::new_v4(), folder.into(), name.map(Into::into))
+    };
+    let shop = open("/shop", None).expect("new project");
+    assert_eq!(shop.name, "General");
+    assert_eq!(open("/shop", None).expect("same project"), shop);
+    let site = open("/site", None).expect("another project");
+    assert_ne!(site.id, shop.id);
+    let fixes = open("/shop", Some("Fixes")).expect("second space");
+    for taken in ["fixes", "main"] {
+        assert!(matches!(
+            open("/shop", Some(taken)),
+            Err(Fault::Conflict(_))
+        ));
+    }
+    let moved = open("/site", Some("Fixes")).expect("same name elsewhere");
+    assert!(matches!(
+        e.set_folder(moved.id, Some("/shop".into())),
+        Err(Fault::Conflict(_))
+    ));
+    let folder = |e: &Engine, id| {
+        let page = e.space(main, None).expect("page");
+        let space = page.spaces.into_iter().find(|s| s.id == id);
+        space.expect("listed").folder
+    };
+    assert_eq!(folder(&e, moved.id).as_deref(), Some("/site"));
+    assert_eq!(folder(&e, fixes.id).as_deref(), Some("/shop"));
+    assert_eq!(folder(&e, main), None);
+}
+
+#[test]
+fn a_retried_project_request_returns_the_first_space() {
+    let mut e = Engine::open(Connection::open_in_memory().expect("database")).expect("engine");
+    let id = Uuid::new_v4();
+    let first = e
+        .open_project(id, "/shop".into(), Some("Fixes".into()))
+        .expect("create");
+    let again = e
+        .open_project(id, "/shop".into(), Some("Fixes".into()))
+        .expect("retry");
+    assert_eq!(first, again);
+    assert!(e.open_project(id, "/other".into(), None).is_err());
+}

@@ -1,4 +1,5 @@
-CREATE UNIQUE INDEX IF NOT EXISTS personal_names ON spaces(lower(name)) WHERE directory IS NULL;
+-- Names are unique within a project. The engine checks them, since folders have their own table.
+DROP INDEX IF EXISTS personal_names;
 CREATE TABLE IF NOT EXISTS profile (
  singleton INTEGER PRIMARY KEY CHECK(singleton=1),
  server_id TEXT NOT NULL, generation TEXT NOT NULL,
