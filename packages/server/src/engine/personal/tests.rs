@@ -212,3 +212,57 @@ fn a_retried_project_request_returns_the_first_space() {
     assert_eq!(first, again);
     assert!(e.open_project(id, "/other".into(), None).is_err());
 }
+
+#[test]
+fn work_an_older_server_left_with_the_answering_run_is_reported_and_can_continue() {
+    let mut e = Engine::open(Connection::open_in_memory().expect("database")).expect("engine");
+    let space = e
+        .profile(AccountState::Ready)
+        .expect("profile")
+        .main_space_id;
+    e.turn(space, Turn::new("Compare notes"), AccountState::Ready)
+        .expect("accept");
+    let job = e.ready().expect("ready").expect("turn");
+    let scope = crate::engine::code::Scope {
+        space,
+        run: job.id,
+        attempt: job.attempt,
+    };
+    let task = e
+        .create_task(
+            scope,
+            serde_json::from_value(serde_json::json!({"goal":"Compare"})).expect("task input"),
+        )
+        .expect("task");
+    // One agent used to answer in Main and coordinate its own task.
+    e.db.execute(
+        "INSERT INTO members(run,task,role) VALUES(?1,?2,'owner')",
+        params![job.id.0, task.id],
+    )
+    .expect("old membership");
+    e.db.execute(
+        "UPDATE tasks SET owner=?1,state='active',wake=0 WHERE id=?2",
+        params![job.id.0, task.id],
+    )
+    .expect("old owner");
+    e.interrupt_chat().expect("restart");
+
+    let report = e.ready().expect("ready").expect("report");
+    assert!(report.report);
+    e.progress(report.id, report.attempt, Progress::Failed("Offline"))
+        .expect("published as filed");
+    let blocked = e.task(space, task.id).expect("task");
+    e.task_control(
+        space,
+        task.id,
+        "resume",
+        dux_protocol::TaskControl {
+            request_id: Uuid::new_v4(),
+            expected_revision: blocked.revision,
+            text: None,
+        },
+    )
+    .expect("continue");
+    let next = e.ready().expect("ready").expect("a separate coordinator");
+    assert!(next.coordinates() && next.id != job.id);
+}

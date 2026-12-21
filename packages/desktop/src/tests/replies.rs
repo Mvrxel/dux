@@ -327,3 +327,25 @@ fn an_answer_in_progress_names_an_earlier_question() {
     ui.frame(0.4);
     assert!(ui.find(&quote).is_some() && ui.find("typing").is_some());
 }
+
+#[test]
+fn a_directory_space_shows_a_report_under_the_message_it_answers() {
+    let question = part(Role::User, None, "Fix the login");
+    let answer = part(Role::Assistant, Some(question.id), "On it.");
+    let mut report = part(Role::Assistant, Some(question.id), "Login works again.");
+    report.run_id = RunId(12);
+    let (mut ui, _queue) = answering(&question, &answer, Uuid::new_v4());
+    ui.update(|s, _| {
+        s.personal = false;
+        publish(&mut s.page, &answer);
+        publish(&mut s.page, &report);
+        s.page.entries.first_mut().expect("the run").run.status = Status::Completed;
+    });
+    ui.frame(0.4);
+    let top = |part: &Part| {
+        ui.find(&format!("message-{}", part.id))
+            .expect("each public message is drawn")
+            .1
+    };
+    assert!(top(&question) < top(&answer) && top(&answer) < top(&report));
+}

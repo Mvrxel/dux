@@ -146,6 +146,10 @@ async fn a_separate_coordinator_does_the_work_and_only_the_responder_writes_to_t
         assert_eq!(last.message.text, "Login is fixed, Safari included.");
         assert_eq!(last.message.reply_to, Some(task.origin));
         assert_eq!(last.task_ids, vec![task.id]);
+        let interface = Client::discover(home).expect("another client");
+        let live = interface.workspace(space).expect("live page");
+        let shown = live.page().messages.last().expect("a report is shown");
+        assert_eq!(shown.message.id, last.message.id);
         let done = client.tasks(space).get(task.id).expect("task");
         assert_eq!(done.state, dux_protocol::TaskState::Completed);
 
