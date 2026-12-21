@@ -131,8 +131,8 @@ impl Engine {
                 chat.usage = usage;
                 let label = match usage {
                     Some(counts) => format!(
-                        "Response complete · {} input tokens · {} output tokens",
-                        counts.input_tokens, counts.output_tokens
+                        "Response complete · {} input tokens ({} cached) · {} output tokens",
+                        counts.input_tokens, counts.cached_tokens, counts.output_tokens
                     ),
                     None => "Response complete".to_owned(),
                 };

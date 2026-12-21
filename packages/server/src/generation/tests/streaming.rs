@@ -14,8 +14,10 @@ async fn a_disconnected_client_can_recover_a_stream_and_reuse_its_request_id() {
         let request = requests.recv_timeout(WAIT).expect("provider request");
         let expected = json!({
             "model": "test",
-            "instructions": include_str!("../../../../agent/src/prompt/responder.md").trim_end(),
-            "input": [{"role":"user","content":"Hello"}],
+            "input": [
+                {"role":"developer","content":dux_agent::RESPONDER.trim_end()},
+                {"role":"user","content":"Hello"}
+            ],
             "tools": [{"type":"namespace","name":"dux","description":"Read this space and hand work over.",
                  "tools":[{"type":"custom","name":"code","description":dux_agent::READ}]}],
             "include":["reasoning.encrypted_content"],
@@ -100,14 +102,12 @@ async fn selected_context_and_completed_history_are_scoped_to_the_space() {
         prompt.skills.push("verify".to_owned());
         let run = client.chat(dev).send(&prompt).expect("submit");
         let request = requests.recv_timeout(WAIT).expect("selected skill");
-        let instructions = request
-            .body
-            .get("instructions")
-            .and_then(Value::as_str)
-            .expect("instructions");
-        assert!(
-            instructions.contains("Run unit tests") && instructions.contains("Test boundary cases")
-        );
+        assert!(rules(&request).contains("Run unit tests"));
+        let [_, message, skill] =
+            <&[Value; 3]>::try_from(input(&request)).expect("a selected skill follows the message");
+        assert_eq!(message.get("content"), Some(&json!("Use the skill")));
+        assert_eq!(skill.get("role"), Some(&json!("developer")));
+        assert!(skill.to_string().contains("Test boundary cases"));
         request.output.blocking_send(DONE).expect("finish");
         wait(&client, run.id, |run| run.status == Status::Completed);
         let page = client.space(dev, None).expect("snapshot");
@@ -119,7 +119,7 @@ async fn selected_context_and_completed_history_are_scoped_to_the_space() {
                 .iter()
                 .any(|a| a.text == "Loaded AGENTS.md, verify")
         );
-        for (space, expected) in [(dev, 3), (qa, 1)] {
+        for (space, expected) in [(dev, 4), (qa, 2)] {
             let other = client
                 .chat(space)
                 .send(&Prompt::new("test", "Next"))
@@ -128,15 +128,7 @@ async fn selected_context_and_completed_history_are_scoped_to_the_space() {
             let body = request.body.to_string();
             assert!(body.contains("Run unit tests"));
             assert!(!body.contains("Test boundary cases") && !body.contains("Loaded AGENTS"));
-            assert_eq!(
-                request
-                    .body
-                    .get("input")
-                    .and_then(Value::as_array)
-                    .expect("history")
-                    .len(),
-                expected
-            );
+            assert_eq!(input(&request).len(), expected);
             request.output.blocking_send(DONE).expect("finish");
             wait(&client, other.id, |run| run.status == Status::Completed);
         }

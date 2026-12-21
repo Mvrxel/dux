@@ -107,6 +107,9 @@ the code returns. A run that stops can go on without repeating finished work.
   that stopped early hands its steps to the run that takes over the task. One
   that ended its turn leaves results in the task, and the next turn starts there.
 
+The Space context is saved with the steps. When it has changed by the time a run
+continues, the new one follows the earlier steps, which stay as they were.
+
 Old results are shortened when the steps exceed 512 KiB, then the oldest steps
 are left out. A completed run deletes its steps. A stopped run keeps them for
 14 days, and continuing it later starts over.

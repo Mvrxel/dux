@@ -43,12 +43,14 @@ async fn an_instruction_joins_the_selected_task_after_its_current_step() {
         old.output.blocking_send(DONE).expect("finish the answer");
         let updated = requests.recv_timeout(WAIT).expect("next step");
         assert_eq!(
-            updated.body.get("input"),
-            Some(&json!([
-                {"role":"user","content":"Check login"},
-                {"type":"message","role":"assistant","content":"Hello world"},
-                {"role":"user","content":"Include Safari"}
-            ]))
+            input(&updated).get(1..),
+            Some(
+                &[
+                    json!({"role":"user","content":"Check login"}),
+                    json!({"type":"message","role":"assistant","content":"Hello world"}),
+                    json!({"role":"user","content":"Include Safari"})
+                ][..]
+            )
         );
         assert!(requests.try_recv().is_err());
         let cancel = Control::new(attempt(&next));
@@ -83,11 +85,7 @@ async fn an_instruction_joins_the_selected_task_after_its_current_step() {
                 .is_err()
         );
         let final_call = requests.recv_timeout(WAIT).expect("resumed call");
-        let input = |call: &Request| {
-            let items = call.body.get("input").and_then(Value::as_array);
-            items.cloned().expect("input items")
-        };
-        let (mut kept, before) = (input(&final_call), input(&updated));
+        let (mut kept, before) = (input(&final_call).to_vec(), input(&updated));
         let told = kept.pop().expect("a note about continuing");
         assert_eq!(kept, before);
         assert!(

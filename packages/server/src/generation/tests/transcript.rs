@@ -113,17 +113,15 @@ async fn restarts_continue_after_the_last_finished_step_and_never_run_it_again()
         );
         for _ in 0..2 {
             client = rerun(&client, home, &restart);
-            let (request, mut input) = next(&requests);
+            let (request, input) = next(&requests);
             open.push(request);
-            let told = input.pop().expect("a note about the restart");
+            let added = input
+                .strip_prefix(before.as_slice())
+                .expect("the model sees everything exactly as before");
+            let [told, context] =
+                <&[Value; 2]>::try_from(added).expect("one note and the task as it is now");
             assert!(told.to_string().contains("the server restarted"), "{told}");
-            // The first item describes the task as it is now.
-            assert_eq!(input.len(), before.len());
-            assert!(
-                input.iter().skip(1).eq(before.iter().skip(1)),
-                "the model sees exactly the steps it saw before"
-            );
-            input.push(told);
+            assert!(dux_agent::transcript::is_context(context), "{context}");
             before = input;
         }
         client = rerun(&client, home, &restart);
@@ -256,9 +254,11 @@ async fn an_instruction_waits_for_the_running_script_and_joins_the_next_step() {
             .skip(1)
             .filter_map(|item| item.get("content")?.as_str())
             .collect::<Vec<_>>();
-        assert_eq!(after.len(), 2, "{after:?}");
-        assert!(after.first().is_some_and(|text| text.contains("not applied")));
-        assert_eq!(after.last(), Some(&"Also cover Safari"));
+        let [refused, instruction, context] = <&[&str; 3]>::try_from(after.as_slice())
+            .expect("two notes and the task as it is now");
+        assert!(refused.contains("not applied"));
+        assert_eq!(*instruction, "Also cover Safari");
+        assert!(context.starts_with("Space context") && context.contains("Also cover Safari"));
         assert_eq!(
             client.tasks(space).list().expect("tasks").first().map(|t| t.state),
             Some(dux_protocol::TaskState::Active),
@@ -303,7 +303,9 @@ async fn continuing_after_a_failure_keeps_the_steps_and_drops_refused_reasoning(
                 .iter()
                 .all(|item| item.get("encrypted_content").is_none())
         );
-        let told = input.last().expect("a note").to_string();
+        let mut notes = input.iter().rev();
+        assert!(notes.next().is_some_and(dux_agent::transcript::is_context));
+        let told = notes.next().expect("a note").to_string();
         assert!(
             told.contains("this task stopped and now continues"),
             "{told}"

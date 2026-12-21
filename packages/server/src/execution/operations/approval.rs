@@ -128,13 +128,12 @@ impl Runner<'_> {
         let mut evidence = Vec::new();
         if let Some(request) = self.request {
             let read = request.messages.iter().map(|m| m.text.as_str());
-            let inbox = request
+            let told = request
                 .continuation
                 .iter()
-                .filter(|item| item.get("role") == Some(&json!("user")))
-                .filter_map(|item| item.get("content").and_then(Value::as_str));
+                .filter_map(dux_agent::transcript::told);
             evidence.extend(
-                read.chain(inbox)
+                read.chain(told)
                     .filter(|text| !said.iter().any(|own| own == text))
                     .map(str::to_owned),
             );
@@ -143,6 +142,7 @@ impl Runner<'_> {
         let folder = self.workspace.as_ref().map(|w| w.root.as_path());
         let brief = review::brief(name, args, folder, &said, &evidence);
         let request = ModelRequest {
+            space: scope.space,
             effort: "low",
             tools: dux_agent::Tools::None,
             instructions: review::INSTRUCTIONS.into(),
@@ -153,6 +153,7 @@ impl Runner<'_> {
                 role: Role::User,
                 text: brief.clone(),
             }],
+            guidance: String::new(),
             continuation: vec![],
         };
         let mut concern = None;

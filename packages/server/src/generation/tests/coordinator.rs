@@ -33,11 +33,7 @@ fn next(requests: &mpsc::Receiver<Request>, purpose: &str) -> Request {
 }
 
 fn prompted(request: &Request, role: &str) -> bool {
-    request
-        .body
-        .get("instructions")
-        .and_then(Value::as_str)
-        .is_some_and(|text| text.contains(role))
+    rules(request).contains(role)
 }
 
 fn reply(request: &Request, text: &'static str) {
@@ -128,10 +124,9 @@ async fn a_separate_coordinator_does_the_work_and_only_the_responder_writes_to_t
                 .to_string()
                 .contains(crate::engine::reports::HEADING)
         );
-        let role = |r: &Request| r.body.get("instructions").cloned();
         assert_eq!(
-            role(&words),
-            role(&responder),
+            rules(&words),
+            rules(&responder),
             "one agent talks to the user"
         );
         assert_eq!(

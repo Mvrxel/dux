@@ -99,5 +99,8 @@ impl Control {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Usage {
     pub input_tokens: u64,
+    /// The part of the input that the provider had already read and did not process again.
+    #[serde(default)]
+    pub cached_tokens: u64,
     pub output_tokens: u64,
 }

@@ -9,10 +9,15 @@ pub struct Skill {
 }
 
 pub struct Context<'a> {
+    /// The conversation a request belongs to. Its requests share what the model has already read.
+    pub space: i64,
     pub project: Option<&'a str>,
     pub skills: &'a [Skill],
     pub history: &'a [Vec<Message>],
     pub current: &'a [Message],
+    /// What the space adds to the current message. The host sends it after the messages.
+    pub board: Option<&'a str>,
+    /// Limit for everything but the history, which has its own.
     pub budget_bytes: usize,
 }
 
@@ -34,19 +39,19 @@ impl Tools {
     }
 }
 
+/// A request in the order the model reads it. A provider reuses what it has already read up to
+/// the first difference, so what changes from message to message comes last.
 pub struct ModelRequest {
+    pub space: i64,
     /// Reasoning effort, for models that take one.
     pub effort: &'static str,
     pub tools: Tools,
+    /// Rules that hold for every message.
     pub instructions: String,
     pub messages: Vec<Message>,
+    /// Rules for the current message only.
+    pub guidance: String,
     pub continuation: Vec<serde_json::Value>,
-}
-
-fn cost(messages: &[Message]) -> usize {
-    messages
-        .iter()
-        .fold(0usize, |n, m| n.saturating_add(m.text.len()))
 }
 
 pub(super) fn build(ctx: Context<'_>, tools: Tools) -> Result<ModelRequest, Error> {
@@ -60,26 +65,40 @@ pub(super) fn build(ctx: Context<'_>, tools: Tools) -> Result<ModelRequest, Erro
         instructions.push_str("\n\n# AGENTS.md\n\n");
         instructions.push_str(project);
     }
-    for skill in ctx.skills {
-        instructions.push_str("\n\n# Skill ");
-        instructions.push_str(&skill.name);
-        instructions.push_str("\n\n");
-        instructions.push_str(&skill.instructions);
-    }
-    let remaining = ctx
-        .budget_bytes
-        .checked_sub(instructions.len())
-        .and_then(|n| n.checked_sub(cost(ctx.current)))
-        .ok_or(Error(
+    let guidance = ctx
+        .skills
+        .iter()
+        .map(|skill| format!("# Skill {}\n\n{}", skill.name, skill.instructions))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let used = ctx
+        .current
+        .iter()
+        .map(|message| message.text.len())
+        .chain([
+            instructions.len(),
+            guidance.len(),
+            ctx.board.map_or(0, str::len),
+        ])
+        .fold(0usize, usize::saturating_add);
+    if used > ctx.budget_bytes {
+        return Err(Error(
             "Project instructions and current task exceed the context budget.",
-        ))?;
-    let mut messages = crate::sources::select(ctx.history, remaining);
-    messages.extend_from_slice(ctx.current);
+        ));
+    }
     Ok(ModelRequest {
+        space: ctx.space,
         effort: "medium",
         tools,
         instructions,
-        messages,
+        messages: ctx
+            .history
+            .iter()
+            .flatten()
+            .chain(ctx.current)
+            .cloned()
+            .collect(),
+        guidance,
         continuation: Vec::new(),
     })
 }
@@ -102,24 +121,39 @@ mod tests {
     }
 
     #[test]
-    fn keeps_whole_recent_turns_and_always_reserves_the_current_task() {
+    fn a_skill_follows_the_messages_and_the_budget_leaves_the_history_out() {
         let history = [
             vec![message("old"), message("answer")],
             vec![message("new")],
         ];
         let current = [message("now")];
-        let context = |budget_bytes| Context {
+        let skills = [Skill {
+            name: "verify".into(),
+            instructions: "Check it".into(),
+        }];
+        let context = |skills, board, budget_bytes| Context {
+            space: 1,
             project: None,
-            skills: &[],
+            skills,
             history: &history,
             current: &current,
+            board,
             budget_bytes,
         };
         let base = SYSTEM.trim_end().len();
-        let request = build(context(base + 6), Tools::Work).expect("enough space");
-        assert_eq!(request.messages, [message("new"), message("now")]);
-        assert_eq!(request.instructions, SYSTEM.trim_end());
-        assert!(Dux.next(Input::Work(context(base + 2))).is_err());
+        let plain = build(context(&[], None, base + 3), Tools::Work).expect("enough space");
+        let texts = plain.messages.iter().map(|m| m.text.as_str());
+        assert_eq!(texts.collect::<Vec<_>>(), ["old", "answer", "new", "now"]);
+        assert_eq!(plain.guidance, "");
+        let skilled = build(context(&skills, None, base + 64), Tools::Work).expect("enough space");
+        assert_eq!(skilled.instructions, plain.instructions);
+        assert_eq!(skilled.messages, plain.messages);
+        assert_eq!(skilled.guidance, "# Skill verify\n\nCheck it");
+        assert!(Dux.next(Input::Work(context(&[], None, base + 2))).is_err());
+        assert!(
+            Dux.next(Input::Work(context(&[], Some("{}"), base + 4)))
+                .is_err()
+        );
         assert!(matches!(
             Dux.next(Input::Generated("answer")),
             Ok(Action::Finish)
