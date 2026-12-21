@@ -98,9 +98,10 @@ fn run() -> Result<()> {
     }
     let client = daemon::connect(&home)?;
     match args.subcommand() {
-        Some((name @ ("ask" | "inbox" | "approvals" | "decision" | "projects"), options)) => {
-            personal::run(&client, name, options)?
-        }
+        Some((
+            name @ ("ask" | "inbox" | "approvals" | "decision" | "projects" | "folder" | "mode"),
+            options,
+        )) => personal::run(&client, name, options)?,
         Some(("login", options)) => login::run(&client, options.get_flag("no-browser"))?,
         Some(("status", _)) => println!("{}", client.account()?),
         Some(("models", _)) => println!("{}", dux_client::chatgpt::model_list(&client.models()?)),

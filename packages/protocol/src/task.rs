@@ -1,4 +1,4 @@
-use crate::{Message, RunId};
+use crate::{Message, RunId, Status};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -71,6 +71,24 @@ pub enum Notification {
     OnFailure,
 }
 
+/// A helper inside a task, with what it last did.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Helper {
+    pub run_id: RunId,
+    pub parent: Option<RunId>,
+    pub goal: String,
+    #[serde(flatten)]
+    pub status: Status,
+    /// The label of the most recent operation.
+    pub operation: Option<String>,
+    /// The first line of a finished answer.
+    pub result: Option<String>,
+    /// The newest activity ID. It changes whenever the helper does something.
+    pub revision: Option<i64>,
+    /// Unix seconds on the server.
+    pub started_at: Option<i64>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Task {
     pub id: i64,
@@ -82,6 +100,11 @@ pub struct Task {
     pub topics: Vec<i64>,
     pub coordinator: Option<RunId>,
     pub workers: Vec<RunId>,
+    #[serde(default)]
+    pub helpers: Vec<Helper>,
+    /// Unix seconds on the server.
+    #[serde(default)]
+    pub started_at: Option<i64>,
     pub remaining_turns: i64,
     pub workflow: Option<String>,
     pub steps: Vec<StepStatus>,

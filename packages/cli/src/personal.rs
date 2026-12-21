@@ -1,6 +1,7 @@
 use super::Result;
 use clap::{ArgMatches, Command, arg, value_parser};
 use dux_client::Client;
+use dux_protocol::Approvals;
 use std::path::PathBuf;
 
 pub(super) fn commands() -> Vec<Command> {
@@ -14,6 +15,14 @@ pub(super) fn commands() -> Vec<Command> {
                     .conflicts_with("detach"),
             )
             .arg(arg!(--detach <ID>).value_parser(value_parser!(i64))),
+        Command::new("folder")
+            .about("Show or choose the folder where a personal space works")
+            .arg(arg!([path] "Full path on the server").value_parser(value_parser!(PathBuf)))
+            .arg(arg!(--space <NAME>).default_value("Main"))
+            .arg(arg!(--clear "Stop using a folder").conflicts_with("path")),
+        Command::new("mode")
+            .about("Show or choose whether dux asks before edits, commands and helpers")
+            .arg(arg!([mode]).value_parser(["auto", "ask"])),
         Command::new("approvals")
             .about("List actions waiting for your decision")
             .arg(arg!(--space <NAME>).default_value("Main")),
@@ -36,6 +45,40 @@ pub(super) fn commands() -> Vec<Command> {
 
 pub(super) fn run(client: &Client, name: &str, options: &ArgMatches) -> Result<()> {
     match name {
+        "mode" => {
+            if let Some(mode) = options.get_one::<String>("mode") {
+                client.set_approvals(if mode == "auto" {
+                    Approvals::Auto
+                } else {
+                    Approvals::Ask
+                })?;
+            }
+            println!(
+                "{}",
+                match client.profile()?.approvals {
+                    Approvals::Auto => "auto",
+                    Approvals::Ask => "ask",
+                }
+            );
+        }
+        "folder" => {
+            let space = client
+                .personal_space(options.get_one::<String>("space").ok_or("Missing space")?)?
+                .id;
+            if let Some(path) = options.get_one::<PathBuf>("path") {
+                client.set_folder(space, Some(path))?;
+            } else if options.get_flag("clear") {
+                client.set_folder(space, None)?;
+            }
+            println!(
+                "{}",
+                client
+                    .space(space, None)?
+                    .folder
+                    .as_deref()
+                    .unwrap_or("No folder")
+            );
+        }
         "approvals" => {
             let space = client
                 .personal_space(options.get_one::<String>("space").ok_or("Missing space")?)?;

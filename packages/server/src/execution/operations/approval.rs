@@ -36,7 +36,13 @@ impl Runner<'_> {
 pub(super) fn label(name: &str, args: &[Value]) -> String {
     if matches!(
         name,
-        "fs.read" | "fs.patch" | "fs.glob" | "scripts.run" | "skills.load"
+        "fs.read"
+            | "fs.patch"
+            | "fs.glob"
+            | "fs.search"
+            | "shell.exec"
+            | "scripts.run"
+            | "skills.load"
     ) && let Some(path) = args.first().and_then(Value::as_str)
     {
         format!(

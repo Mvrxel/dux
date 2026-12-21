@@ -52,12 +52,20 @@ CREATE TEMP TRIGGER work_space AFTER INSERT ON spaces BEGIN
     INSERT INTO work_heads(space) VALUES(NEW.id);
 END;
 CREATE TEMP TRIGGER work_activity AFTER INSERT ON activity BEGIN
-    UPDATE work_heads SET revision=revision+1
+    UPDATE work_heads SET revision=revision+1,
+        tasks=tasks+EXISTS(SELECT 1 FROM members WHERE run=NEW.run_id)
         WHERE space=(SELECT space_id FROM space_runs WHERE run_id=NEW.run_id);
+END;
+CREATE TEMP TRIGGER work_folder AFTER INSERT ON folders BEGIN
+    UPDATE work_heads SET revision=revision+1 WHERE space=NEW.space;
+END;
+CREATE TEMP TRIGGER work_folder_removed AFTER DELETE ON folders BEGIN
+    UPDATE work_heads SET revision=revision+1 WHERE space=OLD.space;
 END;
 CREATE TEMP TRIGGER work_state AFTER UPDATE OF snapshot ON runs
 WHEN OLD.state!=NEW.state BEGIN
-    UPDATE work_heads SET revision=revision+1
+    UPDATE work_heads SET revision=revision+1,
+        tasks=tasks+EXISTS(SELECT 1 FROM members WHERE run=NEW.id)
         WHERE space=(SELECT space_id FROM space_runs WHERE run_id=NEW.id);
 END;
 CREATE TEMP TRIGGER work_task AFTER UPDATE ON tasks BEGIN

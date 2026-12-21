@@ -100,7 +100,7 @@ fn wait_for_answer(db: &Connection, run: &mut Run, task: i64, question: Uuid) ->
     Ok(())
 }
 
-fn wait_for_work(
+pub(in crate::engine) fn wait_for_work(
     db: &Connection,
     run: RunId,
     id: i64,

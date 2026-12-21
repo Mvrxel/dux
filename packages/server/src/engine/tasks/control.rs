@@ -20,6 +20,15 @@ pub(crate) struct Create {
     notify: Notification,
 }
 
+impl Create {
+    pub(crate) fn new(goal: String) -> Self {
+        Self {
+            goal,
+            notify: Notification::default(),
+        }
+    }
+}
+
 pub(in crate::engine) fn insert(
     db: &Connection,
     space: i64,
@@ -150,9 +159,9 @@ impl Engine {
         }
         let intent = serde_json::to_string(&(space, id, action, &command))?;
         let tx = self.db.transaction()?;
-        if spaces::project(&tx, space)?.is_none() {
+        if action == "steer" && spaces::project(&tx, space)?.is_none() {
             return Err(Fault::Conflict(
-                "Use the conversation to control personal work",
+                "Send a message to change what this work should do",
             ));
         }
         let task = view(&tx, space, id, false)?;
@@ -187,7 +196,7 @@ impl Engine {
 }
 
 /// Stops every live member and delivery run, then finishes the task as cancelled.
-fn cancel(db: &Connection, id: i64) -> Result<Vec<RunId>> {
+pub(in crate::engine) fn cancel(db: &Connection, id: i64) -> Result<Vec<RunId>> {
     let mut stopped = Vec::new();
     let runs = db
         .prepare(
@@ -301,6 +310,11 @@ fn stop(db: &Connection, id: RunId) -> Result<bool> {
         return Ok(false);
     }
     code::abandon(db, run.chat.as_ref().ok_or(Fault::Missing)?.attempt_id)?;
+    db.execute(
+        "UPDATE proposals SET state='revoked' WHERE run=?1 AND progress='waiting' AND state IN ('pending','approved')",
+        [id.0],
+    )?;
+    live::remove(db, id)?;
     run.status = Status::Cancelled;
     run.draft.clear();
     save(db, &run)?;

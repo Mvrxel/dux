@@ -193,6 +193,7 @@ impl State {
                 previous: patch.previous,
                 next: patch.next,
                 sequence: patch.sequence,
+                folder: patch.folder,
             },
         })
     }

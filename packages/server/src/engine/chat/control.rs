@@ -33,7 +33,10 @@ impl Engine {
         if spaces::owner(&self.db, id)? != Some(space) {
             return Err(Fault::Missing);
         }
-        if matches!(command, Command::Steer(_)) && spaces::project(&self.db, space)?.is_none() {
+        if matches!(command, Command::Steer(_))
+            && spaces::project(&self.db, space)?.is_none()
+            && !tasks::is_worker(&self.db, id)?
+        {
             return Err(Fault::Conflict(
                 "Use a new turn or a versioned task control",
             ));
@@ -79,12 +82,18 @@ impl Engine {
             Some(generation(&tx, space, &run)?)
         };
         save(&tx, &run)?;
-        record_task(&tx, &run, update, actor)?;
+        let stopped = record_task(&tx, &run, update, actor)?;
         if run.workflow == dux_protocol::workflow::CHAT {
             refresh_live(&tx, space, &run, next.is_some())?;
         }
         tx.commit()?;
         self.approvals.remove(&id);
+        for helper in stopped {
+            self.approvals.remove(&helper);
+            if let Some(stream) = self.streams.remove(&helper) {
+                stream.abort();
+            }
+        }
         if run.status == Status::Cancelled
             && let Some(old) = self.streams.remove(&run.id)
         {
@@ -133,7 +142,11 @@ fn ensure_unused(db: &Connection, key: &str) -> Result<()> {
 fn guard_task(db: &Connection, space: i64, id: RunId, command: &Command) -> Result<()> {
     if let Some(task) = tasks::membership(db, id)? {
         let view = tasks::view(db, space, task, false)?;
-        if spaces::project(db, space)?.is_none() && view.coordinator == Some(id) {
+        // The turn that opened a task can restart it. Later coordinator runs belong to the task.
+        if spaces::project(db, space)?.is_none()
+            && view.coordinator == Some(id)
+            && tasks::first_owner(db, task)? == Some(id)
+        {
             return Ok(());
         }
         if view.state.terminal()
@@ -202,22 +215,24 @@ fn cancel(db: &Connection, run: &mut Run) -> Result<()> {
 }
 
 /// Records the control on the run's task, reopening its step when a worker resumes.
+/// Stopping the turn that opened a task also stops its helpers and returns their runs.
 fn record_task(
     db: &Connection,
     run: &Run,
     update: Option<(&'static str, Value)>,
     actor: Option<code::Scope>,
-) -> Result<()> {
+) -> Result<Vec<RunId>> {
     let id = run.id;
+    let mut stopped = Vec::new();
     let Some(task) = tasks::membership(db, id)? else {
-        return Ok(());
+        return Ok(stopped);
     };
     if db
         .prepare("SELECT 1 FROM turns WHERE run=?1")?
         .exists([id.0])?
     {
         if run.status == Status::Cancelled {
-            tasks::terminal(db, task, "cancelled", "Response cancelled")?;
+            stopped = tasks::cancel(db, task)?;
         } else {
             db.execute(
                 "UPDATE tasks SET state='active',summary=NULL,wake=0 WHERE id=?1",
@@ -226,7 +241,8 @@ fn record_task(
         }
     }
     let Some((kind, data)) = update else {
-        return events::finished(db, run);
+        events::finished(db, run)?;
+        return Ok(stopped);
     };
     db.execute("UPDATE members SET outcome=NULL WHERE run=?1", [id.0])?;
     if kind == "run.resumed" {
@@ -256,7 +272,7 @@ fn record_task(
         ("user", data)
     };
     events::emit(db, task, kind, source, Some(id), data)?;
-    Ok(())
+    Ok(stopped)
 }
 
 /// Republishes the user messages and restarts the live preview for a new attempt.

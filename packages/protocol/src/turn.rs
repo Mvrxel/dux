@@ -12,8 +12,27 @@ pub enum AccountState {
     LimitReached,
 }
 
+/// Whether the host stops for a decision before an operation with effects.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Approvals {
+    Auto,
+    /// Also the reading of a server that predates the setting.
+    #[default]
+    Ask,
+}
+
+/// The folder a space works in, or none.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Folder {
+    pub directory: Option<std::path::PathBuf>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Profile {
+    #[serde(default)]
+    pub approvals: Approvals,
     pub server_id: Uuid,
     pub generation: Uuid,
     pub main_space_id: i64,

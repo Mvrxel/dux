@@ -104,7 +104,7 @@ async fn a_signed_check_resumes_once_and_retries_only_the_outgoing_notification(
     let receiver =
         tokio::spawn(async move { axum::serve(listener, router).await.expect("local sink") });
     restarting_fixture(move|home,requests,restart|{
-        let first=Client::discover(home).expect("server");
+        let first=asking(home);
         let space=first.open_space(home,"default").expect("space").id;
         let port=std::net::TcpListener::bind("127.0.0.1:0").expect("local port").local_addr().expect("address").port();
         let config=json!({"port":port,"connectors":{"ci":{"space":space,"secret":KEY,"destination":format!("http://{address}/notify")}}});
@@ -164,7 +164,7 @@ async fn a_signed_check_resumes_once_and_retries_only_the_outgoing_notification(
 async fn subscriptions_can_only_run_the_explicitly_granted_script_and_do_not_replay() {
     use dux_protocol::{Execute, Program, Save};
     restarting_fixture(|home,requests,restart|{
-        let client=Client::discover(home).expect("connect");
+        let client=asking(home);
         let s=client.open_space(home,"hooks").expect("space").id;
         let code=client.code(s);
         let eval=|source:&str|code.execute(&Execute::new(Program::Eval{source:source.into()},json!({}))).expect("execute");

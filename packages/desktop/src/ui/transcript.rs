@@ -1,17 +1,10 @@
 use super::*;
 use dux_protocol::{ActivityKind, Control, Decision, Entry, Message, Role, Status, workflow};
 
-/// Whether `message` is another reply in the turn that produced `prior`.
-fn follows(prior: &Message, message: &Message) -> bool {
-    prior.role == Role::Assistant
-        && message.role == Role::Assistant
-        && prior.run_id == message.run_id
-}
-
 impl Palette {
     pub(super) fn messages(&self, s: &State, width: f32, reduced: bool) -> El {
-        let mut list = col().w_full().max_w(808.0).px(24.0).py(12.0).gap(36.0);
-        let room = (width.min(808.0) - 48.0).max(200.0);
+        let mut list = col().w_full().max_w(792.0).px(24.0).py(12.0).gap(32.0);
+        let room = (width.min(792.0) - 48.0).max(200.0);
         let id = s.page.space.id;
         if let Some(previous) = s.page.previous {
             list = list.child(
@@ -24,7 +17,7 @@ impl Palette {
             );
         }
         if s.personal && s.page.focus.is_none() {
-            list = self.timeline(s, list.gap(12.0), room, reduced);
+            list = self.timeline(s, list.gap(16.0), room, reduced);
         } else {
             for entry in &s.page.entries {
                 list = list.child(self.conversation(s, entry, room, reduced));
@@ -43,11 +36,10 @@ impl Palette {
             .scroll_edge_fade(10.0)
             .child(spacer())
             .child(list)
-            .child(spacer())
     }
 
     fn timeline(&self, s: &State, mut list: El, room: f32, reduced: bool) -> El {
-        let width = (room - 36.0).min(room * 0.8);
+        let width = room - 36.0;
         let mut last: Option<&Message> = None;
         for part in &s.page.messages {
             let message = &part.message;
@@ -80,22 +72,18 @@ impl Palette {
                         }),
                 );
             }
-            let continued = last.is_some_and(|prior| follows(prior, message));
             let text = &message.text;
-            list = list.child(self.public_message(workflow::CHAT, message, text, width, continued));
+            list = list.child(self.public_message(workflow::CHAT, message, text, width));
             last = Some(message);
         }
-        let mut replying_above = last.filter(|m| m.role == Role::Assistant).map(|m| m.run_id);
         for entry in &s.page.entries {
             let run = &entry.run;
             if run.status == Status::Completed {
                 continue;
             }
-            let continued = replying_above == Some(run.id);
-            if let Some(live) = self.live(entry, width, continued, reduced) {
+            if let Some(live) = self.live(entry, width, reduced) {
                 list = list.child(live);
             }
-            replying_above = None;
             if let Some(reason) = run.chat.as_ref().and_then(|chat| chat.error.as_ref()) {
                 list = list.child(self.warning(reason));
             }
@@ -119,20 +107,13 @@ impl Palette {
         self.shell(user, width).child(
             text(value)
                 .font(BODY)
-                .color(if user { self.outgoing_ink } else { self.ink })
+                .color(self.ink)
                 .wrap_anywhere()
                 .selectable(true),
         )
     }
 
-    fn public_message(
-        &self,
-        kind: &str,
-        message: &Message,
-        value: &str,
-        width: f32,
-        continued: bool,
-    ) -> El {
+    fn public_message(&self, kind: &str, message: &Message, value: &str, width: f32) -> El {
         let id = message.id;
         let excerpt = value
             .lines()
@@ -161,14 +142,11 @@ impl Palette {
             .gap(4.0)
             .hover_group();
         let user = message.role == Role::User;
-        let mut body = if user {
-            self.content(value, true, width)
+        let body = if user {
+            self.content(value, true, width * 0.82)
         } else {
             self.answer(kind, message, width, false)
         };
-        if continued {
-            body = body.corners(reply::CONTINUED);
-        }
         if user {
             line.justify_end().child(reply).child(body)
         } else {
@@ -215,7 +193,6 @@ impl Palette {
                         && matches!(run.status, Status::Generating | Status::Queued)
                 })
                 .map(|m| m.id);
-            let mut previous_reply = false;
             for message in thread
                 .into_iter()
                 .filter(|m| !m.text.is_empty() && Some(m.id) != arriving)
@@ -227,17 +204,13 @@ impl Palette {
                         .iter()
                         .find(|t| t.origin == message.id && run.workflow == workflow::SCRIPT)
                         .map_or(message.text.as_str(), |task| task.goal.as_str());
-                    let reply = message.role == Role::Assistant;
                     body = body.child(self.public_message(
                         &run.workflow,
                         message,
                         value,
                         width.min(room - 36.0),
-                        reply && previous_reply,
                     ));
-                    previous_reply = reply;
                 } else {
-                    previous_reply = false;
                     let bubble = if message.role == Role::User {
                         self.bubble(&message.text, true, width)
                     } else {
@@ -248,7 +221,7 @@ impl Palette {
                     body = body.child(bubble.key(format!("message-{}", message.id)));
                 }
             }
-            if let Some(live) = self.live(entry, width, previous_reply, reduced) {
+            if let Some(live) = self.live(entry, width, reduced) {
                 body = body.child(live);
             }
             if let Some(error) = &chat.error {
@@ -416,8 +389,8 @@ impl Palette {
             .pt(15.0)
             .px(16.0)
             .pb(12.0)
-            .radius(17.0)
-            .fill(self.panel)
+            .radius(12.0)
+            .fill(self.surface)
             .border(1.0, self.edge);
         if run.chat.is_some() {
             return card.child(self.label("Requested operation")).child(

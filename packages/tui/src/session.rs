@@ -138,9 +138,9 @@ fn deliver(
                     .and_then(|client| client.steer(space, id, input))
                     .map(|_| ())
             }
-            Command::Decide { decision, .. } if directory.is_none() => result
-                .and_then(|client| client.answer_personal(decision))
-                .map(|_| ()),
+            Command::Decide { id, decision } if directory.is_none() => {
+                result.and_then(|client| client.answer_conversation(id, decision))
+            }
             Command::Decide { id, decision } => result
                 .and_then(|client| client.answer(id, decision))
                 .map(|_| ()),

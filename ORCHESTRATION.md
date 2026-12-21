@@ -29,8 +29,18 @@ current question and can request exact UTF-8 chunks with `space.read`.
 The original public messages stay in SQLite. This process makes no extra
 model request.
 
-In Main, `dux.code` exposes conversation reads, `tasks.create`,
-`projects.list` and `tasks.propose`. A proposal parks the run and releases
+In Main and other personal Spaces, `dux.code` exposes conversation reads,
+tasks, helpers and, when the Space has a folder, files, shell, skills and scripts.
+A model that starts a helper without a task gets one automatically. It can
+`return tasks.wait()` or answer in plain text while helpers work. Either way the
+server resumes it with their results, and its answer quotes the original request.
+A helper that finds every slot taken waits up to two minutes. Only the
+model's own text answers a conversation, so `tasks.complete`, `tasks.fail`,
+`tasks.block` and `chat.reply` are absent there. Schedules, workflows, hooks and
+check watches need a project Space.
+
+In **Ask** mode, a Space without a folder also has `projects.list` and
+`tasks.propose`. A proposal parks the run and releases
 the worker. The server checks the action again when the user allows it and
 before execution. Each proposal identifies one file read or one bounded
 helper call. A completed result is retained for the answering model.
@@ -77,7 +87,7 @@ await agent.spawn({ task: "Check Safari", peers: [fix.id] })
 return tasks.wait()
 ```
 
-Approving delegation, a workflow launch or a check watch can authorize up to
+Delegation, a workflow launch or a check watch authorizes up to
 three follow-up turns. A question continuation uses the same budget.
 Waiting releases the JavaScript process. A worker reply settles after its
 descendants finish. The default join waits for all required work. A failure,

@@ -26,10 +26,6 @@ pub static SEND: Icon = line(
     "send",
     r#"<path d="M12 20V4m-7 7 7-7 7 7" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>"#,
 );
-pub static ACTIVITY: Icon = line(
-    "activity",
-    r#"<path d="M2 13h5l3-9 4 16 3-10 2 3h3" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>"#,
-);
 pub static CHECK: Icon = line(
     "check",
     r#"<path d="m5 12 4 4 10-10" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
@@ -54,10 +50,6 @@ pub static LAYERS: Icon = line(
 pub static PLUS: Icon = line(
     "plus",
     r#"<path d="M12 4v16M4 12h16" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>"#,
-);
-pub static CLOCK: Icon = line(
-    "history",
-    r#"<path d="M3 11a9 9 0 1 1 2.5 7.3M3 5.5V11h5.5M12 7v5l3 2" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.7"/>"#,
 );
 pub static REVIEW: Icon = line(
     "review",
@@ -86,4 +78,21 @@ pub static SELECT: Icon = line(
 pub static TOPIC: Icon = line(
     "topic",
     r#"<path d="M3 11a9 8.5 0 1 1 5 7.6L3 20l1.2-4.9A8 8 0 0 1 3 11Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>"#,
+);
+/// An arc for work in progress. The view turns it.
+pub static RING: Icon = line(
+    "ring",
+    r#"<circle cx="12" cy="12" r="9" stroke="currentColor" stroke-opacity="0.22" stroke-width="2"/><path d="M12 3a9 9 0 0 1 9 9" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>"#,
+);
+pub static PENDING: Icon = line(
+    "pending",
+    r#"<circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.7" stroke-dasharray="2.6 3.05"/>"#,
+);
+pub static GEAR: Icon = line(
+    "gear",
+    r#"<path d="M4 7h9M19 7h1M4 17h1M11 17h9" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><circle cx="16" cy="7" r="2.6" stroke="currentColor" stroke-width="1.7"/><circle cx="8" cy="17" r="2.6" stroke="currentColor" stroke-width="1.7"/>"#,
+);
+pub static FOLDER: Icon = line(
+    "folder",
+    r#"<path d="M3 7.5A2.5 2.5 0 0 1 5.500 5h3.600l2.200 2.500h7.200A2.500 2.500 0 0 1 21 10v6.500a2.500 2.500 0 0 1-2.500 2.500h-13A2.500 2.500 0 0 1 3 16.500Z" stroke="currentColor" stroke-width="1.600" stroke-linejoin="round"/>"#,
 );

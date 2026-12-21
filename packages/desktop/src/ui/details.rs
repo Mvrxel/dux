@@ -3,17 +3,82 @@ use crate::picker::Menu;
 use rune::HasPopup;
 
 impl Palette {
-    fn connections(&self, s: &State, projects: &[dux_protocol::Space]) -> El {
-        use crate::session::Project;
+    /// Where this space works. Requests already running keep the folder they started in.
+    fn folder(&self, s: &State, projects: &[dux_protocol::Space]) -> El {
         let space = s.page.space.id;
-        let mut card = col()
-            .w_full()
-            .gap(10.0)
-            .child(self.label("Projects"))
-            .child(
-                self.note("Each file read needs your permission.")
+        let choose = move |s: &mut State, _: &mut Tx| {
+            let path = s.project_path.text.trim().to_owned();
+            if !path.is_empty() {
+                s.post(Command::Folder(space, Some(path.into())));
+            }
+        };
+        let hint = match (&s.page.folder, s.connection.active()) {
+            (Some(_), _) => "Choose another folder",
+            (None, Some(_)) => "Folder on server",
+            (None, None) => "Full folder path",
+        };
+        let mut card = col().w_full().gap(8.0).child(self.label("Folder"));
+        if let Some(folder) = &s.page.folder {
+            card = card.child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .gap(8.0)
+                    .child(icon(&FOLDER, 15.0).color(self.muted))
+                    .child(
+                        self.label(&short_path(folder))
+                            .grow(1.0)
+                            .shrink()
+                            .min_w(0.0)
+                            .truncate()
+                            .help_when_truncated(folder),
+                    )
+                    .child(
+                        self.button("clear-folder", "Stop using this folder")
+                            .px(9.0)
+                            .child(self.note("Remove"))
+                            .disabled(s.pending)
+                            .on_press(move |s: &mut State| s.post(Command::Folder(space, None))),
+                    ),
+            );
+        } else {
+            card = card.child(
+                self.note("dux reads, edits and runs commands in the folder you choose.")
                     .wrap_anywhere(),
             );
+        }
+        card = card.child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(6.0)
+                .child(
+                    self.field().child(
+                        text_input(&s.project_path, LABEL)
+                            .key("project-path")
+                            .label("Folder for this space")
+                            .placeholder(hint, self.muted)
+                            .color(self.ink)
+                            .min_w(0.0)
+                            .grow(1.0)
+                            .on_edit(|s: &mut State| &mut s.project_path)
+                            .on_submit(choose),
+                    ),
+                )
+                .child(
+                    self.button("attach-project", "Use this folder")
+                        .fill(self.surface)
+                        .border(1.0, self.edge)
+                        .h(34.0)
+                        .px(12.0)
+                        .child(self.label("Use"))
+                        .disabled(s.pending || s.project_path.text.trim().is_empty())
+                        .on_press(choose),
+                ),
+        );
+        if let Some(error) = &s.error {
+            card = card.child(self.warning(error));
+        }
         for project in projects {
             let id = project.id;
             card = card.child(
@@ -21,83 +86,76 @@ impl Palette {
                     .w_full()
                     .center_y()
                     .gap(8.0)
-                    .child(self.label(&project.name).grow(1.0).min_w(0.0).truncate())
+                    .child(
+                        self.note(&format!("Linked for reading: {}", project.name))
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .truncate(),
+                    )
                     .child(
                         self.button(&format!("detach-{id}"), "Disconnect project")
-                            .px(10.0)
+                            .px(9.0)
                             .child(self.note("Disconnect"))
                             .disabled(s.pending)
-                            .on_press(move |s: &mut State| {
-                                s.post(Command::Project(space, Project::Detach(id)))
-                            }),
+                            .on_press(move |s: &mut State| s.post(Command::Unlink(space, id))),
                     ),
             );
         }
-        let attach = move |s: &mut State, _: &mut Tx| {
-            let path = s.project_path.text.trim();
-            if !path.is_empty() {
-                s.post(Command::Project(space, Project::Attach(path.into())));
-            }
-        };
-        card = card.child(
-            row()
-                .w_full()
-                .center_y()
-                .gap(6.0)
-                .child(
-                    row()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .h(36.0)
-                        .radius(11.0)
-                        .px(9.0)
-                        .fill(self.track)
-                        .center_y()
-                        .child(
-                            text_input(&s.project_path, LABEL)
-                                .key("project-path")
-                                .label("Project folder")
-                                .placeholder(
-                                    if s.connection.active().is_some() {
-                                        "Folder on server"
-                                    } else {
-                                        "Full folder path"
-                                    },
-                                    self.muted,
-                                )
-                                .color(self.ink)
-                                .min_w(0.0)
-                                .grow(1.0)
-                                .on_edit(|s: &mut State| &mut s.project_path)
-                                .on_submit(attach),
-                        ),
-                )
-                .child(
-                    self.button("attach-project", "Connect project")
-                        .fill(self.surface)
-                        .px(10.0)
-                        .child(self.label("Connect"))
-                        .disabled(s.pending || s.project_path.text.trim().is_empty())
-                        .on_press(attach),
-                ),
-        );
-        if let Some(error) = &s.error {
-            card = card.child(self.warning(error));
+        card
+    }
+
+    /// A single-line input frame that fills its row.
+    pub(super) fn field(&self) -> El {
+        row()
+            .grow(1.0)
+            .min_w(0.0)
+            .h(34.0)
+            .radius(8.0)
+            .px(10.0)
+            .fill(self.track)
+            .center_y()
+            .focus_within_ring(1.0, -1.0, self.ink.alpha(0.14))
+    }
+
+    fn mode(&self, s: &State, current: dux_protocol::Approvals) -> El {
+        use dux_protocol::Approvals::{Ask, Auto};
+        let mut options = row()
+            .key("approvals")
+            .role("group")
+            .label("Approvals")
+            .w_full()
+            .padding(3.0)
+            .radius(10.0)
+            .fill(self.track);
+        for (key, title, mode) in [("mode-auto", "Auto", Auto), ("mode-ask", "Ask", Ask)] {
+            options = options.child(
+                self.segment(key, title, current == mode)
+                    .disabled(s.pending)
+                    .on_press(move |s: &mut State| s.post(Command::Approvals(mode))),
+            );
         }
-        card.child(self.label("Helpers").pt(8.0)).child(
-            self.note("Analyst and Editor can each use up to four messages you approve.")
-                .wrap_anywhere(),
-        )
+        let note = match current {
+            Auto => {
+                "dux edits files and runs commands without asking, with your user account’s access."
+            }
+            Ask => "dux asks before each edit, command and helper.",
+        };
+        col()
+            .w_full()
+            .gap(8.0)
+            .child(self.label("Approvals"))
+            .child(options)
+            .child(self.note(note).wrap_anywhere())
     }
 
     fn model_button(&self, s: &State) -> El {
         self.button("model", "Choose model")
             .w_full()
-            .h(48.0)
-            .radius(16.0)
-            .px(14.0)
+            .h(38.0)
+            .px(11.0)
             .gap(7.0)
             .fill(self.surface)
+            .border(1.0, self.edge)
             .has_popup(HasPopup::Listbox)
             .expanded(s.menu == Some(Menu::Models))
             .child(self.label("Model"))
@@ -120,7 +178,7 @@ impl Palette {
             .label("Theme")
             .w_full()
             .padding(3.0)
-            .radius(19.0)
+            .radius(10.0)
             .fill(self.track);
         for (scheme, title) in crate::appearance::OPTIONS {
             let key = format!("theme-{}", title.to_lowercase());
@@ -196,9 +254,9 @@ impl Palette {
                 line.w_full()
                     .gap(9.0)
                     .px(12.0)
-                    .h(46.0)
-                    .radius(16.0)
-                    .fill(self.surface)
+                    .h(38.0)
+                    .radius(8.0)
+                    .hover(self.track)
                     .child(icon(&TOPIC, 17.0).color(self.muted))
                     .child(
                         self.label(&topic.title)
@@ -221,9 +279,9 @@ impl Palette {
             .shrink()
             .min_h(0.0)
             .scroll(ScrollSpec::default())
-            .px(15.0)
-            .pb(18.0)
-            .gap(15.0)
+            .px(20.0)
+            .pb(20.0)
+            .gap(22.0)
             .child(self.preferences(s));
         match &s.inspection {
             Some(Ok(Inspection::Details {
@@ -231,7 +289,14 @@ impl Palette {
                 routines,
                 projects,
                 approvals,
+                mode,
             })) => {
+                if s.personal {
+                    details = details.child(self.folder(s, projects));
+                }
+                if let Some(mode) = mode {
+                    details = details.child(self.mode(s, *mode));
+                }
                 if !approvals.is_empty() {
                     details = details.child(self.label("Waiting for you"));
                     for proposal in approvals {
@@ -250,9 +315,6 @@ impl Palette {
                         );
                     }
                 }
-                if s.personal {
-                    details = details.child(self.connections(s, projects));
-                }
                 if !routines.is_empty() {
                     details = details.child(self.note("Routines").pl(5.0));
                     for routine in routines {
@@ -261,8 +323,8 @@ impl Palette {
                             col()
                                 .w_full()
                                 .gap(4.0)
-                                .padding(13.0)
-                                .radius(16.0)
+                                .padding(12.0)
+                                .radius(10.0)
                                 .fill(self.surface)
                                 .child(self.label(&schedule.script).truncate())
                                 .child(
@@ -283,7 +345,7 @@ impl Palette {
             _ => (),
         }
         if s.menu == Some(Menu::Models) {
-            details = details.child(self.models(s, width - 30.0, height));
+            details = details.child(self.models(s, width - 40.0, height));
         }
         details
     }

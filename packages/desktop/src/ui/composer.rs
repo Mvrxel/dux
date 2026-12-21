@@ -4,7 +4,7 @@ use dux_protocol::Control;
 use rune::{Align, Curve, Easing, HasPopup, Side, Transition, auto_grow};
 
 impl Palette {
-    pub(super) fn composer(&self, s: &State, width: f32, height: f32) -> El {
+    pub(super) fn composer(&self, s: &State, height: f32) -> El {
         let can_send = !s.pending && !s.input.text.trim().is_empty();
         let model_hint;
         let placeholder = if s.steering() {
@@ -44,13 +44,14 @@ impl Palette {
         let show_commands = matches!(s.menu, Some(Menu::Commands(_)));
         let mut commands = self
             .button("commands", "Commands")
-            .size(34.0, 34.0)
-            .radius(17.0)
-            .fill(self.edge)
-            .hover(self.track)
+            .size(30.0, 30.0)
             .has_popup(HasPopup::Listbox)
             .expanded(show_commands)
-            .child(icon(&PLUS, 18.0).color(if show_commands { self.accent } else { self.ink }))
+            .child(icon(&PLUS, 17.0).color(if show_commands {
+                self.accent
+            } else {
+                self.muted
+            }))
             .on_press(State::toggle_commands)
             .disabled(s.pending);
         if !show_commands {
@@ -61,8 +62,8 @@ impl Palette {
         let send = if let Some((id, attempt)) = s.answering().filter(|_| !can_send) {
             let space = s.page.space.id;
             self.button(&format!("stop-{id}-{attempt}"), "Stop")
-                .size(34.0, 34.0)
-                .radius(17.0)
+                .size(30.0, 30.0)
+                .radius(9.0)
                 .fill(self.outgoing)
                 .hover(self.outgoing)
                 .help("Stop")
@@ -74,11 +75,11 @@ impl Palette {
                 .disabled(s.pending)
         } else {
             self.button("send", "Send message")
-                .size(34.0, 34.0)
-                .radius(17.0)
+                .size(30.0, 30.0)
+                .radius(9.0)
                 .fill(if can_send { self.outgoing } else { self.edge })
                 .hover(self.outgoing)
-                .child(icon(&SEND, 19.0).color(if can_send {
+                .child(icon(&SEND, 17.0).color(if can_send {
                     self.outgoing_ink
                 } else {
                     self.muted
@@ -86,27 +87,42 @@ impl Palette {
                 .on_press(State::send)
                 .disabled(!can_send)
         };
-        let mut container = self
-            .glass(row(), self.surface)
-            .key("compose")
+        let model = self
+            .button("composer-model", "Choose model")
+            .px(8.0)
+            .shrink()
+            .min_w(0.0)
+            .child(self.note(s.model_label()).shrink().min_w(0.0).truncate())
+            .on_press(State::open_models);
+        let controls = row()
             .w_full()
             .center_y()
-            .gap(12.0)
-            .padding(9.0)
-            .radius(26.0)
-            .focus_within_ring(1.0, -1.0, self.ink.alpha(0.12))
+            .gap(4.0)
             .child(commands)
-            .child(col().grow(1.0).shrink().min_w(0.0).child(auto_grow(
+            .child(model)
+            .child(spacer())
+            .child(send);
+        let mut container = col()
+            .key("compose")
+            .w_full()
+            .gap(8.0)
+            .pt(11.0)
+            .px(9.0)
+            .pb(8.0)
+            .radius(14.0)
+            .fill(self.surface)
+            .border(1.0, self.edge)
+            .focus_within_ring(1.0, -1.0, self.ink.alpha(0.12))
+            .child(col().w_full().px(6.0).child(auto_grow(
                 field,
                 1,
-                if height < 540.0 { 2 } else { 5 },
+                if height < 540.0 { 2 } else { 6 },
             )))
-            .child(send);
+            .child(controls);
         if let Some(Menu::Commands(index)) = s.menu {
-            let menu_width = (width - 36.0).clamp(240.0, 336.0);
             container = container
                 .modal_tx(true, State::close_menu)
-                .child(self.command_list(s, index, menu_width));
+                .child(self.command_list(s, index, 300.0));
         }
         container
     }
@@ -119,7 +135,7 @@ impl Palette {
             .w(width)
             .padding(6.0)
             .gap(2.0)
-            .radius(17.0)
+            .radius(12.0)
             .fill(self.surface)
             .border(1.0, self.edge)
             .shadow(8.0, 24.0, self.shadow)
@@ -156,7 +172,7 @@ impl Palette {
                 .px(11.0)
                 .gap(9.0)
                 .h(37.0)
-                .radius(11.0)
+                .radius(8.0)
                 .child(icon(image, 16.0).color(if index == active {
                     self.accent
                 } else {
@@ -184,7 +200,7 @@ impl Palette {
             .w_full()
             .h(38.0)
             .px(11.0)
-            .radius(11.0)
+            .radius(8.0)
             .gap(9.0)
             .child(icon(&LAYERS, 16.0).color(if selected { self.accent } else { self.muted }))
             .child(self.label(name).shrink().min_w(0.0).truncate())

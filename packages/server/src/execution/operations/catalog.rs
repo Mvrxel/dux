@@ -314,14 +314,23 @@ pub(super) const BUILTINS: &[Spec] = &[
 
 impl Runner<'_> {
     pub(super) fn allowed(&self, name: &str) -> bool {
-        if matches!(name, "tasks.propose" | "projects.list") {
-            return self.workspace.is_none();
-        }
-        self.workspace.is_some()
-            || matches!(
+        let folder = self.workspace.is_some();
+        let (group, _) = name.split_once('.').unwrap_or((name, ""));
+        match group {
+            // One-off requests remain for a conversation that has no folder and must ask.
+            "projects" => self.conversation && !folder && !self.auto,
+            _ if name == "tasks.propose" => self.conversation && !folder && !self.auto,
+            "fs" | "shell" | "skills" | "scripts" => folder,
+            // Their results post to a project timeline, which conversations do not have.
+            "schedules" | "workflows" | "hooks" | "checks" => !self.personal,
+            // The model answers a conversation in plain text and can only pause its work.
+            "chat" => !self.personal,
+            "tasks" if self.conversation => !matches!(
                 name,
-                "space.current" | "space.read" | "space.search" | "tasks.create"
-            )
+                "tasks.complete" | "tasks.fail" | "tasks.block" | "tasks.steer"
+            ),
+            _ => folder || BUILTINS.iter().any(|op| op.name == name),
+        }
     }
 
     pub(in crate::execution) fn catalog(&self, readonly: bool) -> BTreeMap<String, String> {

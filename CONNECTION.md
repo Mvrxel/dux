@@ -12,7 +12,7 @@ name and have them complete [server setup](#server-setup) first.
 
 1. Open dux. Choose **Connect to an existing dux** on the welcome screen.
    If you're already using Main, open the panel in the top right and choose
-   **Details → Connection**.
+   **Settings → Connection**.
 2. Select your saved computer or type its SSH name or address. Choose **Connect**.
 3. If dux offers **Set up and connect**, this starts the service on the
    server and enables it after reboot. Use this on your own server.
@@ -75,8 +75,10 @@ computers trusted with that SSH account.
 
 The desktop pairs with approval rights. From the CLI, choose
 `--access read` to view conversations, `--access work` to also send messages
-and manage work, or `--access approve` to also approve actions and link
-projects. Device management, stopping the server, account changes and direct
+and manage work, or `--access approve` to also approve actions, choose folders
+and switch between Auto and Ask. In **Auto**, the default, a message can lead to
+commands on the server, so a device with `work` access can read and stop work
+but cannot start it. Pair it with `approve`, or run `dux mode ask` on the server. Device management, stopping the server, account changes and direct
 script execution stay on the VM.
 
 ## What happens on reconnect

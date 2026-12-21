@@ -100,6 +100,18 @@ impl Server {
         )
     }
 
+    /// Stops before each effect. New profiles run without approvals.
+    fn ask(&self) {
+        Reply::read(
+            self.agent
+                .put(self.url("profile/approvals"))
+                .header("Authorization", format!("Bearer {}", self.endpoint.token))
+                .send_json(json!({"approvals": "ask"}))
+                .expect("the approvals setting must respond"),
+        )
+        .expect_status(200);
+    }
+
     fn space(&self, fixture: &Fixture, name: &str) -> i64 {
         integer(
             &self

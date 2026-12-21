@@ -47,7 +47,7 @@ impl Host {
         };
         let Action::Generate(mut request) = self
             .agent
-            .next(if job.directory.is_none() {
+            .next(if job.conversation {
                 Input::Personal(input)
             } else {
                 Input::Prompt(input)
@@ -68,7 +68,16 @@ impl Host {
             )
             .await?;
         }
-        if job.directory.is_some() && coordination {
+        if job.personal {
+            request
+                .instructions
+                .push_str(&dux_agent::folder(job.directory.as_deref()));
+        }
+        if job.conversation && !job.auto && job.directory.is_none() {
+            request.instructions.push_str("\n\n");
+            request.instructions.push_str(dux_agent::PROPOSALS);
+        }
+        if !job.conversation && coordination {
             request.instructions.push('\n');
             request.instructions.push_str(dux_agent::ORCHESTRATION);
         }
@@ -110,7 +119,7 @@ impl Host {
         let mut request = self.prepare(job).await?;
         let mut usage = job.usage;
         let continuing =
-            job.directory.is_none() && self.continue_turn(job, &mut request, &mut usage).await?;
+            job.conversation && self.continue_turn(job, &mut request, &mut usage).await?;
         let mut ids = std::collections::BTreeSet::new();
         for _ in 0..12 {
             let scope = crate::engine::code::Scope {
@@ -182,7 +191,7 @@ impl Host {
             if completion.calls.iter().any(|c| !ids.insert(c.id.clone())) || ids.len() > 16 {
                 return Err(Fault::Provider("Duplicate or excessive code calls"));
             }
-            if job.directory.is_none() && !private && !answer.trim().is_empty() {
+            if job.conversation && !private && !answer.trim().is_empty() {
                 self.persist(job, Progress::Opening).await?;
             }
             request.continuation.extend(completion.items);
@@ -197,15 +206,17 @@ impl Host {
                 let output = self
                     .run_code(job, Some((call.id.clone(), call.source)))
                     .await?;
-                if job.directory.is_none()
+                if job.conversation
+                    && !job.auto
                     && let Some(step) = output.pointer("/value/$propose")
                 {
                     let step = serde_json::from_value(step.clone())
                         .map_err(|_invalid| Fault::Invalid("Invalid proposed operation"))?;
                     return Ok(Progress::Proposal(step, usage));
                 }
-                if job.directory.is_some()
-                    && let Some(value) = output.get("value")
+                // A conversation can pause for its helpers. Only the model's own text answers it.
+                if let Some(value) = output.get("value")
+                    && (!job.conversation || value.pointer("/$dux/kind") == Some(&json!("wait")))
                     && let Some(action) = directive(value, usage)?
                 {
                     return Ok(action);

@@ -9,7 +9,7 @@ async fn fast_worker_wakes_one_private_coordinator_and_replies_to_the_original_m
 
 "#;
     fixture(|home, requests| {
-        let client = Client::discover(home).expect("connect");
+        let client = asking(home);
         let space = client.open_space(home, "login").expect("space").id;
         let run = client
             .chat(space)

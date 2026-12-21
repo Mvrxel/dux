@@ -72,7 +72,7 @@ async fn a_background_agent_can_be_steered_directly_while_its_parent_waits() {
     fixture(|home,requests|{
         use dux_protocol::{Decision,Execute,Program};
         let project=tempfile::tempdir().expect("project");
-        let client=Client::discover(home).expect("client");
+        let client=asking(home);
         let space=client.open_space(project.path(),"dev").expect("space").id;
         let code=client.code(space);
         let source="const worker = await agent.spawn({model:'test',task:'Check login'}); return await worker.result()";
@@ -106,7 +106,7 @@ async fn steering_during_code_approval_retires_the_worker_and_its_decision() {
 "#;
     fixture(|home, requests| {
         let project = tempfile::tempdir().expect("project");
-        let client = Client::discover(home).expect("client");
+        let client = asking(home);
         let space = client.open_space(project.path(), "work").expect("space").id;
         let other = client
             .open_space(project.path(), "other")

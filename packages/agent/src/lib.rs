@@ -6,6 +6,7 @@ pub use context::{Context, ModelRequest, Skill, Tools};
 use std::fmt;
 
 pub const PERSONAL: &str = include_str!("prompt/personal.md");
+pub const PROPOSALS: &str = include_str!("prompt/proposals.md");
 pub const CODE: &str = include_str!("prompt/code.md");
 
 pub struct CodeCall {
@@ -60,4 +61,17 @@ impl Agent for Dux {
         }
     }
 }
+/// Tells the model where its file and shell operations act.
+pub fn folder(directory: Option<&std::path::Path>) -> String {
+    directory.map_or_else(
+        || "\n\nNo folder is selected, so you have no files or shell here. If a request needs them, ask the user to choose a folder for this Space.".into(),
+        |path| {
+            format!(
+                "\n\nYou work in the folder {}. File and shell operations act there.",
+                path.display()
+            )
+        },
+    )
+}
+
 pub const ORCHESTRATION: &str = include_str!("prompt/orchestration.md");

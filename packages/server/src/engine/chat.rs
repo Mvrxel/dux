@@ -52,7 +52,12 @@ pub(crate) struct Generation {
     pub model: String,
     pub usage: Option<Usage>,
     pub opened: bool,
+    /// The folder this run works in, fixed when the run was admitted.
     pub directory: Option<std::path::PathBuf>,
+    /// This run speaks to the user in Main or another space without a project.
+    pub conversation: bool,
+    pub personal: bool,
+    pub auto: bool,
     pub skills: Vec<String>,
     pub history: Vec<Vec<Message>>,
     pub current: Vec<Message>,

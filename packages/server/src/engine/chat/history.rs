@@ -1,8 +1,8 @@
 //! Loads prior conversation and assembles the generation job a provider runs.
 
 use super::Generation;
-use crate::engine::{Fault, Result, code, spaces, topics};
-use dux_protocol::{Message, Role, Run, RunId};
+use crate::engine::{Fault, Result, code, personal, spaces, tasks, topics};
+use dux_protocol::{Approvals, Message, Role, Run, RunId};
 use rusqlite::{Connection, params};
 
 fn history(db: &Connection, space: i64, id: RunId) -> Result<Vec<Vec<Message>>> {
@@ -21,19 +21,50 @@ fn history(db: &Connection, space: i64, id: RunId) -> Result<Vec<Vec<Message>>> 
     Ok(dux_agent::sources::exchanges(messages.into_iter().rev()))
 }
 
+/// The message that opened a task and what dux already told the user about it.
+fn asked(db: &Connection, space: i64, task: i64) -> Result<Vec<Message>> {
+    let origin = tasks::view(db, space, task, false)?.origin.to_string();
+    let mut stmt = db.prepare(
+        "SELECT message FROM parts WHERE space=?1 AND (id=?2 OR message->>'reply_to'=?2)
+         AND run IN (SELECT run FROM members WHERE task=?3 AND role='owner') ORDER BY rowid LIMIT 8",
+    )?;
+    let mut messages = Vec::new();
+    for row in stmt.query_map(params![space, origin, task], |r| r.get::<_, String>(0))? {
+        let mut message: Message = serde_json::from_str(&row?)?;
+        dux_agent::sources::excerpt(&mut message);
+        messages.push(message);
+    }
+    Ok(messages)
+}
+
 pub(super) fn generation(db: &Connection, space: i64, run: &Run) -> Result<Generation> {
     let chat = run.chat.as_ref().ok_or(Fault::Missing)?;
-    let history = if run.workflow == dux_protocol::workflow::CHAT {
-        history(db, space, run.id)?
-    } else {
-        Vec::new()
-    };
-    let current = chat
+    let task = tasks::membership(db, run.id)?;
+    let conversation = spaces::project(db, space)?.is_none()
+        && code::program(db, run.id)?.is_none()
+        && (run.workflow == dux_protocol::workflow::CHAT
+            || (task.is_some() && !tasks::is_worker(db, run.id)?));
+    let mut current: Vec<Message> = chat
         .messages
         .iter()
         .filter(|m| m.role == Role::User)
         .cloned()
         .collect();
+    let history = if run.workflow == dux_protocol::workflow::CHAT {
+        history(db, space, run.id)?
+    } else if let (true, Some(task)) = (conversation, task) {
+        // Helpers woke this coordinator. It continues the request that opened the task.
+        let mut request = asked(db, space, task)?;
+        let first = request.first().ok_or(Fault::Missing)?.run_id;
+        for message in &mut current {
+            message.text = format!("Your helpers reported back. Finish: {}", message.text);
+        }
+        request.append(&mut current);
+        current = request;
+        history(db, space, first)?
+    } else {
+        Vec::new()
+    };
     Ok(Generation {
         board: topics::board(db, space, run)?,
         space,
@@ -45,7 +76,10 @@ pub(super) fn generation(db: &Connection, space: i64, run: &Run) -> Result<Gener
         opened: db
             .prepare("SELECT 1 FROM turns WHERE run=?1 AND opening IS NOT NULL")?
             .exists([run.id.0])?,
-        directory: spaces::project(db, space)?.map(Into::into),
+        directory: spaces::run_folder(db, space, run.id)?.map(Into::into),
+        conversation,
+        personal: spaces::project(db, space)?.is_none(),
+        auto: personal::approvals(db)? == Approvals::Auto,
         skills: chat.skills.clone(),
         history,
         current,

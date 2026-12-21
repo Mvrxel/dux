@@ -14,6 +14,9 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
+/// Caps the helpers one task can start, counting finished ones.
+const MAX_HELPERS: i64 = 16;
+
 pub(crate) enum Link {
     Step(i64, String),
     Followup(i64),
@@ -42,6 +45,16 @@ pub(super) fn attach(db: &Connection, run: &Run, admission: &Admission) -> Resul
                 }
                 return Ok(());
             };
+            if db.query_row(
+                "SELECT count(*) FROM members WHERE task=?1 AND role='worker'",
+                [task],
+                |r| r.get::<_, i64>(0),
+            )? >= MAX_HELPERS
+            {
+                return Err(Fault::Conflict(
+                    "This task already used its 16 helpers. Finish with their results",
+                ));
+            }
             if peers.len() > 8 {
                 return Err(Fault::Invalid("Too many peers"));
             }
