@@ -26,16 +26,39 @@ impl Palette {
         let body = self
             .button(&format!("space-{index}"), name)
             .w_full()
-            .h(38.0)
-            .px(11.0)
-            .radius(11.0)
-            .gap(8.0)
-            .child(icon(if name == "Main" { &LAYERS } else { &HASH }, 16.0).color(self.muted))
-            .child(self.label(name).min_w(0.0).shrink().truncate())
+            .h(34.0)
+            .px(10.0)
+            .hover(self.selected)
+            .child(
+                self.label(name)
+                    .color(if selected { self.ink } else { self.muted })
+                    .min_w(0.0)
+                    .shrink()
+                    .truncate(),
+            )
             .child(spacer())
             .on_press(move |s: &mut State| s.open_space(target.clone()));
-        if selected {
-            body.fill(self.selected)
+        if !selected {
+            return body;
+        }
+        let waiting = s
+            .page
+            .tasks
+            .iter()
+            .any(|t| t.state == dux_protocol::TaskState::Blocked)
+            || s.page
+                .entries
+                .iter()
+                .any(|e| matches!(e.run.status, dux_protocol::Status::AwaitingApproval { .. }));
+        let body = body.fill(self.selected);
+        if waiting {
+            body.child(
+                el().size(6.0, 6.0)
+                    .radius(3.0)
+                    .fill(self.accent)
+                    .role("img")
+                    .label("Waiting for you"),
+            )
         } else {
             body
         }
@@ -45,13 +68,13 @@ impl Palette {
         let query = s.space_filter.text.trim().to_lowercase();
         let search = row()
             .w_full()
-            .h(36.0)
-            .gap(7.0)
+            .h(34.0)
+            .gap(8.0)
             .center_y()
             .px(10.0)
-            .radius(11.0)
-            .fill(self.track)
-            .child(icon(&SEARCH, 15.0).color(self.muted))
+            .radius(8.0)
+            .focus_within_ring(1.0, -1.0, self.ink.alpha(0.14))
+            .child(icon(&SEARCH, 14.0).color(self.muted))
             .child(
                 text_input(&s.space_filter, LABEL)
                     .key("space-filter")
@@ -76,7 +99,7 @@ impl Palette {
         }
         let mut list = col()
             .w_full()
-            .gap(5.0)
+            .gap(2.0)
             .min_h(0.0)
             .grow(1.0)
             .scroll(ScrollSpec::default())
@@ -123,12 +146,26 @@ impl Palette {
             .label("Spaces")
             .w(width)
             .h_full()
-            .fill(self.panel)
-            .px(13.0)
-            .py(20.0)
-            .gap(16.0)
+            .px(if overlay { 8.0 } else { 0.0 })
+            .py(8.0)
+            .gap(12.0)
             .child(header)
             .child(list)
+            .child(
+                self.button("settings", "Settings")
+                    .w_full()
+                    .h(34.0)
+                    .px(10.0)
+                    .gap(8.0)
+                    .hover(self.selected)
+                    .child(icon(&GEAR, 15.0).color(self.muted))
+                    .child(self.label("Settings").color(self.muted))
+                    .child(spacer())
+                    .on_press(|s: &mut State| {
+                        s.spaces_open = false;
+                        s.open_work(Work::Details);
+                    }),
+            )
     }
 
     pub(super) fn personal_welcome(&self, s: &State) -> El {
@@ -141,7 +178,7 @@ impl Palette {
             .gap(12.0)
             .px(22.0)
             .child(
-                text("What’s on your mind?")
+                text("What should we get done?")
                     .font(TextStyle::new(24.0, 600.0).tracking(-0.65))
                     .color(self.ink),
             );

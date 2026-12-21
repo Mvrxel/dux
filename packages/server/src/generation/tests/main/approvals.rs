@@ -45,7 +45,7 @@ fn proposal(
 #[tokio::test]
 async fn approvals_survive_restart_without_holding_a_provider_slot() {
     restarting_fixture(|home, requests, restart| {
-        let client = Client::discover(home).expect("connect");
+        let client = asking(home);
         let main = client.profile().expect("profile").main_space_id;
         let (id, choice) = proposal(&client, &requests, main, PROPOSE);
         for _ in 1..8 {
@@ -132,7 +132,7 @@ async fn project_access_requires_the_same_link_and_a_current_decision() {
 
 "#;
     fixture(|home, requests| {
-        let client = Client::discover(home).expect("connect");
+        let client = asking(home);
         let main = client.profile().expect("profile").main_space_id;
         let directory = tempfile::tempdir().expect("project");
         fs::write(directory.path().join("sample.txt"), "Test fixture 321").expect("write fixture");

@@ -16,16 +16,13 @@ pub(super) struct Palette {
     pub accent_hover: Color,
     pub green: Color,
     pub error: Color,
-    pub active: Color,
     pub shadow: Color,
     /// How a reply's Markdown looks, shared by a streaming answer and its settled copy.
     pub prose: MarkdownStyle,
-    rim: Color,
-    transparent: bool,
 }
 
 impl Palette {
-    pub fn new(scheme: ColorScheme, system_dark: bool, transparent: bool) -> Self {
+    pub fn new(scheme: ColorScheme, system_dark: bool) -> Self {
         let dark = match scheme {
             ColorScheme::System => system_dark,
             ColorScheme::Light => false,
@@ -33,12 +30,12 @@ impl Palette {
         };
         let pair = |light, night| Color::srgb(if dark { night } else { light });
         let (ink, muted, edge) = (
-            pair(0x272422, 0xf4f3f2),
-            pair(0x69635e, 0xb3b3b8),
-            pair(0xe7e5df, 0x3c3c40),
+            pair(0x1c1c1c, 0xededed),
+            pair(0x636363, 0xa3a3a3),
+            pair(0xe4e4e2, 0x2b2b2b),
         );
-        let (accent, accent_hover) = (pair(0xb53816, 0xff966f), pair(0x992d10, 0xffae8d));
-        let track = pair(0xefede9, 0x1b1b1d);
+        let (accent, accent_hover) = (pair(0xc4470f, 0xff8a4c), pair(0xa53a0b, 0xffa573));
+        let track = pair(0xf1f1ef, 0x1e1e1e);
         let heading = |size, weight, line| TextStyle::new(size, weight).lh(line);
         let prose = MarkdownStyle::neutral(dark)
             .text(ink)
@@ -79,36 +76,26 @@ impl Palette {
             .selection(accent.alpha(0.24));
         Self {
             prose,
-            background: pair(0xf5f4f1, 0x161617),
-            panel: pair(0xfbfaf8, 0x222224),
-            surface: pair(0xffffff, 0x2a2a2c),
+            background: pair(0xf0f0ef, 0x0c0c0c),
+            panel: pair(0xfcfcfb, 0x161616),
+            surface: pair(0xffffff, 0x222222),
             edge,
             track,
-            selected: pair(0xffffff, 0x39393d),
+            selected: pair(0xe3e3e1, 0x282828),
             ink,
             muted,
-            outgoing: pair(0x292624, 0xeae9e6),
-            outgoing_ink: pair(0xfffefd, 0x1f1f21),
+            outgoing: pair(0x1c1c1c, 0xededed),
+            outgoing_ink: pair(0xffffff, 0x161616),
             accent,
             accent_hover,
-            green: pair(0x247452, 0x8dd3ad),
+            green: pair(0x23804f, 0x6cc28f),
             error: pair(0xb3282c, 0xff9991),
-            active: pair(0x335da4, 0x9abbff),
             shadow: Color::BLACK.alpha(if dark { 0.22 } else { 0.06 }),
-            rim: Color::WHITE.alpha(if dark { 0.22 } else { 0.95 }),
-            transparent,
         }
     }
 
-    pub fn glass(&self, base: El, fill: Color) -> El {
-        let base = base.shadow(4.0, 14.0, self.shadow);
-        if self.transparent {
-            base.backdrop_blur(12.0)
-                .fill(fill.alpha(0.88))
-                .gradient(Color::WHITE.alpha(0.06), Color::TRANSPARENT)
-                .border_gradient(1.0, self.rim, self.rim.alpha(0.08))
-        } else {
-            base.fill(fill).border(1.0, self.edge)
-        }
+    /// A panel on the window background: one flat surface with a hairline edge.
+    pub fn card(&self, base: El) -> El {
+        base.fill(self.panel).border(1.0, self.edge).radius(12.0)
     }
 }

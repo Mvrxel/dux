@@ -40,6 +40,7 @@ fn starting_a_task_is_idempotent_and_payload_conflicts_survive_restart() {
 fn cancelling_an_approval_waiting_step_retires_its_effect_and_is_durable_on_retry() {
     let fixture = Fixture::new();
     let server = fixture.serve();
+    server.ask();
     let space = server.space(&fixture, "cancellation");
     let other_space = server.space(&fixture, "other-cancellation");
     server.seed(

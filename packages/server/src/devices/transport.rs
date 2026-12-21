@@ -144,6 +144,7 @@ async fn serve(
     let session = Session {
         _slot: Arc::new(slot),
         device,
+        host: registry.host.clone(),
         devices: registry.devices.subscribe(),
     };
     let mut stop = registry.host.shutdown.subscribe();

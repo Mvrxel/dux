@@ -16,17 +16,28 @@ use rune::{
     text_input,
 };
 
-const BODY: TextStyle = TextStyle::new(15.0, 400.0).lh(22.0);
-const LABEL: TextStyle = TextStyle::new(14.0, 500.0).lh(19.0);
-const SMALL: TextStyle = TextStyle::new(12.5, 400.0).lh(17.0);
+const BODY: TextStyle = TextStyle::new(14.5, 430.0).lh(23.0);
+const LABEL: TextStyle = TextStyle::new(13.0, 500.0).lh(19.0);
+const SMALL: TextStyle = TextStyle::new(12.5, 430.0).lh(18.0);
+const TITLE: TextStyle = TextStyle::new(14.0, 580.0).lh(20.0);
+
+/// Space around the window and between its cards.
+const GAP: f32 = 8.0;
+/// A wide window keeps Work beside the conversation once there is work to follow.
+const DOCKED: f32 = 1100.0;
+const SIDEBAR: f32 = 216.0;
+
+/// The directory as the user would type it, with their home folder shortened.
+fn short_path(path: &str) -> String {
+    let mut parts = path.splitn(4, '/');
+    match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(""), Some("home" | "Users"), Some(_), Some(rest)) => format!("~/{rest}"),
+        _ => path.to_owned(),
+    }
+}
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let palette = Palette::new(
-        s.scheme,
-        cx.system_dark(),
-        !cx.system_reduced_transparency(),
-    );
-    palette.render(s, cx)
+    Palette::new(s.scheme, cx.system_dark()).render(s, cx)
 }
 
 impl Palette {
@@ -45,8 +56,8 @@ impl Palette {
             .label(title)
             .focusable(true)
             .center()
-            .h(32.0)
-            .radius(16.0)
+            .h(30.0)
+            .radius(8.0)
             .hover(self.edge)
             .focus_ring(1.5, 1.0, self.accent)
             .press_scale(0.96)
@@ -54,13 +65,19 @@ impl Palette {
 
     fn tool(&self, key: &str, title: &str, image: &'static Icon) -> El {
         self.button(key, title)
-            .w(32.0)
-            .child(icon(image, 17.0).color(self.muted))
+            .w(30.0)
+            .child(icon(image, 16.0).color(self.muted))
     }
 
     fn render(&self, s: &State, cx: &mut Cx<State>) -> El {
         let (width, height) = cx.window_size();
-        let mut root = row().key("desktop").w_full().h_full().fill(self.background);
+        let mut root = row()
+            .key("desktop")
+            .w_full()
+            .h_full()
+            .padding(GAP)
+            .gap(GAP)
+            .fill(self.background);
         if s.connection.busy() || (s.session.is_none() && s.connection.active().is_some()) {
             return root.center().child(
                 col()
@@ -74,31 +91,33 @@ impl Palette {
             );
         }
         let narrow = width < 690.0;
+        let work = s.work.or_else(|| {
+            (s.personal && width >= DOCKED && !s.panel_closed && !s.page.tasks.is_empty())
+                .then_some(Work::Tasks)
+        });
         let panel_width = if narrow {
             width
         } else {
-            (width * 0.34).clamp(280.0, 364.0)
+            (width * 0.32).clamp(290.0, 456.0)
         };
-        let available = if s.work.is_some() && !narrow {
-            width - panel_width
-        } else {
-            width
-        };
-        let sidebar = s.personal && width >= if s.work.is_some() { 1100.0 } else { 780.0 };
-        let available = if sidebar {
-            root = root.child(self.spaces(s, 224.0, false));
-            available - 224.0
+        let mut available = width - 2.0 * GAP;
+        if work.is_some() && !narrow {
+            available -= panel_width + GAP;
+        }
+        let sidebar = s.personal && width >= if work.is_some() { DOCKED } else { 780.0 };
+        if sidebar {
+            root = root.child(self.spaces(s, SIDEBAR, false));
+            available -= SIDEBAR + GAP;
         } else if s.personal && s.spaces_open {
-            return root.child(self.spaces(s, width, true));
-        } else {
-            available
-        };
-        let mut chat = col()
+            return root.child(self.spaces(s, width - 2.0 * GAP, true));
+        }
+        let mut chat = self
+            .card(col())
             .key("chat")
             .w(available)
             .h_full()
             .items_center()
-            .child(self.header(s, cx.is_reduced_motion(), sidebar));
+            .child(self.header(s, cx.is_reduced_motion(), sidebar, work.is_none()));
         if s.page.entries.is_empty() {
             chat = chat.child(if s.personal {
                 self.personal_welcome(s)
@@ -110,10 +129,10 @@ impl Palette {
         }
         let mut bottom = col()
             .w_full()
-            .max_w(808.0)
-            .px(24.0)
+            .max_w(792.0)
+            .px(if narrow { 12.0 } else { 20.0 })
             .pt(10.0)
-            .pb(22.0)
+            .pb(if narrow { 12.0 } else { 20.0 })
             .gap(8.0);
         if s.page.focus.is_some() {
             let space = s.page.space.id;
@@ -151,8 +170,8 @@ impl Palette {
         if s.offline {
             bottom = bottom.child(self.note("Connection lost. Waiting for the dux server…"));
         }
-        root = root.child(chat.child(bottom.child(self.composer(s, available, height))));
-        if let Some(work) = s.work {
+        root = root.child(chat.child(bottom.child(self.composer(s, height))));
+        if let Some(work) = work {
             root = root.child(self.panel(
                 s,
                 work,
@@ -176,20 +195,20 @@ impl Palette {
             .wrap_anywhere()
     }
 
-    fn header(&self, s: &State, reduced: bool, sidebar: bool) -> El {
+    fn header(&self, s: &State, reduced: bool, sidebar: bool, tools: bool) -> El {
         use dux_protocol::{Status, TaskState};
         use rune::{Beat, Easing, Sequence};
         const PULSE: &[Beat] = &[
             Beat::new(0.0).scale(0.92),
-            Beat::new(0.625)
-                .scale(1.05)
-                .rotate(-0.09)
-                .easing(Easing::EASE_IN_OUT),
+            Beat::new(0.625).scale(1.06).easing(Easing::EASE_IN_OUT),
             Beat::new(1.25).scale(0.92).easing(Easing::EASE_IN_OUT),
         ];
         let busy = !s.offline
             && (s.sending
-                || s.page.tasks.iter().any(|t| t.state == TaskState::Active)
+                || s.page
+                    .tasks
+                    .iter()
+                    .any(|t| matches!(t.state, TaskState::Active | TaskState::Waiting))
                 || s.page.entries.iter().any(|entry| {
                     matches!(
                         entry.run.status,
@@ -200,52 +219,89 @@ impl Palette {
                             | Status::Revised
                     )
                 }));
-        let mut logo = icon(&LOGO, 25.0).key("logo");
-        let mut mark = self
-            .glass(row().size(44.0, 44.0).center().radius(22.0), self.surface)
-            .role("img")
-            .label(if busy { "dux working" } else { "dux" });
-        if busy {
-            mark = mark
-                .border(1.5, self.accent)
-                .shadow(0.0, 12.0, self.accent.alpha(0.21));
-            if !reduced {
-                logo = logo.sequence(Sequence::new(PULSE).repeating());
-            }
+        let mut logo = icon(&LOGO, 20.0).key("logo");
+        if busy && !reduced {
+            logo = logo.sequence(Sequence::new(PULSE).repeating());
         }
-        let mut bar = row().w_full().h(80.0).center().child(mark.child(logo));
+        let mark = row()
+            .size(24.0, 24.0)
+            .center()
+            .role("img")
+            .label(if busy { "dux working" } else { "dux" })
+            .child(logo);
+        let mut bar = row()
+            .w_full()
+            .h(52.0)
+            .center_y()
+            .gap(6.0)
+            .pl(16.0)
+            .pr(11.0)
+            .child(mark);
+        let name = if s.page.space.name == "default" {
+            "Project"
+        } else {
+            &s.page.space.name
+        };
         if s.personal && !sidebar {
             bar = bar.child(
                 self.button("switch-space", "Switch space")
-                    .px(10.0)
-                    .gap(7.0)
-                    .max_w(130.0)
-                    .child(icon(&LAYERS, 16.0).color(self.muted))
-                    .child(
-                        self.label(&s.page.space.name)
-                            .min_w(0.0)
-                            .shrink()
-                            .truncate(),
-                    )
-                    .pin(Some(12.0), Some(24.0), None, None)
+                    .px(8.0)
+                    .gap(5.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .child(text(name).font(TITLE).color(self.ink).truncate())
+                    .child(icon(&SELECT, 14.0).color(self.muted))
                     .on_press(|s: &mut State, tx: &mut Tx| {
                         s.spaces_open = true;
                         tx.focus("space-filter", false);
                     }),
             );
-        }
-        if s.work.is_none() {
-            let open = self
-                .button("details", "Open details")
-                .size(40.0, 40.0)
-                .radius(20.0)
-                .help("Details")
-                .child(icon(&WORK, 20.0).color(self.ink))
-                .on_press(|s: &mut State| s.open_work(Work::Details));
+        } else {
             bar = bar.child(
-                self.glass(open, self.surface)
-                    .pin(None, Some(20.0), Some(24.0), None),
+                text(name)
+                    .px(3.0)
+                    .font(TITLE)
+                    .color(self.ink)
+                    .shrink()
+                    .min_w(0.0)
+                    .truncate(),
             );
+        }
+        if s.personal && !s.setup_required {
+            let path = s.page.folder.as_deref().map(short_path);
+            bar = bar.child(
+                self.button("folder", "Choose a folder for this space")
+                    .px(8.0)
+                    .gap(6.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .help(s.page.folder.as_deref().unwrap_or("No folder"))
+                    .child(icon(&FOLDER, 14.0).color(self.muted))
+                    .child(
+                        self.note(path.as_deref().unwrap_or("Choose a folder"))
+                            .shrink()
+                            .min_w(0.0)
+                            .truncate(),
+                    )
+                    .on_press(|s: &mut State, tx: &mut Tx| {
+                        s.open_work(Work::Details);
+                        tx.focus("project-path", false);
+                    }),
+            );
+        }
+        bar = bar.child(spacer());
+        if tools {
+            bar = bar
+                .child(
+                    self.tool("work", "Open work", &WORK)
+                        .help("Work")
+                        .on_press(|s: &mut State| s.open_work(Work::Tasks)),
+                )
+                .child(
+                    self.tool("details", "Open settings", &GEAR)
+                        .help("Settings")
+                        .on_press(|s: &mut State| s.open_work(Work::Details)),
+                );
         }
         bar
     }

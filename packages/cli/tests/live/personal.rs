@@ -47,6 +47,14 @@ fn personal_commands_share_the_profile_and_keep_projects_explicit() {
     assert_eq!(read(&["inbox"]).get("history"), Some(&json!([])));
     let project = root.path().join("notes");
     fs::create_dir(&project).expect("project");
+    let folder = project.canonicalize().expect("canonical folder");
+    let path = folder.to_str().expect("path");
+    assert_eq!(cli(&home, &["folder"]).trim(), "No folder");
+    assert_eq!(cli(&home, &["folder", path]).trim(), path);
+    assert_eq!(cli(&home, &["folder", "--space", name]).trim(), "No folder");
+    assert_eq!(cli(&home, &["folder", "--clear"]).trim(), "No folder");
+    assert_eq!(cli(&home, &["mode"]).trim(), "auto");
+    assert_eq!(cli(&home, &["mode", "ask"]).trim(), "ask");
     let links = read(&["projects", "--attach", project.to_str().expect("path")]);
     let project_id = links.pointer("/0/id").expect("linked project").to_string();
     assert_eq!(read(&["projects", "--space", name]), json!([]));

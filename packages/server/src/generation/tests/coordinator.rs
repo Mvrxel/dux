@@ -81,7 +81,7 @@ fn until(ready: impl Fn() -> bool) {
 #[tokio::test]
 async fn a_separate_coordinator_does_the_work_and_only_the_responder_writes_to_the_user() {
     fixture(|home, requests| {
-        let client = Client::discover(home).expect("connect");
+        let client = asking(home);
         let space = client.open_space(home, "login").expect("space").id;
         let (run, coordinator) = hand_over(&client, &requests, space);
         assert!(coordinator.body.to_string().contains("Check sign-in"));

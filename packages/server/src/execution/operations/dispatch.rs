@@ -4,7 +4,11 @@ use super::{
 };
 use crate::execution::{Output, Runner, message, plugins, process};
 use crate::{
-    engine::{chat::Command, code::Admission},
+    Fault,
+    engine::{
+        chat::{Command, Part},
+        code::Admission,
+    },
     project,
 };
 use dux_codemode::Job;
@@ -14,6 +18,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::time::Duration;
 use uuid::Uuid;
+
+/// How long a request for a helper waits for a free slot.
+const SPAWN_WAIT: Duration = Duration::from_secs(120);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -228,23 +235,56 @@ impl Runner<'_> {
             Some(input) => format!("{} · {input}", request.task),
             None => request.task,
         };
-        let prompt = Prompt::new(model, task);
-        host.submit(move |e| {
-            e.active(scope)?;
-            e.admit(
-                space,
-                prompt,
-                Some(Admission {
-                    link: Some(crate::engine::workflows::Link::Child(request.peers)),
-                    execute: None,
-                    parent: Some(scope.run),
-                    schedule: None,
-                }),
-            )
-        })
-        .await
-        .map(|r| json!(r.0.id))
-        .map_err(message)
+        if self.part == Part::Conversation {
+            // Track the work even when the model skips tasks.create, so it can be followed.
+            let axum::Json(()) = host
+                .change(move |e| {
+                    if e.current(scope)?.is_none() {
+                        let goal = e.active(scope)?.task;
+                        e.create_task(scope, crate::engine::tasks::Create::new(goal))?;
+                    }
+                    Ok(())
+                })
+                .await
+                .map_err(message)?;
+        }
+        let key = Uuid::new_v4();
+        let mut changes = host.changed.subscribe();
+        let deadline = tokio::time::Instant::now() + SPAWN_WAIT;
+        loop {
+            let prompt = Prompt {
+                request_id: key,
+                ..Prompt::new(model.clone(), task.clone())
+            };
+            let peers = request.peers.clone();
+            let result = host
+                .submit(move |e| {
+                    e.active(scope)?;
+                    e.admit(
+                        space,
+                        prompt,
+                        Some(Admission {
+                            link: Some(crate::engine::workflows::Link::Child(peers)),
+                            execute: None,
+                            parent: Some(scope.run),
+                            schedule: None,
+                        }),
+                    )
+                })
+                .await;
+            match result {
+                // Every slot is taken. Wait for a helper to finish.
+                Err(Fault::Busy) if tokio::time::Instant::now() < deadline => {
+                    if tokio::time::timeout(Duration::from_secs(1), changes.changed())
+                        .await
+                        .is_ok_and(|change| change.is_err())
+                    {
+                        return Err("Server stopped".into());
+                    }
+                }
+                other => return other.map(|r| json!(r.0.id)).map_err(message),
+            }
+        }
     }
 
     async fn agent_result(&self, target: RunId) -> Output {

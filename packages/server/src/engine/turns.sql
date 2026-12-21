@@ -27,3 +27,15 @@ CREATE TABLE IF NOT EXISTS devices (
  id TEXT PRIMARY KEY, name TEXT NOT NULL, access TEXT NOT NULL,
  certificate BLOB NOT NULL UNIQUE, expires INTEGER
 ) STRICT;
+
+-- A conversation can work in one folder. Each run keeps the folder it started in.
+CREATE TABLE IF NOT EXISTS folders (
+ space INTEGER PRIMARY KEY REFERENCES spaces(id), directory TEXT NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS run_folders (
+ run INTEGER PRIMARY KEY REFERENCES runs(id), directory TEXT NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS settings (
+ singleton INTEGER PRIMARY KEY CHECK(singleton=1), approvals TEXT NOT NULL
+) STRICT;
+INSERT OR IGNORE INTO settings VALUES(1,'auto');

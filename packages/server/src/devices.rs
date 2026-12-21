@@ -9,6 +9,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{delete, get},
 };
+use dux_protocol::Approvals;
 use dux_protocol::device::{Access, Address, Device, Enrollment, Invitation};
 use tokio::sync::watch;
 use uuid::Uuid;
@@ -77,6 +78,7 @@ async fn revoke(State(r): State<Registry>, Path(id): Path<Uuid>) -> Result<Statu
 pub(super) struct Session {
     _slot: std::sync::Arc<tokio::sync::OwnedSemaphorePermit>,
     device: Device,
+    host: Host,
     devices: watch::Receiver<Vec<Registered>>,
 }
 
@@ -106,6 +108,20 @@ async fn authorize(
     if !session.active() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
+    // Without approvals a request can run commands, so it needs the access that approves them.
+    if session.device.access == Access::Work && starts_work(request.method(), &path, &request) {
+        match session.host.engine.call(|e| e.approvals_mode()).await {
+            Ok(Approvals::Ask) => (),
+            Ok(Approvals::Auto) => {
+                return (
+                    StatusCode::FORBIDDEN,
+                    "Dux runs without approvals. Pair this device with approval access, or switch dux to Ask.",
+                )
+                    .into_response();
+            }
+            Err(error) => return error.into_response(),
+        }
+    }
     if !permitted(session.device.access, request.method(), path.as_str()) {
         return (
             StatusCode::FORBIDDEN,
@@ -114,6 +130,17 @@ async fn authorize(
             .into_response();
     }
     next.run(request).await
+}
+
+fn starts_work(method: &Method, path: &MatchedPath, request: &Request) -> bool {
+    method == Method::POST
+        && match path.as_str() {
+            "/v1/spaces/{space}/turns"
+            | "/v1/spaces/{space}/runs/{id}/resume"
+            | "/v1/spaces/{space}/runs/{id}/steer" => true,
+            "/v1/spaces/{space}/tasks/{id}/{action}" => !request.uri().path().ends_with("/cancel"),
+            _ => false,
+        }
 }
 
 fn permitted(access: Access, method: &Method, route: &str) -> bool {
@@ -132,6 +159,7 @@ fn permitted(access: Access, method: &Method, route: &str) -> bool {
             | "/v1/runs/{id}/events"
             | "/v1/events"
             | "/v1/spaces/{space}"
+            | "/v1/spaces/{space}/runs/{id}"
             | "/v1/spaces/{space}/events"
             | "/v1/spaces/{space}/timeline"
             | "/v1/spaces/{space}/approvals"
@@ -155,10 +183,12 @@ fn permitted(access: Access, method: &Method, route: &str) -> bool {
             | "/v1/spaces/{space}/turns"
             | "/v1/spaces/{space}/runs/{id}/cancel"
             | "/v1/spaces/{space}/runs/{id}/resume"
-            | "/v1/spaces/{space}/runs/{id}/steer",
+            | "/v1/spaces/{space}/runs/{id}/steer"
+            | "/v1/spaces/{space}/tasks/{id}/{action}",
         )
         | (&Method::PUT, "/v1/profile/model") => access != Access::Read,
-        (&Method::POST, "/v1/spaces/{space}/projects") => access == Access::Approve,
+        (&Method::PUT, "/v1/profile/approvals" | "/v1/spaces/{space}/folder")
+        | (&Method::POST, "/v1/spaces/{space}/projects") => access == Access::Approve,
         _ => false,
     }
 }

@@ -95,12 +95,21 @@ impl Engine {
                 {
                     let space = spaces::owner(&tx, id)?.ok_or(Fault::Missing)?;
                     if spaces::project(&tx, space)?.is_none() {
-                        let answer = chat.messages.last().ok_or(Fault::Missing)?;
+                        let answer = chat.messages.last_mut().ok_or(Fault::Missing)?;
                         if answer.text.trim().is_empty() {
                             return Err(Fault::Invalid("Expected a model answer"));
                         }
+                        // A coordinator resumed by its helpers answers the original request.
+                        answer.reply_to = Some(tasks::view(&tx, space, task, false)?.origin);
                         topics::part(&tx, space, answer, answer.id)?;
-                        tasks::terminal(&tx, task, "completed", &run.task)?;
+                        if tasks::unread(&tx, task)? {
+                            tasks::wake(&tx, task)?;
+                        } else if events::outstanding(&tx, task)?.0 {
+                            tx.execute("UPDATE tasks SET turns=max(turns,1) WHERE id=?1", [task])?;
+                            tasks::wait_for_work(&tx, id, task, None, None)?;
+                        } else {
+                            tasks::terminal(&tx, task, "completed", &run.task)?;
+                        }
                     } else {
                         chat.messages.retain(|m| m.role == Role::User);
                     }

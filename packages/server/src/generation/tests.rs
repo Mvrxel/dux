@@ -112,6 +112,16 @@ async fn restarting_fixture(
     service.abort();
 }
 
+/// Connects to a server that stops for a decision before each effect.
+#[cfg(target_os = "linux")]
+fn asking(home: &Path) -> Client {
+    let client = Client::discover(home).expect("connect");
+    client
+        .set_approvals(dux_protocol::Approvals::Ask)
+        .expect("ask before effects");
+    client
+}
+
 fn wait(client: &Client, id: RunId, matches: impl Fn(&Run) -> bool) -> Run {
     let start = Instant::now();
     loop {

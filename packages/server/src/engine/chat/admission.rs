@@ -3,7 +3,7 @@
 use super::{Generation, history::generation};
 use crate::engine::{
     Engine, Fault, Result, code, events, live, save, spaces, tasks, topics, validate_task,
-    workflows,
+    workflows::{self, Link},
 };
 use dux_protocol::{ActivityKind, Chat, Message, Prompt, Role, Run, RunId, Status};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -13,6 +13,12 @@ use uuid::Uuid;
 const MAX_DEFERRED: i64 = 64;
 
 impl Engine {
+    pub(crate) fn folder(&self, space: i64) -> Result<std::path::PathBuf> {
+        spaces::folder(&self.db, space)?
+            .map(Into::into)
+            .ok_or(Fault::Conflict("Choose a folder for this space first"))
+    }
+
     pub(crate) fn directory(&self, space: i64) -> Result<std::path::PathBuf> {
         Ok(spaces::directory(&self.db, space)?.into())
     }
@@ -42,7 +48,10 @@ impl Engine {
         defer: bool,
     ) -> Result<(Run, Option<Generation>)> {
         let script = origin.as_ref().and_then(|o| o.execute.as_ref());
-        spaces::directory(&self.db, space)?;
+        let project = spaces::project(&self.db, space)?;
+        if origin.is_none() && project.is_none() {
+            return Err(Fault::Conflict("Send a turn to this conversation"));
+        }
         validate_prompt(&input, origin.is_some(), script.is_some())?;
         let key = input.request_id.to_string();
         let request = serde_json::to_string(&input)?;
@@ -96,7 +105,7 @@ impl Engine {
         run.status = Status::Generating;
         save(&tx, &run)?;
         if let Some(task) = tasks::membership(&tx, id)?
-            && spaces::project(&tx, space)?.is_some()
+            && (spaces::project(&tx, space)?.is_some() || tasks::is_worker(&tx, id)?)
         {
             let chat = run.chat.as_mut().ok_or(Fault::Missing)?;
             let previous = chat.attempt_id;
@@ -130,7 +139,14 @@ impl Engine {
 
 /// Checks the prompt text, skill names and model slug before any storage access.
 fn validate_prompt(input: &Prompt, delegated: bool, scripted: bool) -> Result<()> {
-    validate_task(&input.text)?;
+    if delegated && !scripted {
+        let turn = dux_protocol::Turn::new(input.text.as_str());
+        if !turn.valid() {
+            return Err(Fault::Invalid("Describe the work in up to 16 KiB"));
+        }
+    } else {
+        validate_task(&input.text)?;
+    }
     if input.skills.len() > 8
         || input
             .skills
@@ -190,7 +206,7 @@ fn replay(
     if previous.is_some_and(|p| p != request)
         || code::program(db, run.id)?.as_ref() != script
         || spaces::owner(db, run.id)? != Some(space)
-        || run.task != input.text
+        || run.task != title(&input.text)
         || !run
             .chat
             .as_ref()
@@ -232,6 +248,14 @@ fn deferral(db: &Connection, space: i64, input: &Prompt, defer: bool) -> Result<
     Ok(deferred)
 }
 
+/// The first line names a run in lists. The message keeps the full text.
+fn title(text: &str) -> String {
+    let first = text.trim().lines().next().unwrap_or_default();
+    let mut line = first.split_whitespace().collect::<Vec<_>>().join(" ");
+    line.truncate(line.floor_char_boundary(512));
+    line
+}
+
 pub(super) fn new_run(id: RunId, input: Prompt, workflow: &str, queued: bool) -> Run {
     let scripted = workflow == dux_protocol::workflow::SCRIPT;
     let user = Message {
@@ -251,7 +275,7 @@ pub(super) fn new_run(id: RunId, input: Prompt, workflow: &str, queued: bool) ->
     Run {
         id,
         workflow: workflow.into(),
-        task: input.text,
+        task: title(&input.text),
         draft: String::new(),
         status: if queued {
             Status::Queued
@@ -295,6 +319,15 @@ pub(super) fn insert(
         "INSERT INTO space_runs(run_id,space_id) VALUES(?1,?2)",
         params![run.id.0, space],
     )?;
+    let within = match origin {
+        None => None,
+        Some(origin) => match (&origin.link, origin.parent) {
+            (_, Some(parent)) => Some(parent),
+            (Some(Link::Owner(task) | Link::Step(task, _)), _) => tasks::first_owner(db, *task)?,
+            _ => None,
+        },
+    };
+    spaces::pin_folder(db, space, run.id, within)?;
     if let Some(origin) = origin {
         code::install(db, run, origin)?;
         workflows::attach(db, run, origin)?;

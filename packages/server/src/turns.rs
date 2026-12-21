@@ -5,7 +5,7 @@ use axum::{
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
-use dux_protocol::{OpenSpace, PersonalSpace, Profile, Turn, turn::MAX_TURN};
+use dux_protocol::{Approvals, Folder, OpenSpace, PersonalSpace, Profile, Turn, turn::MAX_TURN};
 use dux_protocol::{
     Space,
     approval::{Approval, Choice, ProjectLink, Recorded},
@@ -77,6 +77,44 @@ pub(crate) struct Model {
 pub(crate) async fn model(State(host): State<Host>, Json(input): Json<Model>) -> Result<Json<()>> {
     host.change(move |engine| engine.select_model(input.model))
         .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Mode {
+    approvals: Approvals,
+}
+
+pub(crate) async fn approvals(
+    State(host): State<Host>,
+    Json(input): Json<Mode>,
+) -> Result<Json<()>> {
+    host.change(move |engine| engine.set_approvals(input.approvals))
+        .await
+}
+
+pub(crate) async fn folder(
+    State(host): State<Host>,
+    Path(space): Path<i64>,
+    Json(input): Json<Folder>,
+) -> Result<Json<Folder>> {
+    let directory = match input.directory {
+        Some(path) => Some(crate::routes::canonical(path).await?),
+        None => None,
+    };
+    let text = match &directory {
+        Some(path) => Some(
+            path.to_str()
+                .ok_or(Fault::Invalid("Invalid directory"))?
+                .to_owned(),
+        ),
+        None => None,
+    };
+    host.change(move |engine| {
+        engine.set_folder(space, text)?;
+        Ok(Folder { directory })
+    })
+    .await
 }
 
 fn problem(status: StatusCode, code: &str, message: &str) -> Response {

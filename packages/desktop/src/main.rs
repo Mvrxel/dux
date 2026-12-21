@@ -40,6 +40,11 @@ struct State {
     scheme: ColorScheme,
     theme_error: Option<String>,
     show_activity: bool,
+    show_done: bool,
+    show_files: bool,
+    /// The user closed the panel that a wide window opens by itself.
+    panel_closed: bool,
+    hint: TextEdit,
     home: PathBuf,
     stream: Option<dux_client::workspace::Workspace>,
     session: Option<Session>,
@@ -76,6 +81,10 @@ impl State {
             scheme: ColorScheme::System,
             theme_error: None,
             show_activity: false,
+            show_done: false,
+            show_files: false,
+            panel_closed: false,
+            hint: TextEdit::default(),
             page,
             stream: None,
             session: None,
@@ -131,6 +140,10 @@ impl State {
     fn inspect_panel(&mut self) {
         let query = match self.work {
             Some(Work::Details) => Some(Query::Details),
+            Some(Work::Activity(id)) => Some(Query::Run {
+                id,
+                revision: self.revision(id),
+            }),
             Some(Work::Task(id)) => {
                 self.page
                     .tasks
@@ -146,7 +159,12 @@ impl State {
         if self.requested == query {
             return;
         }
-        self.inspection = None;
+        // A helper reports often. Keep its last view on screen while the next one loads.
+        let same = matches!((&query, &self.inspection),
+            (Some(Query::Run { id, .. }), Some(Ok(Inspection::Run(entry)))) if entry.run.id == *id);
+        if !same {
+            self.inspection = None;
+        }
         self.requested = None;
         if let Some(query) = query
             && let Some(session) = &self.session
@@ -159,6 +177,26 @@ impl State {
                     self.inspection = Some(Err("Reopen dux to load details.".into()));
                 }
             }
+        }
+    }
+
+    /// Changes when the run does something, so an open view knows to reload.
+    fn revision(&self, id: RunId) -> Option<i64> {
+        let helper = self.page.tasks.iter().flat_map(|t| &t.helpers);
+        helper
+            .filter(|h| h.run_id == id)
+            .find_map(|h| h.revision)
+            .or_else(|| {
+                let entry = self.page.entries.iter().find(|e| e.run.id == id)?;
+                entry.activity.last().map(|a| a.id)
+            })
+    }
+
+    fn send_hint(&mut self, id: RunId) {
+        let text = self.hint.text.trim().to_owned();
+        if !text.is_empty() && !self.pending {
+            self.hint.clear();
+            self.post(Command::Steer(self.page.space.id, id, text));
         }
     }
 
@@ -260,7 +298,9 @@ impl State {
                         self.page = page;
                         self.offline = false;
                         self.reply = None;
+                        let closed = self.panel_closed;
                         self.close_work();
+                        self.panel_closed = closed;
                         self.menu = None;
                         tx.scroll_to_bottom("messages");
                     }
@@ -365,11 +405,17 @@ impl State {
     fn open_work(&mut self, work: Work) {
         self.menu = None;
         self.show_activity = false;
+        self.show_files = false;
+        self.panel_closed = false;
+        if self.work != Some(work) {
+            self.hint.clear();
+        }
         self.work = Some(work);
     }
 
     fn close_work(&mut self) {
         self.work = None;
+        self.panel_closed = true;
         if self.menu == Some(Menu::Models) {
             self.menu = None;
         }

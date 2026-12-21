@@ -48,7 +48,7 @@ impl Host {
     pub(super) async fn list_scripts(&self, space: i64) -> Result<Vec<String>> {
         let (root, mut items) = self
             .engine
-            .call(move |e| Ok((e.directory(space)?, e.scripts(space)?)))
+            .call(move |e| Ok((e.folder(space)?, e.scripts(space)?)))
             .await?;
         let workspace = Workspace {
             root,

@@ -2,7 +2,7 @@ pub mod approval;
 pub mod device;
 pub mod live;
 pub mod turn;
-pub use turn::{AccountState, PersonalSpace, Profile, Receipt, Turn};
+pub use turn::{AccountState, Approvals, Folder, PersonalSpace, Profile, Receipt, Turn};
 mod task;
 pub mod work;
 pub use task::*;
@@ -248,6 +248,8 @@ pub struct SpaceSnapshot {
     #[serde(default)]
     pub tasks: Vec<Task>,
     pub space: Space,
+    #[serde(default)]
+    pub folder: Option<String>,
     pub names: Vec<String>,
     pub entries: Vec<Entry>,
     pub focus: Option<RunId>,
