@@ -169,8 +169,11 @@ impl Host {
             let active = job;
             let flush = async move {
                 let mut answer = String::new();
+                // The first words go out at once. Later ones are saved in batches.
+                let mut pause = Duration::ZERO;
                 while let Some(mut text) = rx.recv().await {
-                    let until = tokio::time::Instant::now() + Duration::from_millis(40);
+                    let until = tokio::time::Instant::now() + pause;
+                    pause = Duration::from_millis(40);
                     while text.len() < 4096 {
                         let Ok(Some(delta)) = tokio::time::timeout_at(until, rx.recv()).await
                         else {

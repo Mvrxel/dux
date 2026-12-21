@@ -117,35 +117,21 @@ impl Host {
         }
     }
 
-    pub(crate) async fn schedule_loop(self) {
-        let mut stop = self.shutdown.subscribe();
-        let mut interval = tokio::time::interval(Duration::from_secs(1));
-        loop {
-            tokio::select! {
-                _=stop.wait_for(|done|*done)=>break,
-                _=interval.tick()=>{}
-            }
-            let dispatch = self.dispatcher();
-            let changed = self.changed.clone();
-            let result = self
-                .engine
-                .call(move |e| {
-                    if e.expire_proposals()? {
-                        changed.send_replace(());
-                    }
-                    if let Some((_, job)) = e.due(jiff::Timestamp::now())? {
-                        dispatch(e, job);
-                        changed.send_replace(());
-                    }
-                    Ok(())
-                })
-                .await;
-            if let Err(e) = result
-                && !matches!(e, Fault::Busy)
-            {
-                eprintln!("Cannot start schedule: {e:?}")
-            }
-        }
+    pub(crate) async fn start_due(self) -> Result<()> {
+        let dispatch = self.dispatcher();
+        let changed = self.changed.clone();
+        self.engine
+            .call(move |e| {
+                if e.expire_proposals()? {
+                    changed.send_replace(());
+                }
+                if let Some((_, job)) = e.due(jiff::Timestamp::now())? {
+                    dispatch(e, job);
+                    changed.send_replace(());
+                }
+                Ok(())
+            })
+            .await
     }
 
     async fn generate(self, job: Generation) {

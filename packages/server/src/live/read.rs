@@ -106,7 +106,7 @@ fn snapshot(db: &Connection, focus: i64, cursor: Cursor) -> Result<View> {
         })?
         .collect::<rusqlite::Result<_>>()?;
     let needs_input = db.query_row(
-        "SELECT count(*) FROM runs r INDEXED BY approvals CROSS JOIN space_runs s
+        "SELECT count(*) FROM runs r INDEXED BY runs_by_state CROSS JOIN space_runs s
         WHERE r.state='awaiting_approval' AND r.id=s.run_id AND s.space_id=?1",
         [focus],
         |r| r.get(0),

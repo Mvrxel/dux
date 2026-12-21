@@ -349,3 +349,60 @@ fn a_directory_space_shows_a_report_under_the_message_it_answers() {
     };
     assert!(top(&question) < top(&answer) && top(&answer) < top(&report));
 }
+
+#[test]
+fn a_long_conversation_draws_only_what_is_near_and_keeps_the_place_of_the_reader() {
+    let question = part(Role::User, None, "What changed?");
+    let answer = part(Role::Assistant, Some(question.id), "Looking");
+    let (mut ui, _queue) = answering(&question, &answer, Uuid::new_v4());
+    let first = part(Role::User, None, "The first message");
+    ui.update(|s, _| {
+        s.page.messages.clear();
+        publish(&mut s.page, &first);
+        for _ in 0..30 {
+            publish(
+                &mut s.page,
+                &part(Role::Assistant, None, &"A paragraph.\n\n".repeat(12)),
+            );
+        }
+    });
+    let settle = |ui: &mut Runtime<State>| {
+        for _ in 0..40 {
+            ui.frame(1.0 / 60.0);
+        }
+    };
+    // The top edge of the text that contains `word`, when it is inside the window.
+    let top = |ui: &Runtime<State>, word: &str| {
+        ui.elements()
+            .into_iter()
+            .filter(|e| e.text.as_deref().is_some_and(|t| t.contains(word)))
+            .map(|e| {
+                let [_, y, ..] = e.rect;
+                y
+            })
+            .find(|y| (0.0..700.0).contains(y))
+    };
+    settle(&mut ui);
+    let drawn_rows = ui
+        .elements()
+        .into_iter()
+        .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("message-")))
+        .count();
+    assert!(drawn_rows < 12, "{drawn_rows} of 32 messages are laid out");
+
+    // A long piece that arrives at once is in view to its end.
+    ui.update(|s, _| {
+        let text = "More.\n\n".repeat(200) + "The end";
+        answer_mut(s).text = text;
+    });
+    settle(&mut ui);
+    assert!(top(&ui, "The end").is_some());
+
+    // Someone reading an earlier message keeps their place while the reply grows.
+    ui.wheel(450.0, 300.0, 100_000.0);
+    settle(&mut ui);
+    let place = top(&ui, "The first message").expect("the start can be reached");
+    ui.update(|s, _| answer_mut(s).text.push_str("\n\nAnd one more thing"));
+    settle(&mut ui);
+    assert_eq!(top(&ui, "The first message"), Some(place));
+}
