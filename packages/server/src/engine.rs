@@ -1,4 +1,5 @@
 mod approvals;
+mod automations;
 pub(crate) mod chat;
 pub(crate) mod code;
 pub(crate) mod connectors;

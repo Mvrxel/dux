@@ -171,6 +171,7 @@ fn permitted(access: Access, method: &Method, route: &str) -> bool {
             | "/v1/spaces/{space}/search"
             | "/v1/spaces/{space}/topics"
             | "/v1/spaces/{space}/topics/{id}"
+            | "/v1/spaces/{space}/automations"
             | "/v1/spaces/{space}/schedules",
         )
         | (&Method::POST, "/v1/spaces/{space}/work") => true,

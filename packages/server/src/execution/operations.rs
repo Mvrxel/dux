@@ -76,3 +76,13 @@ impl Runner<'_> {
 pub(super) fn names() -> impl Iterator<Item = &'static str> {
     BUILTINS.iter().map(|op| op.name)
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn every_operation_is_described_in_plain_words() {
+        for name in super::names() {
+            assert!(dux_protocol::operation::known(name), "describe {name}");
+        }
+    }
+}

@@ -38,7 +38,7 @@ fn shorten(message: &mut Message, limit: usize) -> usize {
 pub(super) fn page(db: &Connection, space: i64, before: i64, compact: bool) -> Result<Page> {
     let mut stmt = db.prepare(
         "SELECT rowid,group_id,message FROM parts WHERE space=?1 AND rowid<?2
-         ORDER BY rowid DESC LIMIT ?3",
+         AND id NOT IN (SELECT part FROM quiet) ORDER BY rowid DESC LIMIT ?3",
     )?;
     let mut rows = stmt.query(params![space, before, window()? + 1])?;
     let mut history = Vec::new();

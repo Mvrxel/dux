@@ -1,6 +1,6 @@
-use super::{Engine, Fault, Result, chat, spaces};
+use super::{Engine, Fault, Result, automations, chat, spaces, topics};
 use croner::Cron;
-use dux_protocol::{Execute, Notify, Program, Run, Schedule, Scheduled, Status};
+use dux_protocol::{Execute, Message, Notify, Program, Role, Run, Schedule, Scheduled, Status};
 use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -52,13 +52,58 @@ pub(super) fn settle(db: &Connection, run: &Run) -> Result<()> {
             "UPDATE code_runs SET visible=?2 WHERE run_id=?1",
             params![run.id.0, visible],
         )?;
+        if visible {
+            announce(db, run)?;
+        }
     }
     Ok(())
 }
 
+/// Writes a result that should be seen into a conversation. A project lists the run itself.
+fn announce(db: &Connection, run: &Run) -> Result<()> {
+    let space = spaces::owner(db, run.id)?.ok_or(Fault::Missing)?;
+    if spaces::project(db, space)?.is_some() {
+        return Ok(());
+    }
+    let chat = run.chat.as_ref().ok_or(Fault::Missing)?;
+    let request = chat.messages.first().ok_or(Fault::Missing)?;
+    topics::quiet(db, space, request)?;
+    let name = run.task.strip_prefix("Run ").unwrap_or(&run.task);
+    let text = if run.status == Status::Completed {
+        format!("Scheduled script `{name}` returned:\n\n{}", chat.answer())
+    } else {
+        format!(
+            "Scheduled script `{name}` did not finish. {}",
+            chat.error.as_deref().unwrap_or("It was interrupted.")
+        )
+    };
+    let id = uuid::Uuid::new_v4();
+    topics::part(
+        db,
+        space,
+        &Message {
+            id,
+            run_id: run.id,
+            reply_to: Some(request.id),
+            role: Role::Assistant,
+            text,
+        },
+        id,
+    )
+}
+
 impl Engine {
     pub(crate) fn schedule(&mut self, space: i64, spec: Schedule) -> Result<Scheduled> {
-        self.source(space, &spec.script)?;
+        match (&spec.script, &spec.workflow) {
+            (Some(script), None) => {
+                self.source(space, script)?;
+            }
+            (None, Some(workflow)) => {
+                self.workflow(space, workflow)?;
+                automations::notification(spec.notify)?;
+            }
+            _ => return Err(Fault::Invalid("Schedule one script or one workflow")),
+        }
         if spec.input.to_string().len() > dux_codemode::RESULT_LIMIT {
             return Err(Fault::Invalid("Script input exceeds 16 KiB"));
         }
@@ -97,7 +142,7 @@ impl Engine {
     }
 
     pub(crate) fn schedules(&self, space: i64) -> Result<Vec<Scheduled>> {
-        spaces::directory(&self.db, space)?;
+        spaces::project(&self.db, space)?;
         let mut stmt = self.db.prepare(
             "SELECT id,spec,next_at FROM schedules WHERE space=?1 AND enabled ORDER BY id",
         )?;
@@ -121,7 +166,7 @@ impl Engine {
         {
             return Err(Fault::Missing);
         }
-        Ok(())
+        automations::unschedule(&self.db, id)
     }
 
     pub(crate) fn due(
@@ -135,6 +180,10 @@ impl Engine {
              AND NOT EXISTS (
                  SELECT 1 FROM code_runs c JOIN runs r ON r.id=c.run_id
                  WHERE c.schedule_id=s.id AND state IN ('generating','awaiting_approval')
+             ) AND NOT EXISTS (
+                 SELECT 1 FROM launches l LEFT JOIN tasks t ON t.id=l.task
+                 WHERE l.source='schedule:'||s.id AND l.failure IS NULL
+                 AND (l.task IS NULL OR t.state IN ('active','waiting'))
              ) ORDER BY next_at,id LIMIT 1",
                 [now.as_second()],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
@@ -145,14 +194,19 @@ impl Engine {
         };
         let spec: Schedule = serde_json::from_str(&spec)?;
         let at = next(&spec, now)?;
+        let Some(script) = spec.script else {
+            let tx = self.db.transaction()?;
+            automations::occurrence(&tx, space, id, at, &spec)?;
+            tx.execute(
+                "UPDATE schedules SET next_at=?2 WHERE id=?1",
+                params![id, at],
+            )?;
+            tx.commit()?;
+            return Ok(None);
+        };
         self.execute(
             space,
-            Execute::new(
-                Program::Run {
-                    script: spec.script,
-                },
-                spec.input,
-            ),
+            Execute::new(Program::Run { script }, spec.input),
             Some((id, at)),
         )
         .map(Some)
@@ -216,7 +270,8 @@ mod tests {
             .expect("version");
         let mut spec = Schedule {
             request_id: Uuid::new_v4(),
-            script,
+            script: Some(script),
+            workflow: None,
             cron: "* * * * *".into(),
             timezone: "UTC".into(),
             notify: Notify::OnChange,

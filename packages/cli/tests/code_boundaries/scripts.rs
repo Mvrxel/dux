@@ -99,7 +99,8 @@ fn private_versions_are_immutable_and_project_scripts_are_explicit() {
     assert_eq!(answer(&server.settled(shared.id)), json!(5));
     let mut schedule = Schedule {
         request_id: Uuid::new_v4(),
-        script: "increment@1".into(),
+        script: Some("increment@1".into()),
+        workflow: None,
         cron: "0 9 * * 1-5".into(),
         timezone: "Europe/Warsaw".into(),
         notify: Notify::OnChange,
@@ -108,7 +109,7 @@ fn private_versions_are_immutable_and_project_scripts_are_explicit() {
     let saved = code.schedule(&schedule).expect("schedule");
     assert_eq!(code.schedule(&schedule).expect("retry").id, saved.id);
     assert!(server.client.code(qa).remove(saved.id).is_err());
-    schedule.script = "project:increment".into();
+    schedule.script = Some("project:increment".into());
     schedule.request_id = Uuid::new_v4();
     assert!(code.schedule(&schedule).is_err());
     drop(server);

@@ -208,6 +208,7 @@ impl State {
                 next: patch.next,
                 sequence: patch.sequence,
                 folder: patch.folder,
+                needs_you: patch.needs_you,
             },
         })
     }

@@ -82,3 +82,20 @@ CREATE TABLE IF NOT EXISTS notifications(
 CREATE TEMP TABLE destinations(name TEXT PRIMARY KEY,space INTEGER NOT NULL) STRICT;
 CREATE TEMP TABLE sources(name TEXT PRIMARY KEY,space INTEGER NOT NULL) STRICT;
 CREATE INDEX IF NOT EXISTS followups ON deliveries(followup) WHERE followup IS NOT NULL AND run IS NULL;
+
+-- A trigger starts a workflow when a matching event arrives.
+CREATE TABLE IF NOT EXISTS triggers(
+ id TEXT PRIMARY KEY, space INTEGER NOT NULL REFERENCES spaces(id), task INTEGER REFERENCES tasks(id),
+ event TEXT NOT NULL, outcome TEXT, workflow TEXT NOT NULL
+) STRICT;
+-- Schedules and triggers queue a launch in the transaction that observed the cause. The unique key
+-- makes a repeated cause start nothing.
+CREATE TABLE IF NOT EXISTS launches(
+ id INTEGER PRIMARY KEY, source TEXT NOT NULL, cause TEXT NOT NULL, space INTEGER NOT NULL REFERENCES spaces(id),
+ workflow TEXT NOT NULL, input TEXT NOT NULL, notify TEXT NOT NULL, at INTEGER NOT NULL DEFAULT (unixepoch()), started INTEGER,
+ task INTEGER REFERENCES tasks(id), failure TEXT, UNIQUE(source,cause)
+) STRICT;
+CREATE INDEX IF NOT EXISTS queued_launches ON launches(id) WHERE task IS NULL AND failure IS NULL;
+CREATE INDEX IF NOT EXISTS launched_tasks ON launches(task) WHERE task IS NOT NULL;
+-- Messages that anchor automatic work. Nobody wrote them, so conversations leave them out.
+CREATE TABLE IF NOT EXISTS quiet(part TEXT PRIMARY KEY REFERENCES parts(id)) STRICT, WITHOUT ROWID;
