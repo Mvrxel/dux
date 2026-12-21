@@ -116,3 +116,15 @@ pub static BOOK: Icon = line(
     "book",
     r#"<path d="M5 18V5.500A2 2 0 0 1 7 3.500h12v17H7.500A2.500 2.500 0 0 1 5 18Zm0 0a2.500 2.500 0 0 1 2.500-2.500H19" stroke="currentColor" stroke-width="1.700" stroke-linejoin="round"/>"#,
 );
+pub static UP: Icon = line(
+    "up",
+    r#"<path d="M9 5 4.500 9.500 9 14M5 9.500h9a5.500 5.500 0 0 1 5.500 5.500v4" stroke="currentColor" stroke-width="1.700" stroke-linecap="round" stroke-linejoin="round"/>"#,
+);
+pub static HOME: Icon = line(
+    "home",
+    r#"<path d="M3.500 11 12 3.500 20.500 11M5.500 9.500V20h13V9.500" stroke="currentColor" stroke-width="1.700" stroke-linecap="round" stroke-linejoin="round"/>"#,
+);
+pub static BELL: Icon = line(
+    "bell",
+    r#"<path d="M6 16.500V11a6 6 0 0 1 12 0v5.500l1.500 1.500h-15ZM10 21h4" stroke="currentColor" stroke-width="1.700" stroke-linecap="round" stroke-linejoin="round"/>"#,
+);

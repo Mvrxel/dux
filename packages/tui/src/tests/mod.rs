@@ -56,6 +56,7 @@ pub(super) fn snapshot(run: Option<Run>) -> Update {
                 name: "default".into(),
             },
             names: vec!["default".into()],
+            spaces: vec![],
             focus: None,
             previous: None,
             next: None,

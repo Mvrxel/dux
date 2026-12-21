@@ -123,7 +123,14 @@ impl Palette {
         for (index, item) in s.page.needs_you.iter().enumerate() {
             if space != Some(item.space.id) {
                 space = Some(item.space.id);
-                list = list.child(self.section(&item.space.name));
+                let folder = s.page.spaces.iter().find(|l| l.id == item.space.id);
+                let project = folder
+                    .and_then(|l| l.folder.as_deref())
+                    .and_then(|path| path.rsplit('/').next());
+                list = list.child(self.section(&match project {
+                    Some(project) => format!("{project} · {}", item.space.name),
+                    None => item.space.name.clone(),
+                }));
             }
             let target = item.clone();
             list = list.child(

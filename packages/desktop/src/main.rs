@@ -1,5 +1,6 @@
 mod appearance;
 mod connection;
+mod folders;
 mod picker;
 mod session;
 mod ui;
@@ -35,7 +36,11 @@ struct State {
     personal: bool,
     setup_required: bool,
     spaces_open: bool,
-    project_path: TextEdit,
+    /// Projects folded in the sidebar, by folder.
+    collapsed: std::collections::BTreeSet<String>,
+    adding: Option<folders::Adding>,
+    new_name: TextEdit,
+    browser: Option<folders::Browser>,
     space_filter: TextEdit,
     drafts: std::collections::BTreeMap<i64, TextEdit>,
     page: SpaceSnapshot,
@@ -79,7 +84,10 @@ impl State {
             personal: false,
             setup_required: false,
             spaces_open: false,
-            project_path: TextEdit::default(),
+            collapsed: Default::default(),
+            adding: None,
+            new_name: TextEdit::default(),
+            browser: None,
             space_filter: TextEdit::default(),
             drafts: Default::default(),
             scheme: ColorScheme::System,
@@ -135,6 +143,7 @@ impl State {
             changed = true;
         }
         self.inspect_panel();
+        self.load_folders();
         if std::mem::take(&mut self.focus_input) {
             tx.focus("composer", false);
             changed = true;
@@ -263,7 +272,7 @@ impl State {
                 match result {
                     Ok(()) => {
                         self.requested = None;
-                        self.project_path.clear();
+                        self.browser = None;
                     }
                     Err(error) => self.error = Some(error.to_string()),
                 }
@@ -285,6 +294,11 @@ impl State {
             Event::Inspected(query, result) => {
                 if self.requested == Some(query) {
                     self.inspection = Some(result);
+                }
+            }
+            Event::Folders(path, result) => {
+                if let Some(browser) = &mut self.browser {
+                    browser.receive(path, result);
                 }
             }
             Event::Models(result) => {
@@ -311,9 +325,10 @@ impl State {
                             self.requested = None;
                             self.inspection = None;
                             self.space_filter.clear();
-                            self.project_path.clear();
-                            self.spaces_open = false;
                         }
+                        self.spaces_open = false;
+                        self.adding = None;
+                        self.browser = None;
                         self.page = page;
                         self.offline = false;
                         self.reply = None;
@@ -358,10 +373,7 @@ impl State {
         if self.pending {
             return;
         }
-        if matches!(command, Command::Browse(..) | Command::Space(_))
-            && self.reply.is_some()
-            && !self.input.text.is_empty()
-        {
+        if command.navigates() && self.reply.is_some() && !self.input.text.is_empty() {
             self.error = Some("Send or clear your reply before browsing other tasks.".into());
             return;
         }
@@ -466,7 +478,13 @@ impl State {
         if self.connection.busy() || self.session.is_none() || event.key != Key::Escape {
             return false;
         }
-        if self.spaces_open {
+        if self.browser.is_some() {
+            self.browser = None;
+            self.error = None;
+        } else if self.adding.is_some() {
+            self.adding = None;
+            self.error = None;
+        } else if self.spaces_open {
             self.spaces_open = false;
         } else if self.menu.is_some() {
             self.close_menu(tx);

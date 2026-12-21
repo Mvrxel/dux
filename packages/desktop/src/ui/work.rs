@@ -77,7 +77,12 @@ pub(super) fn doing(helper: &Helper) -> String {
         Status::Completed => helper
             .result
             .as_ref()
-            .map(|text| text.replace(['*', '`', '#'], "").trim().to_owned())
+            .map(|text| {
+                text.replace(['*', '`', '#'], "")
+                    .trim()
+                    .trim_matches('"')
+                    .to_owned()
+            })
             .filter(|text| !text.is_empty())
             .unwrap_or_else(|| "Done".into()),
         Status::AwaitingApproval { .. } => "Waiting for you".into(),
@@ -347,17 +352,23 @@ impl Palette {
         let id = task.id;
         let open = !task.state.terminal();
         let title = heading(task);
-        let mut words = col().w_full().child(self.row_title(&title).font(STRONG));
+        let line = progress(task);
+        let mut words = col()
+            .w_full()
+            .gap(1.0)
+            .child(self.row_title(&title).font(STRONG))
+            .child(self.note(&line).truncate().help_when_truncated(&line));
         if open && !task.steps.is_empty() {
-            words = words.child(row().w_full().pt(5.0).pb(3.0).child(self.bar(task)));
+            words = words.child(row().w_full().pt(6.0).child(self.bar(task)));
         }
         self.work_row(
             &format!("task-open-{id}"),
             self.task_status(task, reduced),
             words,
-            Some(&progress(task)),
+            None,
             elapsed(task.started_at).filter(|_| open),
         )
+        .label(format!("{title}. {line}"))
         .on_press(move |s: &mut State| s.open_work(Work::Task(id)))
     }
 

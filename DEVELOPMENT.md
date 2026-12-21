@@ -34,7 +34,13 @@ An answer that arrives later quotes the original request.
 
 ### Folders and approvals
 
-Give a Space a folder to work in. Click **Choose a folder** beside its name, or run
+A project is a folder with one or more Spaces in it. Click **+** beside **Projects**
+and browse to the folder. The list comes from the computer where the dux server
+runs, so it also works over SSH. Click a folder to open it, or type part of a
+path and press **Enter**. **Add** opens the project with a first Space called
+General. Use **+** beside the project to add another Space.
+
+To move an existing Space, click the folder beside its name, or run
 `dux folder ~/code/shop --space Shop` with a path on the server. dux then reads
 the folder's `AGENTS.md`, edits files and runs commands there. Without a folder,
 a Space has no file or shell access. Changing the folder applies to new requests.
@@ -57,7 +63,8 @@ or the task stops its helpers too.
 
 ### Spaces
 
-Use the left sidebar to find or create a personal Space. On small screens,
+Use the left sidebar to search your projects and Spaces. **+** beside **Spaces**
+adds one without a folder. Two projects can use the same Space name. On small screens,
 open the current Space name first. In the terminal, use `/space Ideas`.
 Each personal Space keeps its own history. Opening one never uses the folder
 you launched dux in. Only a folder you choose applies.
@@ -125,14 +132,22 @@ return to your draft.
 - **Settings** lets you choose a folder, approvals, a model and a theme. **System** follows changes
   to your desktop appearance by default. Choose **Light** or **Dark** to
   override it. The choice is saved in your local dux profile.
-- **Settings** also shows the space's routines and
-  recent topics when available. Token counts cover the displayed runs with
-  reported usage. They do not measure your remaining subscription allowance.
+- **Settings** also shows recent topics when available. Token counts cover the
+  displayed runs with reported usage. They do not measure your remaining
+  subscription allowance.
 - **Work** lists server tasks by goal and standalone runs in the current
   view. Search filters this list. Choose a row to see a task summary or
   a run's history.
-- Expand **Technical log** in a task to see its recent events and
-  workflow steps. Select a helper to open its run.
+- A workflow shows one bar per step. Open it to see which steps depend on each
+  other, what each one is doing and what it returned.
+- **Automations**, beside **Work**, lists saved workflows, schedules, reactions to
+  events and what dux can reuse, with how the latest use went. Ask dux in the
+  conversation to add, change or remove one. A Space needs a folder first.
+- **Needs you** in the sidebar collects decisions and paused work from every Space.
+- While the panel is closed, up to two lines above the message box show paused
+  and running work.
+- Expand **Technical log** in a task to see its recent events. Select a helper
+  or a step to open its run.
 
 Project windows start in **Local** mode. Try the sample handoff or type a goal.
 Press **Enter** to send and **Shift+Enter** for a new line. Use the arrow on
@@ -468,7 +483,8 @@ dux runs
 dux unschedule SCHEDULE_ID
 ```
 
-Schedules pin a private version. Cron uses five fields and defaults to UTC.
+Schedules pin a private version. Add `--workflow` to schedule a saved workflow
+such as `checks@1`. Cron uses five fields and defaults to UTC.
 The server must be running. Missed ticks coalesce into one run when the server
 returns. A schedule cannot overlap itself. The default `on_failure` posts a
 failed run to chat. `on_change` shows the first result and subsequent changes.

@@ -144,14 +144,18 @@ impl Palette {
                         .w(0.0)
                         .h(9.0)
                         .center()
-                        .child(el().w(1.0).h(9.0).fill(self.edge)),
+                        .child(el().w(1.0).h(9.0).fill(self.muted.alpha(0.5))),
                 );
             }
             ends
         };
         let mut wire = col().w_full().items_center().child(ends(above));
         if columns(above) == COLUMNS || columns(below) == COLUMNS {
-            wire = wire.child(el().w((width + SPACE_BETWEEN) / 2.0).h(1.0).fill(self.edge));
+            wire = wire.child(
+                el().w((width + SPACE_BETWEEN) / 2.0)
+                    .h(1.0)
+                    .fill(self.muted.alpha(0.5)),
+            );
         }
         wire.child(ends(below))
     }

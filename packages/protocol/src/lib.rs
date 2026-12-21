@@ -6,6 +6,8 @@ pub mod live;
 pub mod operation;
 pub mod turn;
 pub use turn::{AccountState, Approvals, Folder, PersonalSpace, Profile, Receipt, Turn};
+mod project;
+pub use project::{Listed, Listing, OpenProject};
 mod task;
 pub mod work;
 pub use task::*;
@@ -256,6 +258,9 @@ pub struct SpaceSnapshot {
     #[serde(default)]
     pub needs_you: Vec<NeedsYou>,
     pub names: Vec<String>,
+    /// The same spaces with their folders, so a client can group them by project.
+    #[serde(default)]
+    pub spaces: Vec<Listed>,
     pub entries: Vec<Entry>,
     pub focus: Option<RunId>,
     pub previous: Option<RunId>,

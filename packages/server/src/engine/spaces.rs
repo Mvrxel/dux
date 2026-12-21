@@ -1,7 +1,7 @@
 use super::{Engine, Fault, Result};
 use dux_protocol::{
-    Activity, ActivityKind, Entry, OpenSpace, Run, RunId, SPACE_PAGE, Space, SpaceSnapshot, Status,
-    Steer,
+    Activity, ActivityKind, Entry, Listed, OpenSpace, Run, RunId, SPACE_PAGE, Space, SpaceSnapshot,
+    Status, Steer,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -59,6 +59,45 @@ pub(super) fn folder(db: &Connection, space: i64) -> Result<Option<String>> {
             |r| r.get(0),
         )
         .optional()?)
+}
+
+/// The spaces a client can switch to from this one, each with the folder it works in.
+pub(super) fn listed(db: &Connection, space: i64) -> Result<Vec<Listed>> {
+    let mut statement = db.prepare(
+        "SELECT s.id,s.name,f.directory FROM spaces s LEFT JOIN folders f ON f.space=s.id
+         WHERE s.directory IS (SELECT directory FROM spaces WHERE id=?1) ORDER BY s.name",
+    )?;
+    Ok(statement
+        .query_map([space], |row| {
+            Ok(Listed {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                folder: row.get(2)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// Refuses a name that another space in the same project uses. Main keeps its name everywhere.
+pub(super) fn unique_name(
+    db: &Connection,
+    name: &str,
+    folder: Option<&str>,
+    except: Option<i64>,
+) -> Result<()> {
+    let taken = db
+        .prepare(
+            "SELECT 1 FROM spaces s LEFT JOIN folders f ON f.space=s.id
+             WHERE s.directory IS NULL AND lower(s.name)=lower(?1) AND s.id IS NOT ?3
+             AND (f.directory IS ?2 OR s.id=(SELECT main FROM profile))",
+        )?
+        .exists(params![name, folder, except])?;
+    if taken {
+        return Err(Fault::Conflict(
+            "A space with this name already exists here",
+        ));
+    }
+    Ok(())
 }
 
 /// The folder this run started in. A later change to its space leaves the run alone.
@@ -190,6 +229,9 @@ impl Engine {
             return Err(Fault::Conflict("This space already belongs to a project"));
         }
         let tx = self.db.transaction()?;
+        let name: String =
+            tx.query_row("SELECT name FROM spaces WHERE id=?1", [space], |r| r.get(0))?;
+        unique_name(&tx, &name, directory.as_deref(), Some(space))?;
         tx.execute("DELETE FROM folders WHERE space=?1", [space])?;
         if let Some(directory) = directory {
             tx.execute(
@@ -214,22 +256,14 @@ impl Engine {
 
     pub fn space(&self, id: i64, focus: Option<RunId>) -> Result<SpaceSnapshot> {
         let db = &self.db;
-        let path = project(db, id)?;
-        let mut spaces =
-            db.prepare("SELECT id,name FROM spaces WHERE directory IS ?1 ORDER BY name")?;
-        let mut name = None;
-        let names = spaces
-            .query_map([path], |row| {
-                let item: String = row.get(1)?;
-                if row.get::<_, i64>(0)? == id {
-                    name = Some(item.clone());
-                }
-                Ok(item)
-            })?
-            .collect::<rusqlite::Result<_>>()?;
+        let spaces = listed(db, id)?;
         let space = Space {
             id,
-            name: name.ok_or(Fault::Missing)?,
+            name: spaces
+                .iter()
+                .find(|s| s.id == id)
+                .map(|s| s.name.clone())
+                .ok_or(Fault::Missing)?,
         };
         let Window {
             entries,
@@ -242,9 +276,10 @@ impl Engine {
             messages: super::topics::recent(db, id, 0)?,
             tasks: self.tasks(id)?,
             folder: folder(db, id)?,
-            needs_you: super::automations::needs_you(db)?,
+            needs_you: super::automations::needs_you(db, id)?,
             space,
-            names,
+            names: spaces.iter().map(|s| s.name.clone()).collect(),
+            spaces,
             entries,
             focus,
             previous,

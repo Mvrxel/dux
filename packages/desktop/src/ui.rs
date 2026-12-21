@@ -2,6 +2,7 @@ mod automations;
 mod composer;
 mod connection;
 mod details;
+mod folders;
 mod icons;
 mod palette;
 mod reply;
@@ -11,6 +12,7 @@ mod transcript;
 mod work;
 
 use super::{Command, Inspection, Reply, State, Work};
+use crate::folders::Goal;
 use icons::*;
 use palette::Palette;
 use rune::{
@@ -72,6 +74,15 @@ impl Palette {
     }
 
     fn render(&self, s: &State, cx: &mut Cx<State>) -> El {
+        let window = self.window(s, cx);
+        let (width, height) = cx.window_size();
+        match &s.browser {
+            Some(browser) => window.child(self.browser(s, browser, width, height)),
+            None => window,
+        }
+    }
+
+    fn window(&self, s: &State, cx: &mut Cx<State>) -> El {
         let (width, height) = cx.window_size();
         let mut root = row()
             .key("desktop")
@@ -292,8 +303,7 @@ impl Palette {
                             .truncate(),
                     )
                     .on_press(|s: &mut State, tx: &mut Tx| {
-                        s.open_work(Work::Details);
-                        tx.focus("project-path", false);
+                        s.browse(Goal::Space(s.page.space.id), tx);
                     }),
             );
         }

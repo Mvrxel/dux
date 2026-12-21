@@ -4,8 +4,8 @@ use dux_client::{
     workspace::{Selection, Text, Update, Workspace},
 };
 use dux_protocol::{
-    Account, Approvals, Attention, Automations, Control, Decision, Entry, Model, Prompt, RunId,
-    SpaceSnapshot, Start, Steer, Task, TaskControl, Topic,
+    Account, Approvals, Attention, Automations, Control, Decision, Entry, Listing, Model, Prompt,
+    RunId, SpaceSnapshot, Start, Steer, Task, TaskControl, Topic,
 };
 use rune::Waker;
 use std::{
@@ -28,7 +28,9 @@ pub struct Message {
 pub enum Command {
     Send(Message, Uuid),
     Login,
-    Space(String),
+    /// Opens a project, or adds a named space to it.
+    Project(PathBuf, Option<String>),
+    Create(String),
     Unlink(i64, i64),
     Folder(i64, Option<PathBuf>),
     Approvals(Approvals),
@@ -48,6 +50,11 @@ pub enum TaskAction {
 }
 
 impl Command {
+    /// The subscription answers these with the page of the space they open.
+    pub fn navigates(&self) -> bool {
+        matches!(self, Self::Browse(..) | Self::Project(..) | Self::Create(_))
+    }
+
     fn perform(
         self,
         client: &Client,
@@ -109,9 +116,6 @@ impl Command {
                 )?;
             }
             Self::Folder(space, folder) => {
-                if folder.as_ref().is_some_and(|path| !path.is_absolute()) {
-                    return Err("Enter the full path to a folder.".into());
-                }
                 client.set_folder(space, folder.as_deref())?;
             }
             Self::Approvals(mode) => client.set_approvals(mode)?,
@@ -130,8 +134,12 @@ impl Command {
             Self::Steer(space, id, text) => {
                 client.steer(space, id, Steer::new(text))?;
             }
-            Self::Space(name) => {
-                let space = client.personal_space(&name)?.id;
+            Self::Project(folder, name) => {
+                let space = client.add_project(&folder, name.as_deref())?.id;
+                select.try_send(Selection { space, focus: None })?;
+            }
+            Self::Create(name) => {
+                let space = client.create_space(&name)?.id;
                 select.try_send(Selection { space, focus: None })?;
             }
             Self::Model(model) => client.select_model(&model)?,
@@ -162,6 +170,7 @@ pub enum Event {
     Offline,
     Revoked,
     Models(Result<Vec<Model>>),
+    Folders(String, Result<Listing>),
     Inspected(Query, Result<Inspection>),
     Done(Result<Option<SpaceSnapshot>>),
 }
@@ -219,6 +228,7 @@ pub struct Session {
     pub commands: SyncSender<Command>,
     pub models: SyncSender<()>,
     pub inspect: SyncSender<(i64, Query)>,
+    pub folders: SyncSender<String>,
     pub events: Receiver<Event>,
 }
 
@@ -231,6 +241,7 @@ impl Session {
         let (commands, queue) = mpsc::sync_channel::<Command>(1);
         let (models, requests) = mpsc::sync_channel(1);
         let (inspect, reads) = mpsc::sync_channel::<(i64, Query)>(1);
+        let (folders, paths) = mpsc::sync_channel::<String>(1);
         let (send, events) = mpsc::sync_channel(4);
         let (select, changes) = mpsc::sync_channel(1);
         let emit = move |event| -> Result<()> {
@@ -265,6 +276,16 @@ impl Session {
                 }
             }
         });
+        let browse = emit.clone();
+        let profile = target.clone();
+        thread::spawn(move || {
+            for path in paths {
+                let result = profile.client().and_then(|c| c.folders(&path));
+                if browse(Event::Folders(path, result)).is_err() {
+                    break;
+                }
+            }
+        });
         // A provider lookup can take 35 seconds. Keep the command queue available.
         let catalog = emit.clone();
         let profile = target.clone();
@@ -295,7 +316,7 @@ impl Session {
                     command,
                     Command::Unlink(..) | Command::Folder(..) | Command::Approvals(_)
                 );
-                let browsing = matches!(command, Command::Browse(..) | Command::Space(_));
+                let browsing = command.navigates();
                 let result = target
                     .client()
                     .and_then(|client| command.perform(&client, &select, personal));
@@ -317,6 +338,7 @@ impl Session {
             commands,
             models,
             inspect,
+            folders,
             events,
         }
     }

@@ -189,7 +189,10 @@ fn permitted(access: Access, method: &Method, route: &str) -> bool {
         )
         | (&Method::PUT, "/v1/profile/model") => access != Access::Read,
         (&Method::PUT, "/v1/profile/approvals" | "/v1/spaces/{space}/folder")
-        | (&Method::POST, "/v1/spaces/{space}/projects") => access == Access::Approve,
+        | (&Method::GET, "/v1/folders")
+        | (&Method::POST, "/v1/projects" | "/v1/spaces/{space}/projects") => {
+            access == Access::Approve
+        }
         _ => false,
     }
 }

@@ -1,6 +1,6 @@
 use super::{Engine, Fault, Result, parse_uuid, receipts, spaces};
 use dux_protocol::{AccountState, Approvals, PersonalSpace, Profile, Space};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
 pub(super) fn schema(db: &Connection) -> Result<()> {
@@ -83,6 +83,40 @@ fn validate_model(model: &str) -> Result<()> {
     Ok(())
 }
 
+/// The space a new project starts with.
+const FIRST_SPACE: &str = "General";
+
+fn create(db: &Connection, request: Uuid, name: String, folder: Option<&str>) -> Result<Space> {
+    if name.is_empty()
+        || name.trim() != name
+        || name.len() > 64
+        || name.chars().any(char::is_control)
+    {
+        return Err(Fault::Invalid("Choose a name of up to 64 bytes"));
+    }
+    unused(db, request)?;
+    spaces::unique_name(db, &name, folder, None)?;
+    if db.execute(
+        "INSERT INTO spaces(name) SELECT ?1 WHERE
+         (SELECT count(*) FROM spaces WHERE directory IS NULL) < ?2",
+        params![name, spaces::MAX_SPACES],
+    )? == 0
+    {
+        return Err(Fault::Conflict("You have reached the limit of 64 spaces"));
+    }
+    let space = Space {
+        id: db.last_insert_rowid(),
+        name,
+    };
+    if let Some(folder) = folder {
+        db.execute(
+            "INSERT INTO folders VALUES(?1,?2)",
+            params![space.id, folder],
+        )?;
+    }
+    Ok(space)
+}
+
 #[cfg(test)]
 mod tests;
 
@@ -106,6 +140,7 @@ impl Engine {
                 "personal_spaces".into(),
                 "durable_approvals".into(),
                 "folders".into(),
+                "projects".into(),
             ],
         })
     }
@@ -129,33 +164,55 @@ impl Engine {
     }
 
     pub(crate) fn personal_space(&mut self, input: PersonalSpace) -> Result<Space> {
-        let name = input.name;
-        if name.is_empty()
-            || name.trim() != name
-            || name.len() > 64
-            || name.chars().any(char::is_control)
-        {
-            return Err(Fault::Invalid("Choose a name of up to 64 bytes"));
-        }
-        let intent = serde_json::to_string(&("personal_space", &name))?;
+        let intent = serde_json::to_string(&("personal_space", &input.name))?;
         let tx = self.db.transaction()?;
         if let Some(result) = receipts::prior(&tx, input.request_id, &intent)? {
             return Ok(result);
         }
-        unused(&tx, input.request_id)?;
-        if tx.execute(
-            "INSERT OR IGNORE INTO spaces(name) SELECT ?1 WHERE
-          (SELECT count(*) FROM spaces WHERE directory IS NULL) < ?2",
-            params![name, spaces::MAX_SPACES],
-        )? == 0
-        {
-            return Err(Fault::Conflict("Name in use or space limit reached"));
-        }
-        let space = Space {
-            id: tx.last_insert_rowid(),
-            name,
-        };
+        let space = create(&tx, input.request_id, input.name, None)?;
         receipts::receipt(&tx, input.request_id, &intent, &space)?;
+        tx.commit()?;
+        Ok(space)
+    }
+
+    /// Opens a named space in a project, or the project's first one when no name is given.
+    pub(crate) fn open_project(
+        &mut self,
+        request: Uuid,
+        directory: String,
+        name: Option<String>,
+    ) -> Result<Space> {
+        let intent = serde_json::to_string(&("open_project", &directory, &name))?;
+        let tx = self.db.transaction()?;
+        if let Some(result) = receipts::prior(&tx, request, &intent)? {
+            return Ok(result);
+        }
+        let existing = if name.is_none() {
+            tx.query_row(
+                "SELECT s.id,s.name FROM folders f JOIN spaces s ON s.id=f.space
+                 WHERE f.directory=?1 AND s.id!=(SELECT main FROM profile) ORDER BY s.id LIMIT 1",
+                [&directory],
+                |r| {
+                    Ok(Space {
+                        id: r.get(0)?,
+                        name: r.get(1)?,
+                    })
+                },
+            )
+            .optional()?
+        } else {
+            None
+        };
+        let space = match existing {
+            Some(space) => space,
+            None => create(
+                &tx,
+                request,
+                name.unwrap_or_else(|| FIRST_SPACE.into()),
+                Some(&directory),
+            )?,
+        };
+        receipts::receipt(&tx, request, &intent, &space)?;
         tx.commit()?;
         Ok(space)
     }

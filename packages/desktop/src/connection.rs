@@ -58,6 +58,7 @@ impl State {
                 messages: vec![],
                 tasks: vec![],
                 names: vec![],
+                spaces: vec![],
                 entries: vec![],
                 space: Space {
                     id: 0,

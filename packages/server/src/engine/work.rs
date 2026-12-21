@@ -36,7 +36,8 @@ pub(crate) fn page(db: &mut Connection, space: i64, input: Read) -> Result<Page>
         .then(|| tasks::list(&tx, space, false))
         .transpose()?;
     let folder = spaces::folder(&tx, space)?;
-    let needs_you = automations::needs_you(&tx)?;
+    let needs_you = automations::needs_you(&tx, space)?;
+    let listed = spaces::listed(&tx, space)?;
     tx.commit()?;
 
     let mut reuse = Vec::new();
@@ -76,6 +77,7 @@ pub(crate) fn page(db: &mut Connection, space: i64, input: Read) -> Result<Page>
         reuse,
         folder,
         needs_you,
+        spaces: listed,
     })
 }
 

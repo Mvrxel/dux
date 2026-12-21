@@ -164,7 +164,7 @@ fn a_queued_launch_survives_a_restart_and_starts_once() {
     assert!(e.ready().expect("no repeated model call").is_none());
     let task = e.tasks(space).expect("tasks").remove(0);
     assert_eq!(task.state, TaskState::Blocked);
-    let waiting = needs_you(&e.db).expect("attention");
+    let waiting = needs_you(&e.db, space).expect("attention");
     assert_eq!(waiting.len(), 1);
     assert_eq!(waiting.first().expect("one").task, Some(task.id));
     assert_eq!(task.workers, [job.id]);

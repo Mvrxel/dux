@@ -1,3 +1,4 @@
+mod folders;
 mod replies;
 mod work;
 
@@ -16,6 +17,7 @@ fn page(id: i64) -> SpaceSnapshot {
             name: format!("space-{id}"),
         },
         names: vec!["space-1".into(), "space-2".into()],
+        spaces: vec![],
         entries: vec![],
         focus: None,
         previous: None,
@@ -32,6 +34,7 @@ fn connected() -> (State, mpsc::Receiver<Command>) {
         commands,
         models: mpsc::sync_channel(1).0,
         inspect: mpsc::sync_channel(1).0,
+        folders: mpsc::sync_channel(1).0,
         events: mpsc::sync_channel(1).1,
     });
     (state, queue)

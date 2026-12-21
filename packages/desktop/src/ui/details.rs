@@ -6,17 +6,6 @@ impl Palette {
     /// Where this space works. Requests already running keep the folder they started in.
     fn folder(&self, s: &State, projects: &[dux_protocol::Space]) -> El {
         let space = s.page.space.id;
-        let choose = move |s: &mut State, _: &mut Tx| {
-            let path = s.project_path.text.trim().to_owned();
-            if !path.is_empty() {
-                s.post(Command::Folder(space, Some(path.into())));
-            }
-        };
-        let hint = match (&s.page.folder, s.connection.active()) {
-            (Some(_), _) => "Choose another folder",
-            (None, Some(_)) => "Folder on server",
-            (None, None) => "Full folder path",
-        };
         let mut card = col().w_full().gap(8.0).child(self.label("Folder"));
         if let Some(folder) = &s.page.folder {
             card = card.child(
@@ -48,33 +37,18 @@ impl Palette {
             );
         }
         card = card.child(
-            row()
-                .w_full()
-                .center_y()
-                .gap(6.0)
-                .child(
-                    self.field().child(
-                        text_input(&s.project_path, LABEL)
-                            .key("project-path")
-                            .label("Folder for this space")
-                            .placeholder(hint, self.muted)
-                            .color(self.ink)
-                            .min_w(0.0)
-                            .grow(1.0)
-                            .on_edit(|s: &mut State| &mut s.project_path)
-                            .on_submit(choose),
-                    ),
-                )
-                .child(
-                    self.button("attach-project", "Use this folder")
-                        .fill(self.surface)
-                        .border(1.0, self.edge)
-                        .h(34.0)
-                        .px(12.0)
-                        .child(self.label("Use"))
-                        .disabled(s.pending || s.project_path.text.trim().is_empty())
-                        .on_press(choose),
-                ),
+            self.button("choose-folder", "Choose a folder")
+                .fill(self.surface)
+                .border(1.0, self.edge)
+                .h(34.0)
+                .px(12.0)
+                .child(self.label(if s.page.folder.is_some() {
+                    "Choose another folder…"
+                } else {
+                    "Choose a folder…"
+                }))
+                .disabled(s.pending)
+                .on_press(move |s: &mut State, tx: &mut Tx| s.browse(Goal::Space(space), tx)),
         );
         if let Some(error) = &s.error {
             card = card.child(self.warning(error));

@@ -73,23 +73,15 @@ async fn automations(
         .map(|reference| automation::title(reference))
         .collect::<std::collections::BTreeSet<_>>();
     let items = [
-        (
-            "scripts",
-            "Scripts",
-            scripts.into_iter().collect::<Vec<_>>(),
-        ),
-        (
-            "skills",
-            "Skills",
-            skills.iter().map(|s| automation::title(&s.name)).collect(),
-        ),
+        ("scripts", "Scripts", scripts.len(), "saved"),
+        ("skills", "Skills", skills.len(), "available"),
     ]
     .into_iter()
-    .filter(|(.., names)| !names.is_empty())
-    .map(|(key, title, names)| automation::Item {
+    .filter(|(_, _, count, _)| *count > 0)
+    .map(|(key, title, count, state)| automation::Item {
         key: key.into(),
         title: title.into(),
-        detail: names.join(", "),
+        detail: format!("{count} {state}"),
         ..automation::Item::default()
     })
     .collect::<Vec<_>>();

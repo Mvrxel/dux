@@ -513,19 +513,21 @@ fn when(cron: &str) -> String {
     format!("{days} at {hour:02}:{at:02}")
 }
 
-/// Work in any Space that stopped for the user, newest first.
-pub(super) fn needs_you(db: &Connection) -> Result<Vec<NeedsYou>> {
+/// Work that stopped for the user in any Space reachable from this one, grouped by Space.
+pub(super) fn needs_you(db: &Connection, space: i64) -> Result<Vec<NeedsYou>> {
     Ok(db
         .prepare(
-            "SELECT s.id,s.name,t.goal,coalesce(t.summary,'Paused'),t.id,NULL FROM tasks t
+            "SELECT s.id,s.name,t.goal,coalesce(t.summary,'Paused'),t.id AS task,NULL FROM tasks t
                 JOIN spaces s ON s.id=t.space WHERE t.state='blocked'
+                AND s.directory IS (SELECT directory FROM spaces WHERE id=?1)
              UNION ALL
              SELECT s.id,s.name,r.task,'Waiting for your decision',NULL,r.id
                 FROM runs r INDEXED BY approvals CROSS JOIN space_runs o ON o.run_id=r.id
                 JOIN spaces s ON s.id=o.space_id WHERE r.state='awaiting_approval'
-             LIMIT 32",
+                AND s.directory IS (SELECT directory FROM spaces WHERE id=?1)
+             ORDER BY 1 LIMIT 32",
         )?
-        .query_map([], |r| {
+        .query_map([space], |r| {
             Ok(NeedsYou {
                 space: Space {
                     id: r.get(0)?,
