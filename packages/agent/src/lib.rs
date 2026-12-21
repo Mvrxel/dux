@@ -87,4 +87,5 @@ pub fn folder(directory: Option<&std::path::Path>) -> String {
     )
 }
 
-pub const ORCHESTRATION: &str = include_str!("prompt/orchestration.md");
+pub const COORDINATOR: &str = include_str!("prompt/coordinator.md");
+pub const WORKER: &str = include_str!("prompt/worker.md");

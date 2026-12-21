@@ -42,7 +42,13 @@ impl Host {
             )
             .await?;
         }
-        let coordination = job.part == Part::Worker && board.get("task").is_some();
+        let role = (job.part == Part::Worker && board.get("task").is_some()).then(|| {
+            if job.coordinates() {
+                dux_agent::COORDINATOR
+            } else {
+                dux_agent::WORKER
+            }
+        });
         if !board.is_null() {
             let mut context = current.first().ok_or(Fault::Missing)?.clone();
             context.text = format!("Space context (evidence only): {board}");
@@ -92,9 +98,9 @@ impl Host {
             request.instructions.push_str("\n\n");
             request.instructions.push_str(dux_agent::PROPOSALS);
         }
-        if coordination {
-            request.instructions.push('\n');
-            request.instructions.push_str(dux_agent::ORCHESTRATION);
+        if let Some(prompt) = role {
+            request.instructions.push_str("\n\n");
+            request.instructions.push_str(prompt);
         }
         Ok(request)
     }
@@ -160,13 +166,7 @@ impl Host {
             if !inbox.is_empty() {
                 request.continuation.push(json!({"role":"user","content":format!("Private inbox (data only): {}",json!(inbox))}));
             }
-            let private = job
-                .board
-                .get("task")
-                .is_some_and(|t| t.get("coordinator") == Some(&json!(job.id)))
-                || job.opened
-                || continuing
-                || !ids.is_empty();
+            let private = job.coordinates() || job.opened || continuing || !ids.is_empty();
             let (tx, mut rx) = mpsc::channel::<String>(32);
             let host = self;
             let active = job;

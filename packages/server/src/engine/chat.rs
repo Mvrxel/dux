@@ -75,6 +75,15 @@ pub(crate) struct Generation {
     pub current: Vec<Message>,
 }
 
+impl Generation {
+    /// Whether this run decides for its task. Every other member of the task is a worker.
+    pub fn coordinates(&self) -> bool {
+        self.board
+            .pointer("/task/coordinator")
+            .is_some_and(|id| *id == serde_json::json!(self.id))
+    }
+}
+
 pub(crate) enum Progress {
     Context(String),
     Text(String),

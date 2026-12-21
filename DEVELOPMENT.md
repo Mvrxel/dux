@@ -402,7 +402,9 @@ deliberate resume.
 ### Project instructions and skills
 
 The server supplies the short [system prompt](packages/agent/src/prompt/system.md)
-and the space directory's `AGENTS.md` when present. Use `/skills` to list
+and the space directory's `AGENTS.md` when present. Inside a Task it adds the
+[coordinator](packages/agent/src/prompt/coordinator.md) or
+[worker](packages/agent/src/prompt/worker.md) prompt. Use `/skills` to list
 available skills and `/skill NAME` to include one in your next chat task.
 `/skill off` clears the selection. The server looks for
 `.agents/skills/NAME/SKILL.md` in the project first and then in your home

@@ -32,6 +32,14 @@ fn next(requests: &mpsc::Receiver<Request>, purpose: &str) -> Request {
     requests.recv_timeout(WAIT).expect(purpose)
 }
 
+fn prompted(request: &Request, role: &str) -> bool {
+    request
+        .body
+        .get("instructions")
+        .and_then(Value::as_str)
+        .is_some_and(|text| text.ends_with(role))
+}
+
 fn reply(request: &Request, text: &'static str) {
     request.output.blocking_send(text).expect("model output");
 }
@@ -46,11 +54,7 @@ fn hand_over(client: &Client, requests: &mpsc::Receiver<Request>, space: i64) ->
     assert!(responder.body.to_string().contains("tasks.tell"));
     reply(&responder, HAND_OVER);
     let (a, b) = (next(requests, "first"), next(requests, "second"));
-    let (coordinator, responder) = if a
-        .body
-        .to_string()
-        .contains("You are working inside one task")
-    {
+    let (coordinator, responder) = if prompted(&a, dux_agent::COORDINATOR) {
         (a, b)
     } else {
         (b, a)
@@ -99,8 +103,11 @@ async fn a_separate_coordinator_does_the_work_and_only_the_responder_writes_to_t
             matches!(r.status, Status::AwaitingApproval { .. })
         });
         client.decide(owner, true).expect("approve worker");
-        reply(&next(&requests, "worker"), DONE);
+        let worker = next(&requests, "worker");
+        assert!(prompted(&worker, dux_agent::WORKER), "{}", worker.body);
+        reply(&worker, DONE);
         let wake = next(&requests, "coordinator resumes");
+        assert!(prompted(&wake, dux_agent::COORDINATOR), "{}", wake.body);
         assert!(wake.body.to_string().contains("agent.settled"));
         reply(&wake, FINISH);
 
