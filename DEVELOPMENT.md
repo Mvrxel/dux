@@ -40,10 +40,20 @@ the folder's `AGENTS.md`, edits files and runs commands there. Without a folder,
 a Space has no file or shell access. Changing the folder applies to new requests.
 Work already in progress, including its helpers, stays in the folder where it began.
 
-dux runs in **Auto** by default. It edits files, runs commands and starts helpers
-without asking. Commands use your OS account, so they can reach files outside
-the folder and use the network. To decide on each one, choose **Ask** in
-**Settings** or run `dux mode ask`. The change also covers work in progress.
+Commands use your OS account, so they can reach files outside the folder and use
+the network. Choose in **Settings** or with `dux mode` when dux asks you first:
+
+- **Auto** (`auto`) is the default. Edits to visible files in the folder,
+  commands that only look at it, such as `ls` or `git status`, and new helpers
+  run right away. A model checks every other command and lasting change first.
+  dux asks you when that check finds planted instructions, possible harm or
+  something hard to undo that you did not ask for.
+- **Ask** (`ask`) asks before each edit, command and helper.
+- **Full access** (`full`) runs everything without a check.
+
+A new choice also covers work in progress. The check can miss something. It does
+not contain a command the way a sandbox would, so choose **Ask** for a folder you
+do not trust.
 
 ### Follow the work
 
@@ -515,8 +525,19 @@ to 12 model steps and 16 top-level calls.
   the exact command and the repository code it invokes before approving.
 - Operations requested by JavaScript that patch files, run shell commands,
   manage schedules or start or steer agents require a fresh decision in **Ask**
-  mode. In **Auto**, the default, they run immediately.
-  Approvals are single-use. Cancelling or steering a model attempt retires
+  mode. In **Full access** they run immediately.
+- In **Auto**, the default, fixed rules in
+  [review.rs](packages/agent/src/review.rs) admit routine effects. For others the
+  server asks the run's model, at low effort, about the exact operation. It sends
+  your own messages, and separately what the run has read, written and run. A clear
+  answer starts the effect. A concern or an unusable answer is checked once more,
+  and without a clear answer the run waits for you with the reason. The server
+  reads the attempt and the mode again after a check. Each check uses model
+  credits and counts towards the reported tokens. Scripts you start yourself run
+  without a check. Scripts started by a schedule, hook or workflow are checked.
+- Codex helpers run in Codex's own read-only sandbox. dux does not see their
+  commands.
+- Approvals are single-use. Cancelling or steering a model attempt retires
   its pending decision. A restart interrupts active attempts and preserves
   uncertain effects for inspection. Check the workspace before rerunning.
   Direct scripts can be cancelled and run again explicitly with new input.
@@ -610,7 +631,7 @@ commands. The live protocol and work cursors stay the same.
 | --- | --- |
 | `GET /profile` | Server ID, profile generation, Main ID, features, model and account state. |
 | `PUT /profile/model` | Set the model for future personal turns with `{"model":"MODEL"}`. |
-| `PUT /profile/approvals` | Choose `{"approvals":"auto"}` or `"ask"`. Read the current value from `GET /profile`. |
+| `PUT /profile/approvals` | Choose `{"approvals":"auto"}`, `"ask"` or `"full"`. Read the current value from `GET /profile`. |
 | `PUT /spaces/{space}/folder` | Set the folder for new requests with `{"directory":"/path"}`, or `null` to remove it. |
 | `GET /spaces/{space}/runs/{id}` | One run and its recent activity, including helpers. |
 | `POST /spaces` | Send a UUID `request_id` and `name` to create a personal Space. |
