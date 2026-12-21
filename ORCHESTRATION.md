@@ -71,7 +71,7 @@ server resumes it with their results, and its answer quotes the original request
 A helper that finds every slot taken waits up to two minutes. Only the
 model's own text answers a conversation, so `tasks.complete`, `tasks.fail`,
 `tasks.block`, `tasks.report` and `chat.reply` are absent there. Schedules, workflows, hooks and
-check watches need a project Space.
+check watches need a folder.
 
 In **Ask** mode, a Space without a folder also has `projects.list` and
 `tasks.propose`. A proposal parks the run and releases
@@ -216,6 +216,35 @@ reference, step states and run IDs. Script-only launches need no model.
 In a coordinator, `await workflows.run("checks@1", input)` starts one plan
 inside the current Task. Use `return tasks.wait()` to join it.
 
+## Repeat work
+
+A Space with a folder can start a saved workflow on a schedule or after an event.
+Main and other conversations support this too.
+
+```js
+await schedules.create({ workflow: "checks@1", cron: "0 2 * * *", timezone: "Europe/Warsaw" })
+await hooks.on({ event: "check.finished", outcome: "failed", workflow: "triage@1", scope: "space" })
+```
+
+The server stores the cause of a launch with the change that observed it. Each
+cause starts one task, even after a restart, a repeated webhook or a second tick.
+Launches from one schedule or trigger run one after another. The steps use the
+folder that the Space had at the start and the model chosen for the profile.
+
+- The conversation leaves out the request itself. A result follows `notify`, which
+  is `on_failure` unless you choose `always` or `never`. A trigger always reports.
+- The workflow receives `input.event`. A `check.finished` trigger with
+  `scope: "space"` reacts to every signed result, also when no task waits for it.
+- Work started by a trigger starts no other trigger. One trigger starts at most 12
+  tasks an hour and keeps up to 16 waiting.
+- `outcome` narrows `check.finished` to `passed` or `failed`, and `agent.settled`
+  to `completed`, `failed` or `cancelled`.
+
+To show a new kind of automation, add its section to `Engine::automations`. Each
+item has a title, one line in plain words and the latest outcome. Interfaces show
+unknown sections without changes. Describe each new operation in
+[operation.rs](packages/protocol/src/operation.rs). A test fails when one is missing.
+
 ## Client API
 
 Use the authenticated profile API under `/v1/spaces/{space}`. The Rust
@@ -233,6 +262,7 @@ Use the authenticated profile API under `/v1/spaces/{space}`. The Rust
 | `GET /workflows`, `GET /workflows/{ref}` | Version references or a definition |
 | `POST /workflows` | Send `request_id` and `definition` to get an immutable reference |
 | `POST /workflows/{ref}/runs` | Send `request_id`, optional `input`, `notify` and `model` to start a Task |
+| `GET /automations` | Workflows, schedules, triggers and reusable parts, described for people |
 | `GET /capabilities` | Operations, hook grants and delivery policies |
 
 Repeat a dropped request with the original ID and input. Reusing an ID with

@@ -10,6 +10,7 @@ use std::fmt;
 pub const PERSONAL: &str = include_str!("prompt/personal.md");
 pub const PROPOSALS: &str = include_str!("prompt/proposals.md");
 pub const RESPOND: &str = include_str!("prompt/respond.md");
+pub const AUTOMATIONS: &str = include_str!("prompt/automations.md");
 pub const ANNOUNCE: &str = include_str!("prompt/announce.md");
 pub const CODE: &str = concat!(
     include_str!("prompt/files.md"),

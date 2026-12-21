@@ -380,5 +380,6 @@ pub(in crate::engine) fn terminal(
         json!({"summary":summary}),
     )?;
     db.execute("DELETE FROM hooks WHERE task=?1", [id])?;
+    db.execute("DELETE FROM triggers WHERE task=?1", [id])?;
     Ok(())
 }

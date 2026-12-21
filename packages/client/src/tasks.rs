@@ -76,6 +76,10 @@ impl Tasks<'_> {
     pub fn capabilities(&self) -> Result<serde_json::Value> {
         self.client.get_json(&self.path("capabilities"))
     }
+    pub fn automations(&self) -> Result<dux_protocol::Automations> {
+        self.client.get_json(&self.path("automations"))
+    }
+
     pub fn workflows(&self) -> Result<Vec<String>> {
         self.client.get_json(&self.path("workflows"))
     }

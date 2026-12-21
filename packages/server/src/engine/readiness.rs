@@ -121,6 +121,7 @@ impl Engine {
                 Some(execute),
             );
         }
+        self.launch_queued()?;
         self.ready_step()
     }
 

@@ -1,4 +1,6 @@
-use super::{Engine, Fault, Result, code::Scope, parse_uuid, reports, tasks, transcript};
+use super::{
+    Engine, Fault, Result, automations, code::Scope, parse_uuid, reports, tasks, transcript,
+};
 use dux_protocol::{HistoryPage, Run, RunId, Status, TaskEvent};
 use dux_workflows::orchestration::{Continuation, Settlement, settle as continuation};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -43,6 +45,7 @@ pub(super) fn emit(
         ],
     )?;
     db.execute("INSERT INTO deliveries(event,consumer,script,allowed) SELECT ?1,id,script,allowed FROM hooks WHERE event=?2 AND space=?3 AND (task IS NULL OR task=?4)",params![id.to_string(),kind,space_id,task])?;
+    automations::observe(db, &event)?;
     if kind == "agent.settled" {
         db.execute(
             "INSERT INTO deliveries(event,consumer) VALUES(?1,'plugins')",

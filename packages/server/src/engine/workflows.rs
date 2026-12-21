@@ -131,7 +131,8 @@ pub(super) fn step_input(db: &Connection, task: i64, run: RunId) -> Result<Value
     arguments(db, task, &serde_json::from_str(&spec)?)
 }
 
-fn anchor(db: &Connection, space: i64, goal: &str, model: &str) -> Result<Uuid> {
+/// Creates the message a workflow task answers. Automatic work keeps it out of the conversation.
+fn anchor(db: &Connection, space: i64, goal: &str, model: &str, automatic: bool) -> Result<Uuid> {
     let id = RunId(db.query_row("SELECT coalesce(max(id),0)+1 FROM runs", [], |r| r.get(0))?);
     let origin = Uuid::new_v4();
     let message = Message {
@@ -166,10 +167,114 @@ fn anchor(db: &Connection, space: i64, goal: &str, model: &str) -> Result<Uuid> 
         ],
     )?;
     db.execute("INSERT INTO space_runs VALUES(?1,?2)", params![id.0, space])?;
-    topics::part(db, space, &message, origin)?;
-    spaces::record(db, &run, ActivityKind::Started, "You", goal, None)?;
+    spaces::pin_folder(db, space, id, None)?;
+    if automatic {
+        topics::quiet(db, space, &message)?;
+        db.execute("INSERT INTO code_runs(run_id,visible) VALUES(?1,0)", [id.0])?;
+    } else {
+        topics::part(db, space, &message, origin)?;
+    }
+    let actor = if automatic { "dux" } else { "You" };
+    spaces::record(db, &run, ActivityKind::Started, actor, goal, None)?;
     Ok(origin)
 }
+/// Checks what a launch supplies and returns its model, which only agent steps need.
+fn validate<'a>(def: &Definition, input: &'a Launch) -> Result<&'a str> {
+    let model = input.model.as_deref().unwrap_or("");
+    if model == "external:codex"
+        || model.len() > 128
+        || !model
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_:./".contains(&b))
+        || (model.is_empty()
+            && def.steps.iter().any(|s| {
+                s.agent
+                    .as_ref()
+                    .is_some_and(|a| a.harness.as_deref() != Some("codex"))
+            }))
+    {
+        return Err(Fault::Invalid("Supply a model for agent steps"));
+    }
+    if input.input.to_string().len() > 8192 {
+        return Err(Fault::Invalid("Workflow input exceeds 8 KiB"));
+    }
+    Ok(model)
+}
+
+/// Attaches the steps of a workflow to its task.
+fn install(
+    db: &Connection,
+    task: i64,
+    reference: &str,
+    def: Definition,
+    input: &Launch,
+    run: Option<RunId>,
+) -> Result<()> {
+    if db.execute("UPDATE tasks SET workflow=?2,input=?3,state=CASE WHEN direct THEN 'waiting' ELSE state END,
+        turns=CASE WHEN direct THEN 0 ELSE max(turns,3) END WHERE id=?1 AND workflow IS NULL",params![task,reference,input.input.to_string()])?==0{return Err(Fault::Conflict("Task already owns a workflow"))}
+    for step in def.steps {
+        db.execute(
+            "INSERT INTO steps(task,name,spec) VALUES(?1,?2,?3)",
+            params![task, step.id, serde_json::to_string(&step)?],
+        )?;
+    }
+    events::emit(
+        db,
+        task,
+        "workflow.started",
+        "server",
+        run,
+        json!({"reference":reference}),
+    )?;
+    Ok(())
+}
+
+/// Starts a workflow that a schedule or an event asked for, in the caller's transaction.
+pub(super) fn automatic(
+    db: &Connection,
+    space: i64,
+    reference: &str,
+    def: Definition,
+    input: &Launch,
+) -> Result<i64> {
+    let model = validate(&def, input)?;
+    let goal = format!("Run {reference}");
+    let origin = anchor(db, space, &goal, model, true)?;
+    let task = tasks::insert(db, space, origin, &goal, model, input.notify, None)?;
+    // A topic for every occurrence would bury the ones people talk about.
+    let topics = db
+        .prepare("DELETE FROM links WHERE task=?1 RETURNING topic")?
+        .query_map([task], |r| r.get::<_, i64>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for topic in topics {
+        db.execute("DELETE FROM topics WHERE id=?1", [topic])?;
+    }
+    install(db, task, reference, def, input, None)?;
+    Ok(task)
+}
+
+/// What a finished workflow has to say: the error of a failed step, or the results nobody consumed.
+fn findings(db: &Connection, task: i64, failed: bool) -> Result<Vec<String>> {
+    let sql = if failed {
+        "SELECT s.name,coalesce(r.snapshot->>'$.chat.error','') FROM steps s LEFT JOIN runs r ON r.id=s.run
+         WHERE s.task=?1 AND s.state='failed' ORDER BY s.rowid LIMIT 4"
+    } else {
+        "SELECT s.name,coalesce(s.output,'') FROM steps s WHERE s.task=?1 AND NOT EXISTS(
+            SELECT 1 FROM steps n, json_each(n.spec,'$.needs') d WHERE n.task=s.task AND d.value=s.name)
+         ORDER BY s.rowid LIMIT 4"
+    };
+    db.prepare(sql)?
+        .query_map([task], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?
+        .map(|row| {
+            let (step, text) = row?;
+            let text: String = text.chars().take(1500).collect();
+            Ok(format!("{step}: {text}"))
+        })
+        .collect()
+}
+
 pub(super) fn notify(db: &Connection, task: i64, failed: bool, summary: &str) -> Result<()> {
     let (space, run): (i64, i64) = db.query_row(
         "SELECT t.space,p.run FROM tasks t JOIN parts p ON p.id=t.origin WHERE t.id=?1",
@@ -178,12 +283,21 @@ pub(super) fn notify(db: &Connection, task: i64, failed: bool, summary: &str) ->
     )?;
     let task = tasks::view(db, space, task, false)?;
     if task.notify == Notification::Always || (failed && task.notify != Notification::Never) {
+        let mut text = vec![summary.to_string()];
+        let model: String =
+            db.query_row("SELECT model FROM tasks WHERE id=?1", [task.id], |r| {
+                r.get(0)
+            })?;
+        // Raw results need a model to word them.
+        if !model.is_empty() {
+            text.extend(findings(db, task.id, failed)?);
+        }
         reports::file(
             db,
             task.id,
             RunId(run),
             if failed { "failure" } else { "result" },
-            vec![summary.to_string()],
+            text,
         )?;
     }
     Ok(())
@@ -191,7 +305,7 @@ pub(super) fn notify(db: &Connection, task: i64, failed: bool, summary: &str) ->
 
 impl Engine {
     pub(crate) fn workflows(&self, space: i64) -> Result<Vec<String>> {
-        spaces::directory(&self.db, space)?;
+        spaces::project(&self.db, space)?;
         Ok(self.db.prepare("SELECT name||'@'||version FROM definitions WHERE space=?1 ORDER BY rowid DESC LIMIT 128")?.query_map([space],|r|r.get(0))?.collect::<rusqlite::Result<_>>()?)
     }
     pub(crate) fn workflow(&self, space: i64, reference: &str) -> Result<Definition> {
@@ -207,7 +321,7 @@ impl Engine {
         Ok(serde_json::from_str(&definition)?)
     }
     pub(crate) fn save_workflow(&mut self, space: i64, save: SaveWorkflow) -> Result<String> {
-        spaces::directory(&self.db, space)?;
+        spaces::project(&self.db, space)?;
         let intent = serde_json::to_string(&(space, "save", &save))?;
         if let Some(result) = prior(&self.db, save.request_id, &intent)? {
             return Ok(result);
@@ -279,24 +393,7 @@ impl Engine {
         if let Some(result) = prior::<Task>(&self.db, input.request_id, &intent)? {
             return self.task(space, result.id);
         }
-        let model = input.model.as_deref().unwrap_or("");
-        if model == "external:codex"
-            || model.len() > 128
-            || !model
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"-_:./".contains(&b))
-            || (model.is_empty()
-                && def.steps.iter().any(|s| {
-                    s.agent
-                        .as_ref()
-                        .is_some_and(|a| a.harness.as_deref() != Some("codex"))
-                }))
-        {
-            return Err(Fault::Invalid("Supply a model for agent steps"));
-        }
-        if input.input.to_string().len() > 8192 {
-            return Err(Fault::Invalid("Workflow input exceeds 8 KiB"));
-        }
+        let model = validate(&def, &input)?;
         if let Some(s) = scope {
             self.active(s)?;
         }
@@ -305,25 +402,10 @@ impl Engine {
             tasks::owner(&tx, scope.run)?
         } else {
             let goal = format!("Run {reference}");
-            let origin = anchor(&tx, space, &goal, model)?;
+            let origin = anchor(&tx, space, &goal, model, false)?;
             tasks::insert(&tx, space, origin, &goal, model, input.notify, None)?
         };
-        if tx.execute("UPDATE tasks SET workflow=?2,input=?3,state=CASE WHEN direct THEN 'waiting' ELSE state END,
-            turns=CASE WHEN direct THEN 0 ELSE max(turns,3) END WHERE id=?1 AND workflow IS NULL",params![task,reference,input.input.to_string()])?==0{return Err(Fault::Conflict("Task already owns a workflow"))}
-        for step in def.steps {
-            tx.execute(
-                "INSERT INTO steps(task,name,spec) VALUES(?1,?2,?3)",
-                params![task, step.id, serde_json::to_string(&step)?],
-            )?;
-        }
-        events::emit(
-            &tx,
-            task,
-            "workflow.started",
-            "server",
-            scope.map(|s| s.run),
-            json!({"reference":reference}),
-        )?;
+        install(&tx, task, &reference, def, &input, scope.map(|s| s.run))?;
         let result = tasks::view(&tx, space, task, true)?;
         receipt(&tx, input.request_id, &intent, &result)?;
         tx.commit()?;

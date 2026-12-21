@@ -1,6 +1,9 @@
 pub mod approval;
+pub mod automation;
+pub use automation::{Automations, NeedsYou};
 pub mod device;
 pub mod live;
+pub mod operation;
 pub mod turn;
 pub use turn::{AccountState, Approvals, Folder, PersonalSpace, Profile, Receipt, Turn};
 mod project;
@@ -252,6 +255,8 @@ pub struct SpaceSnapshot {
     pub space: Space,
     #[serde(default)]
     pub folder: Option<String>,
+    #[serde(default)]
+    pub needs_you: Vec<NeedsYou>,
     pub names: Vec<String>,
     /// The same spaces with their folders, so a client can group them by project.
     #[serde(default)]

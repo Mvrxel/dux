@@ -19,6 +19,10 @@ impl Engine {
             .ok_or(Fault::Conflict("Choose a folder for this space first"))
     }
 
+    pub(crate) fn current_folder(&self, space: i64) -> Result<Option<std::path::PathBuf>> {
+        Ok(spaces::folder(&self.db, space)?.map(Into::into))
+    }
+
     pub(crate) fn directory(&self, space: i64) -> Result<std::path::PathBuf> {
         Ok(spaces::directory(&self.db, space)?.into())
     }
@@ -327,7 +331,15 @@ pub(super) fn insert(
         None => None,
         Some(origin) => match (&origin.link, origin.parent) {
             (_, Some(parent)) => Some(parent),
-            (Some(Link::Owner(task) | Link::Step(task, _)), _) => tasks::first_owner(db, *task)?,
+            (Some(Link::Owner(task) | Link::Step(task, _)), _) => Some(tasks::asked_by(db, *task)?),
+            (Some(Link::Followup(delivery)), _) => {
+                let task = db.query_row(
+                    "SELECT task FROM deliveries d JOIN task_events e ON d.event=e.id WHERE d.rowid=?1",
+                    [delivery],
+                    |r| r.get(0),
+                )?;
+                Some(tasks::asked_by(db, task)?)
+            }
             _ => None,
         },
     };
