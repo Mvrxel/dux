@@ -20,6 +20,8 @@ pub struct Context<'a> {
 pub enum Tools {
     Project,
     Personal,
+    /// Reads a project and hands work over, without effects of its own.
+    Respond,
     None,
 }
 
@@ -27,6 +29,7 @@ impl Tools {
     pub fn code(self) -> Option<(&'static str, &'static str)> {
         match self {
             Self::Project => Some(("Run code in the project.", crate::CODE)),
+            Self::Respond => Some(("Read the project and hand work over.", crate::RESPOND)),
             Self::Personal => Some((
                 "Use available operations in the current space.",
                 "Write a JavaScript function body with await and return. Use api() to list available operations. Read only the relevant messages. Return data to the model, then answer the user in normal assistant text.",
@@ -52,6 +55,8 @@ fn cost(messages: &[Message]) -> usize {
 pub(super) fn build(ctx: Context<'_>, tools: Tools) -> Result<ModelRequest, Error> {
     let system = if tools == Tools::Personal {
         crate::PERSONAL
+    } else if tools == Tools::None {
+        crate::ANNOUNCE
     } else {
         SYSTEM
     };

@@ -242,3 +242,60 @@ async fn ask_mode_stops_an_effect_in_a_conversation_until_it_is_allowed() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn a_correction_reaches_running_work_and_a_silent_stop_is_reported() {
+    const SPAWN: &str = r#"data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"custom_tool_call","name":"code","namespace":"dux","status":"completed","call_id":"split","input":"await agent.spawn({task:'Check Safari'}); return tasks.wait()"}]}}
+
+"#;
+    const TELL: &str = r#"data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"custom_tool_call","name":"code","namespace":"dux","status":"completed","call_id":"tell","input":"const [task]=await tasks.list(); await tasks.tell(task.id,'Include Firefox'); return 'passed on'"}]}}
+
+"#;
+    fixture(|home, requests| {
+        let client = Client::discover(home).expect("connect");
+        let main = main_space(&client);
+        let first = client.turn(main, &Turn::new("Check login")).expect("send");
+        let start = requests.recv_timeout(WAIT).expect("coordinator");
+        start.output.blocking_send(SPAWN).expect("delegate");
+        let _worker = requests.recv_timeout(WAIT).expect("helper");
+        settled(&client, main, TaskState::Waiting);
+
+        let second = client
+            .turn(main, &Turn::new("Firefox too please"))
+            .expect("correct it");
+        let correction = requests.recv_timeout(WAIT).expect("second answer");
+        correction.output.blocking_send(TELL).expect("pass it on");
+        let (answer, woken) = helper(&requests, "passed on");
+        answer.output.blocking_send(DONE).expect("answer");
+        wait(&client, second.run_id, |r| r.status == Status::Completed);
+        let body = woken.body.to_string();
+        assert!(
+            body.contains("Include Firefox") && body.contains("Firefox too please"),
+            "{body}"
+        );
+
+        // The coordinator's own run is private, so its failure needs a message of its own.
+        drop(woken);
+        settled(&client, main, TaskState::Blocked);
+        let report = requests.recv_timeout(WAIT).expect("report");
+        assert!(
+            report
+                .body
+                .to_string()
+                .contains("stopped before it was finished")
+        );
+        report.output.blocking_send(DONE).expect("word the report");
+        let start = Instant::now();
+        loop {
+            let page = client.space(main, None).expect("conversation");
+            let last = &page.messages.last().expect("message").message;
+            if last.reply_to == Some(first.message_id) {
+                assert_eq!(last.text, " world");
+                break;
+            }
+            assert!(start.elapsed() < WAIT, "missing report: {last:?}");
+            thread::sleep(Duration::from_millis(10));
+        }
+    })
+    .await;
+}

@@ -5,7 +5,10 @@ use super::{
 use crate::execution::{Output, Runner, message, plugins, process};
 use crate::{
     Fault,
-    engine::{chat::Command, code::Admission},
+    engine::{
+        chat::{Command, Part},
+        code::Admission,
+    },
     project,
 };
 use dux_codemode::Job;
@@ -232,7 +235,7 @@ impl Runner<'_> {
             Some(input) => format!("{} · {input}", request.task),
             None => request.task,
         };
-        if self.conversation {
+        if self.part == Part::Conversation {
             // Track the work even when the model skips tasks.create, so it can be followed.
             let axum::Json(()) = host
                 .change(move |e| {

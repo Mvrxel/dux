@@ -80,6 +80,16 @@ pub(super) fn validate(db: &Connection, space: i64, prompt: &Prompt) -> Result<(
     Ok(())
 }
 
+/// Links the messages of a run to the topics of a task it changed.
+pub(super) fn link(db: &Connection, task: i64, run: dux_protocol::RunId) -> Result<()> {
+    db.execute(
+        "INSERT OR IGNORE INTO links SELECT DISTINCT topic,p.id,?1 FROM
+                 links l JOIN parts p ON p.run=?2 WHERE l.task=?1",
+        params![task, run.0],
+    )?;
+    Ok(())
+}
+
 fn uuids(s: String) -> Result<Vec<Uuid>> {
     Ok(serde_json::from_str(&s)?)
 }
@@ -262,6 +272,9 @@ impl Engine {
 }
 
 pub(super) fn board(db: &Connection, space: i64, run: &Run) -> Result<Value> {
+    if let Some(reports) = super::reports::board(db, run.id)? {
+        return Ok(reports);
+    }
     if let Some(task) = tasks::membership(db, run.id)? {
         return tasks::context(db, space, task, run.id);
     }

@@ -1,4 +1,5 @@
 use super::Runner;
+use crate::engine::chat::Part;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy)]
@@ -37,6 +38,31 @@ use Access::{Approval, Local, Read};
 const CREDITS: &str = " · may use model credits";
 const COORDINATOR: &str = " · may use model credits and up to three coordinator turns";
 const SHELL: &str = " · runs as your OS user with filesystem and network access";
+
+/// What a project responder can do: read, answer, and hand work to a coordinator. Plugins stay
+/// available because they can only read project files.
+const RESPONDER: &[&str] = &[
+    "space.current",
+    "space.read",
+    "space.search",
+    "topics.list",
+    "topics.get",
+    "topics.remember",
+    "chat.reply",
+    "tasks.list",
+    "tasks.get",
+    "tasks.create",
+    "tasks.tell",
+    "workflows.list",
+    "workflows.get",
+    "fs.read",
+    "fs.glob",
+    "fs.search",
+    "skills.list",
+    "skills.load",
+    "scripts.list",
+    "schedules.list",
+];
 
 pub(super) struct Spec {
     pub(super) name: &'static str,
@@ -125,10 +151,16 @@ pub(super) const BUILTINS: &[Spec] = &[
         access: Local,
     },
     Spec {
-        name: "tasks.steer",
+        name: "tasks.tell",
         handler: Handler::Coordinate,
-        signature: "(id,text,{expectedRevision})",
-        access: Approval(CREDITS),
+        signature: "(id,text)",
+        access: Local,
+    },
+    Spec {
+        name: "tasks.report",
+        handler: Handler::Coordinate,
+        signature: "(parts)",
+        access: Local,
     },
     Spec {
         name: "tasks.wait",
@@ -315,21 +347,26 @@ pub(super) const BUILTINS: &[Spec] = &[
 impl Runner<'_> {
     pub(super) fn allowed(&self, name: &str) -> bool {
         let folder = self.workspace.is_some();
+        let builtin = BUILTINS.iter().any(|op| op.name == name);
+        let talks = self.part == Part::Conversation;
+        if matches!(name, "tasks.propose" | "projects.list") {
+            // One-off requests remain for a conversation that has no folder and must ask.
+            return talks && !folder && !self.auto;
+        }
+        if self.part == Part::Responder {
+            return RESPONDER.contains(&name) || !builtin;
+        }
         let (group, _) = name.split_once('.').unwrap_or((name, ""));
         match group {
-            // One-off requests remain for a conversation that has no folder and must ask.
-            "projects" => self.conversation && !folder && !self.auto,
-            _ if name == "tasks.propose" => self.conversation && !folder && !self.auto,
             "fs" | "shell" | "skills" | "scripts" => folder,
             // Their results post to a project timeline, which conversations do not have.
-            "schedules" | "workflows" | "hooks" | "checks" => !self.personal,
-            // The model answers a conversation in plain text and can only pause its work.
-            "chat" => !self.personal,
-            "tasks" if self.conversation => !matches!(
+            "schedules" | "workflows" | "hooks" | "checks" | "chat" => !self.personal,
+            // The model's own text answers a conversation, so it can only pause its work.
+            "tasks" if talks => !matches!(
                 name,
-                "tasks.complete" | "tasks.fail" | "tasks.block" | "tasks.steer"
+                "tasks.complete" | "tasks.fail" | "tasks.block" | "tasks.report"
             ),
-            _ => folder || BUILTINS.iter().any(|op| op.name == name),
+            _ => folder || builtin,
         }
     }
 

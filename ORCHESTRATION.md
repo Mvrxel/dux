@@ -1,9 +1,43 @@
 # Space orchestration
 
 A Space keeps one public conversation. A project Space also has a directory. A Run is one piece of
-execution. Promote a Run to a Task when an objective needs a coordinator,
-multiple workers, or a future result. Topics link decisions to public evidence.
+execution. A Task holds an objective that needs a coordinator, multiple workers,
+or a future result. Topics link decisions to public evidence.
 The server owns every transition and can keep working with all terminals closed.
+
+## Responder and coordinator
+
+In a project Space, the agent that talks to you never does the work, and the
+agent that does the work never talks to you.
+
+```
+You <-> Responder <-> Coordinator <-> Workers
+```
+
+- Each message starts a **responder**. It can read files, skills, messages and
+  task states to answer. It has no edits, commands or agents. It hands work over
+  with `tasks.create({goal})` and stays free for the next question.
+- The server starts a **coordinator** as a separate run. It receives the goal and
+  your original message, spawns workers and receives their results. It decides
+  what you should hear, but its text never reaches the chat.
+- `tasks.tell(id, note)` passes your words to a coordinator without stopping it
+  or asking for approval. It reads them before its next model call. If you wrote
+  while it was making a decision, the server sets the decision aside and gives it
+  one more turn. A blocked or waiting task wakes up.
+- A coordinator's `reply`, question, failure or `tasks.report(parts)` is saved as
+  a report. The server starts a responder without tools that words it for you.
+  Reports in one Space are announced one at a time, in order.
+
+A report is never lost. If the responder fails or the server restarts during the
+announcement, the server publishes the report as filed. The same path tells you
+when a task stops without a decision or needs more authorized turns. Starting a
+coordinator allows it one model turn. In Ask mode, delegating further needs
+approval.
+
+Tasks started by a script without a model publish their replies as written. In
+Main and personal Spaces one agent answers and coordinates its own helpers.
+`tasks.tell` works there too. If that work stops while you are not looking at
+it, the same report tells you.
 
 ## Personal turns
 
@@ -36,7 +70,7 @@ A model that starts a helper without a task gets one automatically. It can
 server resumes it with their results, and its answer quotes the original request.
 A helper that finds every slot taken waits up to two minutes. Only the
 model's own text answers a conversation, so `tasks.complete`, `tasks.fail`,
-`tasks.block` and `chat.reply` are absent there. Schedules, workflows, hooks and
+`tasks.block`, `tasks.report` and `chat.reply` are absent there. Schedules, workflows, hooks and
 check watches need a project Space.
 
 In **Ask** mode, a Space without a folder also has `projects.list` and
@@ -78,10 +112,10 @@ a clarification. Routing quality depends on the selected model.
 
 The model still sees one tool, `dux.code`. Its server-supplied operations are
 discoverable with `api()`. See the [declarations](packages/codemode/sdk/code.d.ts).
-Run the following inside a model turn.
+The responder starts the Task with `tasks.create({goal:"Fix login"})`. Its
+coordinator then runs the following.
 
 ```js
-await tasks.create({ goal: "Fix login", notify: "auto" })
 const fix = await agent.spawn({ task: "Fix the cookie path" })
 await agent.spawn({ task: "Check Safari", peers: [fix.id] })
 return tasks.wait()
@@ -103,6 +137,8 @@ return tasks.complete({
 ```
 
 `tasks.block({question})` asks the user for a required decision.
+`tasks.report("…")` shares news while the work continues, unless the update
+policy is `never` or `on_failure`.
 `tasks.fail({reason,reply})` records a failure. Return a directive from the
 outermost call. Plain chat can return `chat.reply(parts)`. One to three parts
 share a group ID and each has a separate message ID. The optional update

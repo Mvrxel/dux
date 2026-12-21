@@ -2,7 +2,7 @@
 
 use super::{MAX_ANSWER, Progress};
 use crate::engine::{
-    Engine, Fault, Result, code, events, live, save, schedule, spaces, tasks, topics,
+    Engine, Fault, Result, code, events, live, reports, save, schedule, spaces, tasks, topics,
 };
 use dux_protocol::{ActivityKind, Role, Run, RunId, Status};
 use rusqlite::{Connection, params};
@@ -102,7 +102,9 @@ impl Engine {
                         // A coordinator resumed by its helpers answers the original request.
                         answer.reply_to = Some(tasks::view(&tx, space, task, false)?.origin);
                         topics::part(&tx, space, answer, answer.id)?;
-                        if events::outstanding(&tx, task)?.0 {
+                        if tasks::unread(&tx, task)? {
+                            tasks::wake(&tx, task)?;
+                        } else if events::outstanding(&tx, task)?.0 {
                             tx.execute("UPDATE tasks SET turns=max(turns,1) WHERE id=?1", [task])?;
                             tasks::wait_for_work(&tx, id, task, None, None)?;
                         } else {
@@ -194,6 +196,7 @@ fn finish(db: &Connection, run: &Run) -> Result<()> {
         }
     }
     live::remove(db, run.id)?;
+    reports::settle(db, run)?;
     if run.status != Status::Queued {
         events::finished(db, run)?;
     }

@@ -43,7 +43,21 @@ impl Command {
     }
 }
 
+/// Decides what a run may do and who reads its text.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Part {
+    /// Answers the user in Main or another personal space, and runs its own helpers.
+    Conversation,
+    /// Answers a user message in a project and hands work to a coordinator.
+    Responder,
+    /// Words what a coordinator reported. It has no tools.
+    Announcer,
+    /// Coordinates or carries out work in private.
+    Worker,
+}
+
 pub(crate) struct Generation {
+    pub part: Part,
     pub space: i64,
     pub board: serde_json::Value,
     pub execute: Option<dux_protocol::Execute>,
@@ -54,8 +68,6 @@ pub(crate) struct Generation {
     pub opened: bool,
     /// The folder this run works in, fixed when the run was admitted.
     pub directory: Option<std::path::PathBuf>,
-    /// This run speaks to the user in Main or another space without a project.
-    pub conversation: bool,
     pub personal: bool,
     pub auto: bool,
     pub skills: Vec<String>,

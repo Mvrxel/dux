@@ -1,6 +1,6 @@
 //! Creates tasks and applies user or coordinator control: cancel, resume and steer.
 
-use super::{membership, view};
+use super::view;
 use crate::engine::{
     Engine, Fault, Result, code, events, live,
     receipts::{prior, receipt},
@@ -95,15 +95,17 @@ impl Engine {
             }
             return Err(Fault::Conflict("This run already belongs to a task"));
         }
+        if run.workflow == dux_protocol::workflow::CHAT
+            && spaces::project(&self.db, scope.space)?.is_some()
+        {
+            return self.delegate_task(&run, scope.space, &input);
+        }
         let chat = run.chat.as_mut().ok_or(Fault::Missing)?;
         if let Some(last) = chat.messages.last_mut() {
             last.text.clear();
         }
         let tx = self.db.transaction()?;
         save(&tx, &run)?;
-        if spaces::project(&tx, scope.space)?.is_some() {
-            live::remove(&tx, run.id)?;
-        }
         if tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM code_runs WHERE parent=?1)",
             [scope.run.0],
@@ -139,24 +141,44 @@ impl Engine {
         Ok(task)
     }
 
+    /// Creates a task for a separate coordinator, so the responder stays free to answer.
+    /// Repeating the goal for the same message returns the task it already started.
+    fn delegate_task(&mut self, run: &Run, space: i64, input: &Create) -> Result<Task> {
+        let chat = run.chat.as_ref().ok_or(Fault::Missing)?;
+        let origin = chat.messages.first().ok_or(Fault::Missing)?.id;
+        let tx = self.db.transaction()?;
+        let prior = tx
+            .query_row(
+                "SELECT id FROM tasks WHERE space=?1 AND origin=?2 AND goal=?3",
+                params![space, origin.to_string(), input.goal],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(id) = prior {
+            return view(&tx, space, id, true);
+        }
+        let id = insert(
+            &tx,
+            space,
+            origin,
+            &input.goal,
+            &chat.model,
+            input.notify,
+            None,
+        )?;
+        wake(&tx, id)?;
+        let task = view(&tx, space, id, true)?;
+        tx.commit()?;
+        Ok(task)
+    }
+
     pub(crate) fn task_control(
         &mut self,
         space: i64,
         id: i64,
         action: &str,
         command: TaskControl,
-        actor: Option<code::Scope>,
     ) -> Result<Task> {
-        if let Some(scope) = actor {
-            let run = self.active(scope)?;
-            if run.workflow != dux_protocol::workflow::CHAT
-                || membership(&self.db, scope.run)?.is_some()
-            {
-                return Err(Fault::Conflict(
-                    "Only a Space message can redirect another task",
-                ));
-            }
-        }
         let intent = serde_json::to_string(&(space, id, action, &command))?;
         let tx = self.db.transaction()?;
         if action == "steer" && spaces::project(&tx, space)?.is_none() {
@@ -179,7 +201,7 @@ impl Engine {
         }
         let stopped = match action {
             "cancel" => cancel(&tx, id)?,
-            "resume" | "steer" => redirect(&tx, &task, action, &command, actor)?,
+            "resume" | "steer" => redirect(&tx, &task, action, &command)?,
             _ => return Err(Fault::Missing),
         };
         let result = view(&tx, space, id, true)?;
@@ -238,13 +260,47 @@ fn redirect(
     task: &Task,
     action: &str,
     command: &TaskControl,
-    actor: Option<code::Scope>,
 ) -> Result<Vec<RunId>> {
     let id = task.id;
     let mut stopped = Vec::new();
     if action == "resume" && task.state != TaskState::Blocked {
         return Err(Fault::Conflict("Resume a blocked task"));
     }
+    ensure_steerable(db, id)?;
+    if let Some(owner) = task.coordinator
+        && stop(db, owner)?
+    {
+        stopped.push(owner)
+    }
+    wake(db, id)?;
+    events::emit(
+        db,
+        id,
+        if action == "steer" {
+            "task.steered"
+        } else {
+            "task.resumed"
+        },
+        "user",
+        None,
+        json!({"text":command.text}),
+    )?;
+    Ok(stopped)
+}
+
+/// Schedules one coordinator turn, whatever the task was waiting for.
+pub(in crate::engine) fn wake(db: &Connection, id: i64) -> Result<()> {
+    db.execute(
+        "UPDATE tasks SET
+                 state='waiting',direct=0,revision=revision+1,wake=1,turns=max(1,turns),waiting=NULL
+                 WHERE id=?1",
+        [id],
+    )?;
+    Ok(())
+}
+
+/// Rejects instructions for work that no coordinator turn could act on.
+pub(in crate::engine) fn ensure_steerable(db: &Connection, id: i64) -> Result<()> {
     if db.query_row(
         "SELECT EXISTS(SELECT 1 FROM members m JOIN runs r ON r.id=m.run
                  WHERE m.task=?1 AND m.role='worker' AND r.state='interrupted')",
@@ -261,41 +317,7 @@ fn redirect(
             "This script workflow has no coordinator model",
         ));
     }
-    if let Some(owner) = task.coordinator
-        && stop(db, owner)?
-    {
-        stopped.push(owner)
-    }
-    db.execute(
-        "UPDATE tasks SET
-                 state='waiting',direct=0,revision=revision+1,wake=1,turns=max(1,turns),waiting=NULL
-                 WHERE id=?1",
-        [id],
-    )?;
-    if let Some(scope) = actor {
-        db.execute(
-            "INSERT OR IGNORE INTO links SELECT DISTINCT topic,p.id,?1 FROM
-                 links l JOIN parts p ON p.run=?2 WHERE l.task=?1",
-            params![id, scope.run.0],
-        )?;
-    }
-    events::emit(
-        db,
-        id,
-        if action == "steer" {
-            "task.steered"
-        } else {
-            "task.resumed"
-        },
-        if actor.is_some() {
-            "coordinator"
-        } else {
-            "user"
-        },
-        actor.map(|s| s.run),
-        json!({"text":command.text}),
-    )?;
-    Ok(stopped)
+    Ok(())
 }
 
 fn stop(db: &Connection, id: RunId) -> Result<bool> {

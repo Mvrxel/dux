@@ -147,14 +147,18 @@ pub(in crate::engine) fn context(
         let changes = db
             .prepare(
                 "SELECT payload->>'$.data.text' FROM task_events WHERE task=?1 AND
-                 kind='task.steered' ORDER BY seq DESC LIMIT 8",
+                 kind IN ('task.steered','task.told') ORDER BY seq DESC LIMIT 8",
             )?
             .query_map([id], |r| r.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        board
-            .as_object_mut()
-            .ok_or(Fault::Missing)?
-            .insert("instructions_newest_first".into(), json!(changes));
+        let request: String = db.query_row(
+            "SELECT message->>'text' FROM parts JOIN tasks ON tasks.origin=parts.id WHERE tasks.id=?1",
+            [id],
+            |r| r.get(0),
+        )?;
+        let fields = board.as_object_mut().ok_or(Fault::Missing)?;
+        fields.insert("request".into(), json!(request));
+        fields.insert("instructions_newest_first".into(), json!(changes));
     }
     if input.is_some() {
         board

@@ -3,7 +3,7 @@ use super::{
     code::{Admission, Scope},
     events,
     receipts::{prior, receipt},
-    spaces, tasks, topics,
+    reports, spaces, tasks, topics,
 };
 use dux_protocol::{
     ActivityKind, Chat, Definition, Launch, Message, Notification, Role, Run, RunId, SaveWorkflow,
@@ -22,11 +22,17 @@ pub(crate) enum Link {
     Followup(i64),
     Owner(i64),
     Child(Vec<RunId>),
+    Announce(i64),
 }
 
 pub(super) fn attach(db: &Connection, run: &Run, admission: &Admission) -> Result<()> {
     let (task, role, peers) = match &admission.link {
         None => return Ok(()),
+        Some(Link::Announce(task)) => {
+            reports::claim(db, *task, run.id)?;
+            db.execute("UPDATE code_runs SET visible=0 WHERE run_id=?1", [run.id.0])?;
+            return Ok(());
+        }
         Some(Link::Followup(delivery)) => {
             if db.execute("UPDATE deliveries SET run=?2 WHERE rowid=?1 AND run IS NULL AND followup IS NOT NULL",params![delivery,run.id.0])?!=1{return Err(Fault::Conflict("Delivery already processed"))}
             db.execute("UPDATE code_runs SET visible=0 WHERE run_id=?1", [run.id.0])?;
@@ -172,11 +178,11 @@ pub(super) fn notify(db: &Connection, task: i64, failed: bool, summary: &str) ->
     )?;
     let task = tasks::view(db, space, task, false)?;
     if task.notify == Notification::Always || (failed && task.notify != Notification::Never) {
-        tasks::publish(
+        reports::file(
             db,
-            space,
+            task.id,
             RunId(run),
-            task.origin,
+            if failed { "failure" } else { "result" },
             vec![summary.to_string()],
         )?;
     }

@@ -503,6 +503,10 @@ to 12 model steps and 16 top-level calls.
   hidden entries, build output and dependency directories. Results are
   bounded to 100 matches. Use `skills.list()` and `skills.load(name)` to
   inspect the configured skill roots.
+- The agent that answers project chat can only read. It hands edits, commands,
+  schedules and other agents over to a separate coordinator with
+  `tasks.create({goal})`. Scripts, coordinators and workers can request the
+  effects below. See [Space orchestration](ORCHESTRATION.md#responder-and-coordinator).
 - `fs.patch(path, replacementText, {expectedHash: file.hash})` replaces an
   existing text file after approval and a fresh check of the hash from
   `fs.read`. `shell.exec(command)` starts a command in the project

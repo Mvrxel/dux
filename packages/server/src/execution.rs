@@ -17,7 +17,7 @@ mod worker;
 use crate::{
     Fault, Host, Result,
     engine::{
-        chat::{Generation, Progress},
+        chat::{Generation, Part, Progress},
         code::Scope,
     },
 };
@@ -59,8 +59,7 @@ struct Runner<'a> {
     workspace: Option<fs::Workspace>,
     remaining: usize,
     model: &'a str,
-    /// Speaks to the user in a space without a project.
-    conversation: bool,
+    part: Part,
     personal: bool,
     auto: bool,
 }
@@ -107,7 +106,7 @@ impl Host {
             }),
             remaining: 64,
             model: &job.model,
-            conversation: job.conversation,
+            part: job.part,
             personal: job.personal,
             auto: job.auto,
         };
