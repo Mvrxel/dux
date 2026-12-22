@@ -1,0 +1,47 @@
+name: Bug
+description: Something in dux doesn't work the way it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues are public. Leave out tokens, sign-in links, private code and files from your dux profile.
+        Report security problems [in private](https://github.com/Mvrxel/dux/security/advisories/new).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: Say what you expected too. A screenshot helps.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can I see it myself?
+      placeholder: |
+        1. Open a project with …
+        2. Ask dux to …
+    validations:
+      required: true
+  - type: input
+    id: commit
+    attributes:
+      label: Commit
+      description: The output of `git rev-parse --short HEAD` in your checkout
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Operating system
+      description: If the server runs on another computer, name both systems.
+      placeholder: macOS 26 connected to Ubuntu 24.04
+    validations:
+      required: true
+  - type: dropdown
+    id: client
+    attributes:
+      label: Where did you see it?
+      options: [Desktop, Terminal UI, Command line]
+    validations:
+      required: true
