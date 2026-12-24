@@ -1,3 +1,4 @@
 /target
 /.opentui
 /packages/desktop/target
+/scripts/__pycache__/

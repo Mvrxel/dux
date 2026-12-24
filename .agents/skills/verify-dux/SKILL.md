@@ -10,6 +10,10 @@ description: Run dux from this checkout, verify offline workflows and capture de
 From the checkout on macOS or Linux, run `./scripts/verify-dux.py --desktop`.
 It builds both binaries, uses a disposable profile and exercises the default
 Rune interface headlessly. No display server or tmux session is needed.
+Keep the evidence directory as a baseline. After each UI or harness change,
+run `./scripts/verify-dux.py --desktop --compare "$BASELINE"` with BASELINE
+set to that path. Open the printed local review page. Inspect changed, added
+and missing scenes, fix regressions and recapture before integrating.
 Run `./check.sh` separately. A concurrent Cargo build in the same target
 directory can replace the running server's executable before it starts a worker.
 Inspect `welcome.png`, `connection.png`, `main.png`, `folder-picker.png`, `projects.png`, `conversation.png`, `commands.png`, `details.png`, `models.png`, `work.png`,

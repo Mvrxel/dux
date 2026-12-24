@@ -13,6 +13,8 @@ from http.client import HTTPConnection
 from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
 
+from desktop_review import evidence, review
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -268,7 +270,7 @@ def code_mode(session):
     session.capture("task-closed", "Safari passed too.", absent="Internal check passed")
 
 
-def desktop(binary):
+def desktop(binary, baseline):
     """Drive the default UI through Rune, then check the results on the server."""
     output = Path(mkdtemp(prefix="verify-dux-desktop-", dir=ROOT / "target"))
     print(f"Evidence in {output}", flush=True)
@@ -277,7 +279,8 @@ def desktop(binary):
         session = Session(Path(home), output, True)
         project = Path(work) / "atlas"
         project.mkdir()
-        env = dict(os.environ, DUX_HOME=home)
+        # The server resolves the folder picker's ~ at first launch.
+        env = dict(os.environ, DUX_HOME=home, HOME=work)
 
         def capture(name, *keys, steps=(), size="1120x760", absent=(), at=1.1, personal=False):
             png = output / f"{name}.png"
@@ -359,6 +362,8 @@ def desktop(binary):
                 if not any(e.get("key") == "desktop" and e["fill"] == color
                            for e in restored["elements"]):
                     raise SystemExit(f"Theme did not survive a restart in {mode}")
+                if mode != "system":
+                    capture(f"{mode}-narrow", "desktop", "composer", size="390x620")
 
         def check_work():
             work = [tap("work", 0.05)]
@@ -444,10 +449,9 @@ def desktop(binary):
                     steps=[{"t": 0.01, "type": "move", "x": 1, "y": 1}], at=6.6,
                     absent=["composer", "personal-spaces"])
             capture("welcome-small", "guide", "sign-in", "welcome-connect", personal=True, size="360x400")
-            ssh = Path(home) / ".ssh"
+            ssh = Path(work) / ".ssh"
             ssh.mkdir()
             (ssh / "config").write_text("Host personal-vm\nHost *\n")
-            env["HOME"] = home
             capture("connection", "ssh-host", "saved-host-0", "connect", "scene-server", personal=True,
                     steps=[tap("welcome-connect")], absent=["saved-host-1", "sign-in"])
             # With something to return to, being signed out leaves the conversations open.
@@ -461,15 +465,14 @@ def desktop(binary):
             capture("connection-small", "connect", "ssh-host", personal=True, size="390x620",
                     steps=[tap("details"), tap("connection", 0.45), tap("saved-host-0", 0.8)],
                     at=1.3, absent=["saved-host-0"])
-            env.pop("HOME")
-            if "HOME" in os.environ:
-                env["HOME"] = os.environ["HOME"]
             capture("main-small", "composer", "switch-space", "sign-in-again", personal=True,
                     size="390x700", absent=["personal-spaces"])
             capture("personal-space", "composer", "space-1", "space-filter", "add-project", personal=True,
                     steps=[tap("space-filter"), write("Ideas"), tap("create-space", 0.5)])
-            capture("folder-picker", "folder-browser", "folder-path", "folder-up", "use-folder",
-                    steps=[tap("add-project")], personal=True)
+            picker = capture("folder-picker", "folder-browser", "folder-path", "folder-up", "use-folder",
+                             steps=[tap("add-project")], personal=True)
+            if not any(e.get("text") == project.name for e in picker["elements"]):
+                raise SystemExit("Folder picker did not show the disposable project")
             session.api("projects", {"request_id": str(uuid.uuid4()), "directory": str(project), "name": None})
             capture("projects", "project-0", "add-to-0", "new-name", personal=True,
                     steps=[tap("add-to-0")])
@@ -542,18 +545,23 @@ def desktop(binary):
                 check_task()
         finally:
             session.stop_server()
+    review(output, baseline)
     print(f"Passed. Evidence in {output}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--desktop", action="store_true", help="drive the Rune desktop headlessly")
+    parser.add_argument("--compare", type=evidence, metavar="DIR",
+                        help="compare desktop screenshots with an earlier evidence directory")
     parser.add_argument("--text-only", action="store_true", help="skip PNGs and X11")
     parser.add_argument("--size", default="110x25", help="terminal COLSxROWS (default 110x25)")
     parser.add_argument("--press", nargs=2, action="append", metavar=("KEY", "EXPECT"),
                         help="replace the demo with a key and expected screen text, repeatable")
     parser.add_argument("--inside-xvfb", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.compare and not args.desktop:
+        parser.error("--compare requires --desktop")
     if args.desktop:
         if args.text_only or args.press or args.size != "110x25":
             parser.error("--desktop cannot be combined with terminal options")
@@ -562,7 +570,7 @@ def main():
         subprocess.run(["cargo", "build", "--locked", "--manifest-path", "packages/desktop/Cargo.toml",
                         "--target-dir", binary.parent.parent], check=True)
         (ROOT / "target").mkdir(exist_ok=True)
-        return desktop(binary)
+        return desktop(binary, args.compare)
     try:
         cols, rows = map(int, args.size.split("x"))
         if not (1 <= cols <= 240 and 1 <= rows <= 100):
