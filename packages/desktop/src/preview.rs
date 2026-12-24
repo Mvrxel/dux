@@ -167,6 +167,7 @@ impl Preview {
         self.error = None;
         if let Action::Resize(viewport) = action {
             self.viewport = viewport;
+        } else if matches!(action, Action::Navigate(_)) {
             self.frame = None;
         }
         if let Some(session) = &self.session {
@@ -188,11 +189,9 @@ impl Preview {
                 if background && self.busy {
                     return false;
                 }
-                if !background
-                    || self.frame.as_ref().is_some_and(|prior| {
-                        prior.url != frame.url && prior.url.as_str() == self.address.text
-                    })
-                {
+                if self.frame.as_ref().is_none_or(|prior| {
+                    prior.url != frame.url && prior.url.as_str() == self.address.text
+                }) {
                     self.address = TextEdit::new(frame.url.as_str());
                 }
                 self.frame = Some(frame);
