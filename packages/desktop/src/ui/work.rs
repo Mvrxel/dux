@@ -216,8 +216,21 @@ impl Palette {
                 .child(tab("tab-work", "Work", Work::Tasks, open))
                 .child(tab("tab-automations", "Automations", Work::Automations, 0)),
         });
+        header = header.child(spacer());
+        if !narrow {
+            let (title, image) = if s.panel_expanded {
+                ("Restore panel", &RESTORE)
+            } else {
+                ("Expand panel", &EXPAND)
+            };
+            header = header.child(
+                self.tool("expand-work", title, image)
+                    .help(title)
+                    .expanded(s.panel_expanded)
+                    .on_press(|s: &mut State| s.panel_expanded = !s.panel_expanded),
+            );
+        }
         header = header
-            .child(spacer())
             .child(if matches!(work, Work::Details | Work::Connection) {
                 self.tool("work", "Open work", &WORK)
                     .help("Work")

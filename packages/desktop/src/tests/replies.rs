@@ -5,6 +5,12 @@ use dux_protocol::{Chat, ChatPart, Message as Part, Quote, Role};
 
 const RUN: RunId = RunId(9);
 
+fn settle(ui: &mut Runtime<State>) {
+    for _ in 0..40 {
+        ui.frame(1.0 / 60.0);
+    }
+}
+
 fn part(role: Role, reply_to: Option<Uuid>, text: &str) -> Part {
     Part {
         id: Uuid::new_v4(),
@@ -317,6 +323,66 @@ fn a_late_answer_quotes_its_question_and_opens_a_thread_without_the_rest() {
 }
 
 #[test]
+fn quotes_show_rendered_words_and_do_not_link_to_an_absent_message() {
+    let question = part(Role::User, None, "What changed?");
+    let answer = part(
+        Role::Assistant,
+        Some(question.id),
+        "Fixed **search** in `spaces.rs` for #12.",
+    );
+    let follow_up = part(Role::User, Some(answer.id), "Which folders?");
+    let (mut ui, _) = answering(&question, &answer, Uuid::new_v4());
+    ui.update(|s, _| {
+        publish(&mut s.page, &answer);
+        publish(&mut s.page, &part(Role::User, None, "Another topic"));
+        publish(&mut s.page, &follow_up);
+        s.page.entries.first_mut().expect("the run").run.status = Status::Completed;
+    });
+    settle(&mut ui);
+    let words = "Fixed search in spaces.rs for #12.";
+    assert!(drawn(&ui).iter().any(|text| text == words));
+    ui.click(&format!("quote-{}", answer.id));
+    assert!(
+        matches!(&ui.state.reply, Some(Reply::Quote(id, text)) if *id == answer.id && text == words)
+    );
+    ui.update(|s, _| s.page.messages.retain(|p| p.message.id != answer.id));
+    settle(&mut ui);
+    let origin = format!("origin-{}", follow_up.id);
+    assert!(ui.find(&origin).is_some());
+    ui.click(&origin);
+    assert!(ui.state.quote_jump.is_none());
+}
+
+#[test]
+fn a_quote_jumps_to_the_exact_virtual_row_and_back_without_changing_the_draft() {
+    let question = part(Role::User, None, "Did Safari pass?");
+    let answer = part(Role::Assistant, Some(question.id), "Yes, on both versions.");
+    let (mut ui, _queue) = answering(&question, &answer, Uuid::new_v4());
+    ui.update(|s, tx| {
+        s.input = TextEdit::new("And Firefox?");
+        for _ in 0..35 {
+            publish(&mut s.page, &part(Role::User, None, "Did Safari pass?"));
+        }
+        publish(&mut s.page, &answer);
+        s.page.entries.first_mut().expect("the run").run.status = Status::Completed;
+        tx.scroll_to_bottom_instant("messages");
+    });
+    settle(&mut ui);
+    let target = format!("message-{}", question.id);
+    let source = format!("origin-{}", answer.id);
+    assert!(ui.find(&target).is_none());
+    ui.click(&source);
+    settle(&mut ui);
+    let (_, y) = ui.find(&target).expect("the precise quoted message");
+    assert!(y > 50.0 && y < ui.find("composer").expect("composer").1);
+    assert!(ui.state.thread.is_none());
+    ui.click("return-to-reply");
+    settle(&mut ui);
+    assert!(ui.find(&source).is_some() && ui.find(&target).is_none());
+    assert_eq!(ui.state.input.text, "And Firefox?");
+}
+
+#[test]
 fn an_answer_in_progress_names_an_earlier_question() {
     let question = part(Role::User, None, "What changed?");
     let answer = part(Role::Assistant, Some(question.id), "");
@@ -326,6 +392,10 @@ fn an_answer_in_progress_names_an_earlier_question() {
     ui.update(|s, _| publish(&mut s.page, &part(Role::User, None, "And the weather?")));
     ui.frame(0.4);
     assert!(ui.find(&quote).is_some() && ui.find("typing").is_some());
+    ui.click(&quote);
+    ui.frame(0.4);
+    assert_eq!(ui.state.quote_jump, Some((question.id, answer.id)));
+    assert!(ui.find("return-to-reply").is_some());
 }
 
 #[test]
@@ -366,11 +436,6 @@ fn a_long_conversation_draws_only_what_is_near_and_keeps_the_place_of_the_reader
             );
         }
     });
-    let settle = |ui: &mut Runtime<State>| {
-        for _ in 0..40 {
-            ui.frame(1.0 / 60.0);
-        }
-    };
     // The top edge of the text that contains `word`, when it is inside the window.
     let top = |ui: &Runtime<State>, word: &str| {
         ui.elements()

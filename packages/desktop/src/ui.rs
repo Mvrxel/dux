@@ -69,7 +69,7 @@ impl Palette {
             .focusable(true)
             .center()
             .h(30.0)
-            .radius(8.0)
+            .radius(12.0)
             .hover(self.edge)
             .focus_ring(1.5, 1.0, self.accent)
             .press_scale(0.96)
@@ -119,16 +119,21 @@ impl Palette {
             (s.personal && width >= DOCKED && !s.panel_closed && !s.page.tasks.is_empty())
                 .then_some(Work::Tasks)
         });
+        let expanded = work.is_some() && s.panel_expanded;
         let panel_width = if narrow {
             width
+        } else if expanded {
+            (width * 0.56).min(width - 3.0 * GAP - 320.0)
         } else {
-            (width * 0.32).clamp(290.0, 456.0)
+            (width * 0.34).clamp(324.0, 480.0)
         };
         let mut available = width - 2.0 * GAP;
         if work.is_some() && !narrow {
             available -= panel_width + GAP;
         }
-        let sidebar = s.personal && width >= if work.is_some() { DOCKED } else { 780.0 };
+        let can_dock =
+            s.personal && !expanded && width >= if work.is_some() { DOCKED } else { 780.0 };
+        let sidebar = can_dock && !s.sidebar_hidden;
         if sidebar {
             root = root.child(self.spaces(s, SIDEBAR, false));
             available -= SIDEBAR + GAP;
@@ -141,7 +146,13 @@ impl Palette {
             .w(available)
             .h_full()
             .items_center()
-            .child(self.header(s, cx.is_reduced_motion(), sidebar, work.is_none()));
+            .child(self.header(
+                s,
+                cx.is_reduced_motion(),
+                can_dock,
+                work.is_none(),
+                available,
+            ));
         if s.page.entries.is_empty() {
             chat = chat.child(if s.personal {
                 self.personal_welcome(s)
@@ -173,6 +184,19 @@ impl Palette {
                 ),
             );
         }
+        if s.quote_jump.is_some() {
+            bottom = bottom.child(
+                row().w_full().center().child(
+                    self.button("return-to-reply", "Back to reply")
+                        .px(12.0)
+                        .gap(6.0)
+                        .fill(self.track)
+                        .child(icon(&BACK, 14.0).color(self.accent))
+                        .child(self.label("Back to reply"))
+                        .on_press(State::return_to_reply),
+                ),
+            );
+        }
         if let Some(reply) = &s.reply {
             let target = match reply {
                 Reply::Steer(id) => format!("Adding instructions to run #{id}"),
@@ -183,8 +207,14 @@ impl Palette {
                     .items_center()
                     .gap(8.0)
                     .w_full()
+                    .radius(16.0)
+                    .border(1.0, self.muted.alpha(0.4))
+                    .pl(12.0)
+                    .pr(3.0)
+                    .py(3.0)
                     .child(icon(&REPLY, 15.0).color(self.accent))
                     .child(self.note(&target).shrink().min_w(0.0).truncate())
+                    .child(spacer())
                     .child(
                         self.tool("stop-reply", "Cancel reply", &CLOSE)
                             .on_press(|s: &mut State| s.reply = None),
@@ -231,7 +261,7 @@ impl Palette {
             .wrap_anywhere()
     }
 
-    fn header(&self, s: &State, reduced: bool, sidebar: bool, tools: bool) -> El {
+    fn header(&self, s: &State, reduced: bool, can_dock: bool, tools: bool, width: f32) -> El {
         use dux_protocol::{Status, TaskState};
         use rune::{Beat, Easing, Sequence};
         const PULSE: &[Beat] = &[
@@ -265,20 +295,27 @@ impl Palette {
             .role("img")
             .label(if busy { "dux working" } else { "dux" })
             .child(logo);
-        let mut bar = row()
-            .w_full()
-            .h(52.0)
-            .center_y()
-            .gap(6.0)
-            .pl(16.0)
-            .pr(11.0)
-            .child(mark);
+        let mut bar = row().w_full().h(52.0).center_y().gap(6.0).pl(16.0).pr(11.0);
+        if can_dock {
+            let title = if s.sidebar_hidden {
+                "Show spaces"
+            } else {
+                "Hide spaces"
+            };
+            bar = bar.child(
+                self.tool("toggle-spaces", title, &SIDEBAR_TOGGLE)
+                    .help(title)
+                    .expanded(!s.sidebar_hidden)
+                    .on_press(|s: &mut State| s.sidebar_hidden = !s.sidebar_hidden),
+            );
+        }
+        bar = bar.child(mark);
         let name = if s.page.space.name == "default" {
             "Project"
         } else {
             &s.page.space.name
         };
-        if s.personal && !sidebar {
+        if s.personal && !can_dock {
             bar = bar.child(
                 self.button("switch-space", "Switch space")
                     .px(8.0)
@@ -305,24 +342,23 @@ impl Palette {
         }
         if s.personal {
             let path = s.page.folder.as_deref().map(short_path);
-            bar = bar.child(
-                self.button("folder", "Choose a folder for this space")
-                    .px(8.0)
-                    .gap(6.0)
-                    .shrink()
-                    .min_w(0.0)
-                    .help(s.page.folder.as_deref().unwrap_or("No folder"))
-                    .child(icon(&FOLDER, 14.0).color(self.muted))
-                    .child(
-                        self.note(path.as_deref().unwrap_or("Choose a folder"))
-                            .shrink()
-                            .min_w(0.0)
-                            .truncate(),
-                    )
-                    .on_press(|s: &mut State, tx: &mut Tx| {
-                        s.browse(Goal::Space(s.page.space.id), tx);
-                    }),
-            );
+            let mut folder = self
+                .button("folder", "Choose a folder for this space")
+                .px(8.0)
+                .gap(6.0)
+                .help(s.page.folder.as_deref().unwrap_or("No folder"))
+                .child(icon(&FOLDER, 14.0).color(self.muted));
+            if width >= 480.0 {
+                folder = folder.shrink().min_w(0.0).child(
+                    self.note(path.as_deref().unwrap_or("Choose a folder"))
+                        .shrink()
+                        .min_w(0.0)
+                        .truncate(),
+                );
+            }
+            bar = bar.child(folder.on_press(|s: &mut State, tx: &mut Tx| {
+                s.browse(Goal::Space(s.page.space.id), tx);
+            }));
         }
         bar = bar.child(spacer());
         if tools {

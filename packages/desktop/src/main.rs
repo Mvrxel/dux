@@ -42,6 +42,8 @@ struct State {
     guide: Option<Guide>,
     progress: Progress,
     spaces_open: bool,
+    sidebar_hidden: bool,
+    panel_expanded: bool,
     /// Projects folded in the sidebar, by folder.
     collapsed: std::collections::BTreeSet<String>,
     adding: Option<folders::Adding>,
@@ -74,6 +76,8 @@ struct State {
     reply: Option<Reply>,
     /// A message whose thread fills the conversation, without everything said in between.
     thread: Option<Uuid>,
+    /// Quoted message and the reply to return to, both in the current timeline.
+    quote_jump: Option<(Uuid, Uuid)>,
     attention: Option<Attention>,
     model: Option<String>,
     pending: bool,
@@ -94,6 +98,8 @@ impl State {
             guide: None,
             progress: Progress::default(),
             spaces_open: false,
+            sidebar_hidden: false,
+            panel_expanded: false,
             collapsed: Default::default(),
             adding: None,
             new_name: TextEdit::default(),
@@ -121,6 +127,7 @@ impl State {
             expanded_handoff: None,
             reply: None,
             thread: None,
+            quote_jump: None,
             attention: None,
             model: None,
             pending: false,
@@ -241,9 +248,16 @@ impl State {
     /// Shows one thread alone. A draft stays, and sending it continues the thread.
     fn show_thread(&mut self, id: Uuid, tx: &mut Tx) {
         self.thread = Some(id);
+        self.quote_jump = None;
         self.reply = None;
         tx.scroll_to_bottom("messages");
         tx.focus("composer", false);
+    }
+
+    fn return_to_reply(&mut self, tx: &mut Tx) {
+        if let Some((_, reply)) = self.quote_jump.take() {
+            tx.scroll_center(format!("exchange-{reply}"));
+        }
     }
 
     fn open_thread(&self) -> Option<Vec<&dux_protocol::ChatPart>> {
@@ -359,6 +373,7 @@ impl State {
                         self.offline = false;
                         self.reply = None;
                         self.thread = None;
+                        self.quote_jump = None;
                         let closed = self.panel_closed;
                         self.close_work();
                         self.panel_closed = closed;
@@ -386,6 +401,7 @@ impl State {
                         }
                         self.retry = None;
                         self.input.clear();
+                        self.quote_jump = None;
                         let quoted = matches!(self.reply.take(), Some(Reply::Quote(..)));
                         self.attention = None;
                         self.focus_input = true;
@@ -508,6 +524,7 @@ impl State {
 
     fn close_work(&mut self) {
         self.work = None;
+        self.panel_expanded = false;
         self.panel_closed = true;
         if self.menu == Some(Menu::Models) {
             self.menu = None;
@@ -532,6 +549,8 @@ impl State {
             self.close_menu(tx);
         } else if self.work.is_some() {
             self.close_work();
+        } else if self.quote_jump.is_some() {
+            self.return_to_reply(tx);
         } else if self.thread.is_some() && self.reply.is_none() {
             self.thread = None;
         } else {

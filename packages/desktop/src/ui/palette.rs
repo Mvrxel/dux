@@ -96,6 +96,6 @@ impl Palette {
 
     /// A panel on the window background: one flat surface with a hairline edge.
     pub fn card(&self, base: El) -> El {
-        base.fill(self.panel).border(1.0, self.edge).radius(12.0)
+        base.fill(self.panel).border(1.0, self.edge).radius(20.0)
     }
 }
