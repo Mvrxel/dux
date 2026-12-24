@@ -55,7 +55,8 @@ impl Host {
             history: &job.history,
             current: &job.current,
             board: board.as_deref(),
-            budget_bytes: 64 * 1024,
+            budget_bytes: (64 * 1024usize)
+                .saturating_sub(job.robot.as_ref().map_or(0, |m| m.text.len())),
         };
         let Action::Generate(mut request) = self
             .agent
@@ -67,6 +68,9 @@ impl Host {
         else {
             return Err(Fault::Invalid("Agent did not request a response."));
         };
+        if let Some(robot) = &job.robot {
+            request.messages.insert(0, robot.clone());
+        }
         let mut sources = Vec::new();
         if project.instructions.is_some() {
             sources.push("AGENTS.md");

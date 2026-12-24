@@ -474,6 +474,18 @@ def desktop(binary):
             capture("projects", "project-0", "add-to-0", "new-name", personal=True,
                     steps=[tap("add-to-0")])
             main = json.loads(session.api("profile"))["main_space_id"]
+            capture("agent-small", "robot-dialog", "agent-name", "agent-instructions",
+                    "create-robot", "shuffle-robot", personal=True, size="390x620",
+                    steps=[tap("switch-space"), tap("new-robot", 0.35), tap("shuffle-robot", 0.6)])
+            agent = [tap("new-robot"), write("Nova"), tap("chassis-1", 0.35),
+                     tap("paint-1", 0.45), tap("agent-instructions", 0.55),
+                     write("Review changes for regressions. Include a suggested test.", 0.65)]
+            capture("agent-picker", "robot-dialog", "create-robot", personal=True, steps=agent)
+            capture("agent-created", "composer", "agent-folder", "agent-write", personal=True, absent=["robot-dialog"],
+                    steps=[*agent, tap("create-robot", 0.95)], at=1.8)
+            spaces = json.loads(session.api(f"spaces/{main}"))["spaces"]
+            if not any(s["name"] == "Nova" and s.get("robot") == 9 for s in spaces):
+                raise SystemExit("The server did not save the selected robot")
             session.api(f"spaces/{main}/folder", {"directory": str(project)}, method="PUT")
             chosen = capture("folder", "clear-folder", "choose-folder", "approvals", personal=True,
                              steps=[tap("details")])

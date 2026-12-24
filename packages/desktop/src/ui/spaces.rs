@@ -93,7 +93,9 @@ impl Palette {
             .pr(10.0)
             .gap(9.0)
             .hover(self.selected);
-        if let Some(image) = image {
+        if let Some(id) = space.robot {
+            body = body.child(robots::sprite(id, 20.0));
+        } else if let Some(image) = image {
             body = body.child(icon(image, 15.0).color(self.muted));
         }
         let body = body
@@ -237,6 +239,7 @@ impl Palette {
             list = list.child(self.space_item(s, main, false));
         }
         list = list.child(self.needs_you_item(s));
+        list = list.child(self.new_robot(s));
         list = list.child(
             self.group_heading(
                 "Projects",
@@ -375,6 +378,9 @@ impl Palette {
     /// user can change one before sending it.
     pub(super) fn personal_welcome(&self, s: &State) -> El {
         let project = s.page.folder.as_deref().map(folder_name);
+        if let Some(id) = s.robot_avatar() {
+            return self.robot_welcome(s, id);
+        }
         let title = project.map_or_else(
             || "What should we get done?".into(),
             |name| format!("What should we do in {name}?"),
