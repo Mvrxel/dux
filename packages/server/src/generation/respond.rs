@@ -7,13 +7,33 @@ use dux_agent::{Action, Context, Input, ModelRequest, transcript};
 use dux_protocol::Usage;
 use serde_json::{Value, json};
 use std::time::Duration;
-use tokio::sync::mpsc;
+use tokio::{sync::mpsc, time::Instant};
 
 /// Model steps and code calls in one attempt. Editing, testing and fixing takes more turns than
 /// answering, and either way an attempt has an end.
 const ANSWER_LIMITS: (usize, usize) = (12, 16);
 const WORK_LIMITS: (usize, usize) = (40, 64);
 const LAST_STEPS: usize = 3;
+const BATCH_WINDOW: Duration = Duration::from_millis(40);
+
+async fn next_batch(rx: &mut mpsc::Receiver<String>, idle_at: Instant) -> Option<String> {
+    let mut text = rx.recv().await?;
+    let now = Instant::now();
+    // At the start of a burst, take only text already queued. Never wait for more.
+    while text.len() < 4096 {
+        let delta = if now >= idle_at {
+            rx.try_recv().ok()
+        } else {
+            tokio::time::timeout_at(now + BATCH_WINDOW, rx.recv())
+                .await
+                .ok()
+                .flatten()
+        };
+        let Some(delta) = delta else { break };
+        text.push_str(&delta);
+    }
+    Some(text)
+}
 
 impl Host {
     /// Returns the request, and the context to show unless the model has just seen the same.
@@ -184,18 +204,8 @@ impl Host {
             let active = job;
             let flush = async move {
                 let mut answer = String::new();
-                // The first words go out at once. Later ones are saved in batches.
-                let mut pause = Duration::ZERO;
-                while let Some(mut text) = rx.recv().await {
-                    let until = tokio::time::Instant::now() + pause;
-                    pause = Duration::from_millis(40);
-                    while text.len() < 4096 {
-                        let Ok(Some(delta)) = tokio::time::timeout_at(until, rx.recv()).await
-                        else {
-                            break;
-                        };
-                        text.push_str(&delta);
-                    }
+                let mut idle_at = Instant::now();
+                while let Some(text) = next_batch(&mut rx, idle_at).await {
                     answer.push_str(&text);
                     if answer.len() > crate::engine::chat::MAX_ANSWER {
                         return Err(Fault::Provider("Response too long"));
@@ -203,6 +213,7 @@ impl Host {
                     if !private {
                         host.persist(active, Progress::Text(text)).await?;
                     }
+                    idle_at = Instant::now() + BATCH_WINDOW;
                 }
                 Ok::<String, Fault>(answer)
             };
@@ -319,4 +330,47 @@ fn directive(value: &Value, usage: Option<Usage>) -> Result<Option<Progress>> {
                 .map_err(|_e| Fault::Invalid("Invalid directive"))
         })
         .transpose()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Instant, mpsc, next_batch};
+    use futures_util::FutureExt;
+    use std::{pin::pin, time::Duration};
+
+    #[tokio::test]
+    async fn resumed_text_is_ready_without_waiting_for_another_delta() {
+        let (tx, mut rx) = mpsc::channel(3);
+        tx.try_send(String::from("Hi")).expect("queue first text");
+        tx.try_send(String::from("!")).expect("queue punctuation");
+        let idle_at = Instant::now();
+        assert_eq!(
+            next_batch(&mut rx, idle_at).now_or_never(),
+            Some(Some(String::from("Hi!")))
+        );
+
+        tx.try_send(String::from(" again"))
+            .expect("queue more text");
+        let mut batch = pin!(next_batch(&mut rx, Instant::now() + Duration::from_secs(1)));
+        assert!(batch.as_mut().now_or_never().is_none());
+        tx.try_send(String::from(".")).expect("queue final text");
+        drop(tx);
+        assert_eq!(batch.await.as_deref(), Some(" again."));
+    }
+
+    #[tokio::test]
+    async fn full_batches_leave_later_text_for_the_next_read() {
+        let (tx, mut rx) = mpsc::channel(2);
+        let full = "é".repeat(2048);
+        tx.try_send(full.clone()).expect("queue full batch");
+        tx.try_send(String::from("tail")).expect("queue tail");
+        let active = Instant::now() + Duration::from_secs(1);
+        assert_eq!(next_batch(&mut rx, active).now_or_never(), Some(Some(full)));
+        assert_eq!(
+            next_batch(&mut rx, Instant::now()).now_or_never(),
+            Some(Some(String::from("tail")))
+        );
+        drop(tx);
+        assert_eq!(next_batch(&mut rx, active).await, None);
+    }
 }
