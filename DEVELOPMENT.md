@@ -171,7 +171,12 @@ return to your draft.
 - **Work** lists server tasks by goal and standalone runs in the current
   view. Search filters this list. Choose a row to see a task summary or
   a run's history.
-- **Work → Web preview** renders HTTP(S) pages with Chrome or Chromium installed
+- **Work → Files** shows changes against HEAD, Markdown files and task handoffs.
+  Switch between Changes and Documents to inspect a patch or read the result.
+- **Work → PR** reads the current branch's pull request and checks using
+  GitHub CLI on the server. It requires a github.com origin and an authenticated
+  `gh`. Refresh results are shared for 15 seconds.
+- **Work → Preview** renders HTTP(S) pages with Chrome or Chromium installed
   on your desktop. Enter a URL or `localhost:3000` (on this computer, not the
   connected server). Click links, drag to scroll, or compare **Fit**, **Desktop**
   and **Phone** widths. The preview refreshes every two seconds and uses a

@@ -393,6 +393,37 @@ def desktop(binary, baseline):
                         or not fields["composer"]["focused"]):
                     raise SystemExit(f"Closing Work lost reply text, target or focus in {name}")
 
+        def check_viewers():
+            def clear_pointer(at):
+                return {"t": at, "type": "move", "x": 1, "y": 1}
+
+            subprocess.run(["git", "init", "--quiet"], cwd=project, env=env, check=True)
+            (project / "README.md").write_text(
+                "# Launch checklist\n\n- Restore the saved chat\n- Check keyboard focus\n"
+            )
+            draft = "Keep this draft"
+            files = [write(draft, 0.05), tap("work", 0.25), tap("work-files", 0.5)]
+            capture("changes", "change-list", "file-README.md",
+                    steps=[*files, clear_pointer(0.7)], at=1.5)
+            docs = [*files, tap("files-documents", 0.9)]
+            capture("documents", "document-list", "read-README.md", steps=docs, at=1.9)
+            capture("narrow-documents", "read-README.md", "close-work", size="390x620",
+                    absent=["expand-work"], steps=docs, at=1.9)
+            pull = [*files, tap("open-pull-request", 0.85)]
+            capture("pull-request", "pull-request", "refresh-pull-request",
+                    steps=[*pull, clear_pointer(1.0)], at=1.5)
+            preview = [*pull, tap("open-preview", 1.15), tap("expand-work", 1.45)]
+            result = capture("web-preview", "preview-url", "preview-desktop", "composer",
+                             absent=["pull-request", "files"], steps=[*preview, clear_pointer(1.6)], at=2.0)
+            panel = next(e for e in result["elements"] if e.get("key") == "work-panel")
+            if abs(panel["rect"][2] - 1120 * 0.56) > 1:
+                raise SystemExit("Web preview did not expand")
+            result = capture("viewers-closed", "composer", absent=["work-panel"],
+                             steps=[*preview, tap("expand-work", 1.85), tap("close-work", 2.2)], at=2.8)
+            if not any(e.get("key") == "composer" and e.get("text") == draft
+                       for e in result["elements"]):
+                raise SystemExit("Switching viewers lost the draft")
+
         def check_task():
             path = f"spaces/{space['id']}"
             goal = "Check login"
@@ -430,14 +461,37 @@ def desktop(binary, baseline):
                     or not any(e.get("key", "").startswith("task-event-") for e in detail["elements"])):
                 raise SystemExit("Missing task summary or events in Activity")
 
+        def check_quote_jump(main):
+            # Hold one reply for approval so the other arrives first.
+            def start(source):
+                return json.loads(session.api(f"spaces/{main}/code", {
+                    "op": "eval", "request_id": str(uuid.uuid4()), "source": source,
+                }))["id"]
+
+            first = start('await tasks.create({goal:"Check login"}); await shell.exec("printf verified"); '
+                          'return tasks.complete({summary:"Login ready", reply:"Safari login works again."})')
+            pending = wait_run(first, "awaiting_approval")
+            second = start('await tasks.create({goal:"Test the build"}); '
+                           'return tasks.complete({summary:"Tests passed", reply:"The build is green."})')
+            wait_run(second, "completed")
+            session.api(f"runs/{first}/decision", {"approval": pending["approval"], "allow": True})
+            wait_run(first, "completed")
+            page = json.loads(session.api(f"spaces/{main}"))
+            reply = next(m for m in page["messages"] if m["text"] == "Safari login works again.")
+            origin = f"origin-{reply['id']}"
+            capture("resumed", origin, personal=True)
+            jump = [tap(origin, 0.3)]
+            capture("quote-jump", "return-to-reply", steps=jump, personal=True)
+            capture("quote-return", origin, absent=["return-to-reply"], personal=True,
+                    steps=[*jump, tap("return-to-reply", 0.85)], at=1.5)
+
         def wait_run(number, state):
             def ready():
-                runs = json.loads(session.api(f"spaces/{space['id']}", quiet=True))["entries"]
-                run = next((e["run"] for e in runs if e["run"]["id"] == number), None)
-                if run and run["state"] == "failed":
+                run = json.loads(session.api(f"runs/{number}", quiet=True))
+                if run["state"] == "failed":
                     error = (run.get("chat") or {}).get("error") or run["history"][-1]
                     raise SystemExit(f"Task {number} failed while waiting for {state}: {error}")
-                return run if run and run["state"] == state else None
+                return run if run["state"] == state else None
             run = wait_for(ready, f"task {number} to reach {state}")
             session.log(f"Task {number} reached {state}")
             return run
@@ -496,6 +550,7 @@ def desktop(binary, baseline):
                 raise SystemExit("The chosen folder is missing from settings")
             capture("empty", "composer", "commands", "example", "details",
                     absent=["work-panel", "model", "models", "command-list"])
+            check_viewers()
             if session.api("health") != "dux":
                 raise SystemExit("Unexpected response from the dux health check")
             space = json.loads(session.api("spaces", {"directory": str(project), "name": "default"}))
@@ -555,6 +610,7 @@ def desktop(binary, baseline):
                         absent=[allow, f"updates-{number}"])
                 wait_run(number, "completed")
                 check_task()
+                check_quote_jump(main)
         finally:
             session.stop_server()
     review(output, baseline)
