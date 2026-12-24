@@ -310,11 +310,15 @@ dependencies = [
 name = "dux-desktop"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "dux-client",
  "dux-local",
  "dux-protocol",
  "rune",
  "rune-kit",
+ "serde_json",
+ "tempfile",
+ "url",
  "uuid",
 ]
 

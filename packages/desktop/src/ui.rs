@@ -6,6 +6,7 @@ mod folders;
 mod guide;
 mod icons;
 mod palette;
+mod preview;
 mod reply;
 mod spaces;
 mod steps;
