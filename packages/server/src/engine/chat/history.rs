@@ -90,7 +90,30 @@ pub(super) fn generation(db: &Connection, space: i64, run: &Run) -> Result<Gener
     } else {
         Vec::new()
     };
+    // Keep preferences out of public history and below developer rules in model requests.
+    let (personal, robot) = db.query_row(
+        "SELECT s.directory IS NULL, s.name, r.instructions
+         FROM spaces s LEFT JOIN robots r ON r.space=s.id WHERE s.id=?1",
+        [space],
+        |row| {
+            let name: String = row.get(1)?;
+            let instructions: Option<String> = row.get(2)?;
+            Ok((
+                row.get(0)?,
+                instructions.map(|preferences| Message {
+                    id: Uuid::nil(),
+                    run_id: run.id,
+                    reply_to: None,
+                    role: Role::User,
+                    text: format!(
+                        "My agent in this space is {name}. Standing preferences:\n{preferences}"
+                    ),
+                }),
+            ))
+        },
+    )?;
     Ok(Generation {
+        robot,
         part: if talks { Part::Responder } else { Part::Worker },
         report,
         board: topics::board(db, space, run)?,
@@ -104,7 +127,7 @@ pub(super) fn generation(db: &Connection, space: i64, run: &Run) -> Result<Gener
             .prepare("SELECT 1 FROM turns WHERE run=?1 AND opening IS NOT NULL")?
             .exists([run.id.0])?,
         directory: spaces::run_folder(db, space, run.id)?.map(Into::into),
-        personal: spaces::project(db, space)?.is_none(),
+        personal,
         auto: personal::approvals(db)? != Approvals::Ask,
         skills: chat.skills.clone(),
         history,

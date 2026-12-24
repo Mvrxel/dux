@@ -45,6 +45,7 @@ struct State {
     /// Projects folded in the sidebar, by folder.
     collapsed: std::collections::BTreeSet<String>,
     adding: Option<folders::Adding>,
+    robot: ui::RobotDraft,
     new_name: TextEdit,
     browser: Option<folders::Browser>,
     space_filter: TextEdit,
@@ -96,6 +97,7 @@ impl State {
             spaces_open: false,
             collapsed: Default::default(),
             adding: None,
+            robot: Default::default(),
             new_name: TextEdit::default(),
             browser: None,
             space_filter: TextEdit::default(),
@@ -353,6 +355,7 @@ impl State {
                             self.space_filter.clear();
                         }
                         self.spaces_open = false;
+                        self.robot = Default::default();
                         self.adding = None;
                         self.browser = None;
                         self.page = page;
@@ -520,7 +523,10 @@ impl State {
         if self.connection.busy() || self.session.is_none() || event.key != Key::Escape {
             return false;
         }
-        if self.browser.is_some() {
+        if self.robot.open {
+            self.close_robot(tx);
+            return true;
+        } else if self.browser.is_some() {
             self.browser = None;
             self.error = None;
         } else if self.adding.is_some() {

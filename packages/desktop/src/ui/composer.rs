@@ -13,6 +13,9 @@ impl Palette {
             "Write a reply"
         } else if s.page.focus.is_some() {
             "Viewing earlier tasks"
+        } else if s.robot_avatar().is_some() {
+            model_hint = format!("Message {}", s.page.space.name);
+            &model_hint
         } else if s.model.is_some() && !s.personal {
             model_hint = format!("Message {}", s.model_label());
             &model_hint

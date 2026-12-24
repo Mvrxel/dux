@@ -39,6 +39,7 @@ pub enum Command {
     /// Opens a project, or adds a named space to it.
     Project(PathBuf, Option<String>),
     Create(String),
+    Robot(dux_protocol::CreateRobot),
     Unlink(i64, i64),
     Folder(i64, Option<PathBuf>),
     Approvals(Approvals),
@@ -76,7 +77,11 @@ impl Command {
     pub fn navigates(&self) -> bool {
         matches!(
             self,
-            Self::Browse(..) | Self::Project(..) | Self::Create(_) | Self::Begin(..)
+            Self::Browse(..)
+                | Self::Project(..)
+                | Self::Create(_)
+                | Self::Robot(_)
+                | Self::Begin(..)
         )
     }
 
@@ -168,6 +173,10 @@ impl Command {
             }
             Self::Project(folder, name) => {
                 let space = client.add_project(&folder, name.as_deref())?.id;
+                select.try_send(Selection { space, focus: None })?;
+            }
+            Self::Robot(input) => {
+                let space = client.create_robot(&input)?.id;
                 select.try_send(Selection { space, focus: None })?;
             }
             Self::Create(name) => {

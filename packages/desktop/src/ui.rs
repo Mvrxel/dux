@@ -7,6 +7,8 @@ mod guide;
 mod icons;
 mod palette;
 mod reply;
+mod robots;
+pub(crate) use robots::RobotDraft;
 mod spaces;
 mod steps;
 mod transcript;
@@ -84,6 +86,9 @@ impl Palette {
     fn render(&self, s: &State, cx: &mut Cx<State>) -> El {
         let window = self.window(s, cx);
         let (width, height) = cx.window_size();
+        if s.robot.open {
+            return window.child(self.robot_dialog(s, width, height));
+        }
         match &s.browser {
             Some(browser) => window.child(self.browser(s, browser, width, height)),
             None => window,
@@ -255,7 +260,10 @@ impl Palette {
                             | Status::Revised
                     )
                 }));
-        let mut logo = icon(&LOGO, 20.0).key("logo");
+        let mut logo = s
+            .robot_avatar()
+            .map_or_else(|| icon(&LOGO, 20.0), |id| robots::sprite(id, 24.0))
+            .key("logo");
         if busy && !reduced {
             logo = logo.sequence(Sequence::new(PULSE).repeating());
         }

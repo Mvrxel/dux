@@ -8,6 +8,7 @@ fn listed(id: i64, name: &str, folder: Option<&str>) -> Listed {
     Listed {
         id,
         name: name.into(),
+        robot: None,
         folder: folder.map(Into::into),
     }
 }

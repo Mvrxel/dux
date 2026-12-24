@@ -87,6 +87,13 @@ async fn entry(
         .await
 }
 
+async fn create_robot(
+    State(host): State<Host>,
+    Json(input): Json<dux_protocol::CreateRobot>,
+) -> Result<Json<Space>> {
+    host.change(move |engine| engine.create_robot(input)).await
+}
+
 async fn open_space(
     State(host): State<Host>,
     Json(input): Json<crate::turns::SpaceInput>,
@@ -231,6 +238,7 @@ pub(crate) fn routes(host: Host, accounts: Router) -> Router {
         .route("/v1/repositories", get(crate::folders::suggest))
         .route("/v1/projects", post(crate::folders::open))
         .route("/v1/spaces", post(open_space))
+        .route("/v1/robots", post(create_robot))
         .route("/v1/spaces/{space}", get(space))
         .route("/v1/spaces/{space}/events", get(space_events))
         .route("/v1/spaces/{space}/skills", get(project::skills))
