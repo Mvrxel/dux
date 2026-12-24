@@ -413,3 +413,72 @@ fn the_note_about_work_shows_once_after_the_guide() {
     assert_eq!(Progress::load(&home).expect("saved"), Progress::Done);
     std::fs::remove_dir_all(&home).expect("remove the test profile");
 }
+
+#[test]
+fn pull_request_filters_and_description_use_the_same_snapshot() {
+    use dux_protocol::pull_request::{Check, PullRequest, Status as Outcome, View};
+    let (mut ui, _) = window(
+        task(TaskState::Waiting, helper(Status::Generating, 7)),
+        1280.0,
+    );
+    let (inspect, reads) = mpsc::sync_channel(1);
+    ui.update(|s, _| s.session.as_mut().expect("connected").inspect = inspect);
+    ui.click("open-pull-request");
+    ui.update(|s, _| s.inspect_panel());
+    let (_, query) = reads.try_recv().expect("opening reads the branch");
+    let pr = PullRequest {
+        repository: "example/app".into(),
+        number: 42,
+        title: "Find folders".into(),
+        description: "Search full paths".into(),
+        state: "OPEN".into(),
+        branch: "feature".into(),
+        base: "main".into(),
+        author: None,
+        files: 3,
+        additions: 4,
+        deletions: 1,
+        checks: vec![
+            Check {
+                name: "Smoke".into(),
+                status: Outcome::Failed,
+                url: None,
+            },
+            Check {
+                name: "Lint".into(),
+                status: Outcome::Passed,
+                url: None,
+            },
+        ],
+        more_checks: false,
+    };
+    ui.update(|s, tx| {
+        s.receive(
+            Event::Inspected(
+                query,
+                Ok(Inspection::PullRequest(View::Found(Box::new(pr)))),
+            ),
+            tx,
+        )
+    });
+    ui.frame(0.4);
+    assert!(says(&ui, "Smoke") && says(&ui, "Lint"));
+    ui.click("pr-filter-Failed");
+    ui.frame(0.4);
+    assert!(says(&ui, "Smoke") && !says(&ui, "Lint"));
+    ui.click("pr-description");
+    ui.frame(0.4);
+    assert!(says(&ui, "Search full paths"));
+    ui.update(|s, _| s.inspect_panel());
+    assert!(reads.try_recv().is_err());
+    ui.click("refresh-pull-request");
+    ui.update(|s, tx| {
+        s.inspect_panel();
+        s.receive(Event::Inspected(query, Err("stale".into())), tx);
+        assert!(s.inspection.is_none());
+    });
+    assert!(matches!(
+        reads.try_recv(),
+        Ok((_, Query::PullRequest { .. }))
+    ));
+}

@@ -62,6 +62,10 @@ impl Client {
         Ok(())
     }
 
+    pub fn pull_request(&self, space: i64) -> Result<dux_protocol::pull_request::View> {
+        self.get_json(&format!("spaces/{space}/pull-request"))
+    }
+
     pub fn projects(&self, space: i64) -> Result<Vec<Space>> {
         self.get_json(&format!("spaces/{space}/projects"))
     }

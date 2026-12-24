@@ -7,6 +7,7 @@ mod guide;
 mod icons;
 mod palette;
 mod preview;
+mod pull_request;
 mod reply;
 mod robots;
 pub(crate) use robots::RobotDraft;

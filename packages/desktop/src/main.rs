@@ -22,6 +22,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>
 #[derive(Clone, Copy, PartialEq)]
 enum Work {
     Preview,
+    PullRequest,
     Connection,
     Details,
     Tasks,
@@ -70,6 +71,9 @@ struct State {
     search: TextEdit,
     work: Option<Work>,
     preview: preview::Preview,
+    pull_revision: u64,
+    pull_description: bool,
+    check_filter: Option<dux_protocol::pull_request::Status>,
     /// The panel to show once this Space has loaded.
     opening: Option<(i64, Work)>,
     requested: Option<Query>,
@@ -121,6 +125,9 @@ impl State {
             search: TextEdit::default(),
             work: None,
             preview: preview::Preview::default(),
+            pull_revision: 0,
+            pull_description: false,
+            check_filter: None,
             opening: None,
             requested: None,
             inspection: None,
@@ -172,6 +179,10 @@ impl State {
 
     fn inspect_panel(&mut self) {
         let query = match self.work {
+            Some(Work::PullRequest) => Some(Query::PullRequest {
+                space: self.page.space.id,
+                revision: self.pull_revision,
+            }),
             Some(Work::Details) => Some(Query::Details),
             // Any change of the work may have finished or started something that repeats.
             Some(Work::Automations) => Some(Query::Automations {
@@ -291,6 +302,9 @@ impl State {
             Event::Live(page) => {
                 if selection(&page) == selection(&self.page) {
                     self.offline = false;
+                    if self.page.folder != page.folder {
+                        self.refresh_pull();
+                    }
                     self.page = page;
                 }
             }
@@ -489,6 +503,12 @@ impl State {
         self.post(Command::Send(message, request_id));
     }
 
+    fn refresh_pull(&mut self) {
+        self.pull_revision = self.pull_revision.wrapping_add(1);
+        self.pull_description = false;
+        self.check_filter = None;
+    }
+
     fn open_work(&mut self, work: Work) {
         if work != Work::Preview {
             self.preview.stop();
@@ -498,6 +518,9 @@ impl State {
         self.show_files = false;
         self.panel_closed = false;
         if self.work != Some(work) {
+            if work == Work::PullRequest {
+                self.refresh_pull();
+            }
             self.hint.clear();
         }
         self.work = Some(work);
