@@ -4,8 +4,10 @@ use serde::Deserialize;
 
 const QUERY: &str = r#"query($owner:String!, $name:String!, $branch:String!) {
   repository(owner:$owner, name:$name) {
-    pullRequests(headRefName:$branch, first:1, orderBy:{field:UPDATED_AT,direction:DESC}) {
+    ref(qualifiedName:$branch) {
+      associatedPullRequests(first:1, orderBy:{field:UPDATED_AT,direction:DESC}) {
       nodes {
+        repository { nameWithOwner }
         number title bodyText state isDraft headRefName baseRefName author { login }
         changedFiles additions deletions
         commits(last:1) { nodes { commit { statusCheckRollup {
@@ -17,6 +19,7 @@ const QUERY: &str = r#"query($owner:String!, $name:String!, $branch:String!) {
             }
           }
         } } } }
+      }
       }
     }
   }
@@ -44,7 +47,7 @@ pub(super) async fn fetch(branch: &Branch) -> String {
                 "-f",
                 &format!("name={name}"),
                 "-f",
-                &format!("branch={}", branch.name),
+                &format!("branch=refs/heads/{}", branch.name),
             ]),
         512 * 1024,
         false,
@@ -56,6 +59,7 @@ pub(super) async fn fetch(branch: &Branch) -> String {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Detail {
+    repository: Repository,
     number: u64,
     title: String,
     body_text: String,
@@ -70,6 +74,11 @@ struct Detail {
     commits: Nodes<Revision>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Repository {
+    name_with_owner: String,
+}
 #[derive(Deserialize)]
 struct Author {
     login: String,
@@ -186,9 +195,16 @@ fn detail(branch: &Branch, body: &serde_json::Value) -> Option<View> {
             }
         }
     }
-    let mut pulls =
-        Nodes::<Detail>::deserialize(body.pointer("/data/repository/pullRequests")?).ok()?;
-    let Some(pr) = pulls.nodes.pop() else {
+    let reference = body.pointer("/data/repository/ref")?;
+    let pull = if reference.is_null() {
+        None
+    } else {
+        Nodes::<Detail>::deserialize(reference.get("associatedPullRequests")?)
+            .ok()?
+            .nodes
+            .pop()
+    };
+    let Some(pr) = pull else {
         return Some(View::Missing {
             repository: branch.repository.clone(),
             branch: branch.name.clone(),
@@ -209,7 +225,7 @@ fn detail(branch: &Branch, body: &serde_json::Value) -> Option<View> {
         checks.sort_by_key(|check| check.status);
     }
     Some(View::Found(Box::new(PullRequest {
-        repository: branch.repository.clone(),
+        repository: pr.repository.name_with_owner,
         number: pr.number,
         title: pr.title,
         description: pr.body_text,

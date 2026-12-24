@@ -5,7 +5,8 @@ use std::cell::Cell;
 const TWO_CHECKS: &str = r#"HTTP/2.0 200 OK
 X-RateLimit-Remaining: 4999
 
-{"data":{"repository":{"pullRequests":{"nodes":[{
+{"data":{"repository":{"ref":{"associatedPullRequests":{"nodes":[{
+    "repository":{"nameWithOwner":"upstream/project"},
     "number":42,"bodyText":"Include the complete path when filtering local projects.","title":"Search projects by folder","isDraft":false,"state":"OPEN",
     "headRefName":"search","baseRefName":"main","author":{"login":"atlas"},
     "changedFiles":3,"additions":64,"deletions":18,
@@ -14,7 +15,7 @@ X-RateLimit-Remaining: 4999
         {"name":"Desktop","status":"COMPLETED","conclusion":"SUCCESS","detailsUrl":"https://github.com/example"},
         {"context":"Integration","state":"FAILURE","targetUrl":"file:///tmp/test"}]
     }}}}]}
-}]}}}}"#;
+}]}}}}}"#;
 
 fn branch() -> Branch {
     Branch {
@@ -38,7 +39,10 @@ async fn two_windows_share_one_detail_read_including_both_checks() {
     for view in [first, second, cache.load(&key, fetch()).await] {
         let view = view.expect("snapshot available");
         let checks = match &view {
-            View::Found(pr) => Some(&pr.checks),
+            View::Found(pr) => {
+                assert_eq!(pr.repository, "upstream/project");
+                Some(&pr.checks)
+            }
             _ => None,
         }
         .expect("PR found");
@@ -89,7 +93,7 @@ fn no_checks_or_missing_pull_are_not_success() {
     assert!(
         matches!(github::response(&key,&empty,SystemTime::now()).0,View::Found(pr) if pr.checks.is_empty())
     );
-    let none = "HTTP/2.0 200 OK\n\n{\"data\":{\"repository\":{\"pullRequests\":{\"nodes\":[]}}}}";
+    let none = "HTTP/2.0 200 OK\n\n{\"data\":{\"repository\":{\"ref\":null}}}";
     assert!(matches!(
         github::response(&key, none, SystemTime::now()).0,
         View::Missing { .. }
