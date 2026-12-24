@@ -2,6 +2,7 @@ mod automations;
 mod composer;
 mod connection;
 mod details;
+pub(super) mod files;
 mod folders;
 mod guide;
 mod icons;

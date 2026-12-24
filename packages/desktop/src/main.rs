@@ -27,6 +27,7 @@ enum Work {
     Details,
     Tasks,
     Automations,
+    Files,
     NeedsYou,
     Activity(RunId),
     Task(i64),
@@ -59,6 +60,7 @@ struct State {
     show_activity: bool,
     show_done: bool,
     show_files: bool,
+    files: ui::files::Viewer,
     /// The user closed the panel that a wide window opens by itself.
     panel_closed: bool,
     hint: TextEdit,
@@ -114,6 +116,7 @@ impl State {
             show_activity: false,
             show_done: false,
             show_files: false,
+            files: Default::default(),
             panel_closed: false,
             hint: TextEdit::default(),
             page,
@@ -167,6 +170,9 @@ impl State {
             self.receive(event, tx);
             changed = true;
         }
+        if self.work == Some(Work::Files) && self.files.due.is_some_and(|due| tx.clock() >= due) {
+            self.files.reload();
+        }
         self.inspect_panel();
         self.load_folders();
         self.load_repositories();
@@ -183,6 +189,12 @@ impl State {
                 space: self.page.space.id,
                 revision: self.pull_revision,
             }),
+            Some(Work::Files) if !self.personal || self.page.folder.is_some() => {
+                Some(Query::Files {
+                    space: self.page.space.id,
+                    refresh: self.files.refresh,
+                })
+            }
             Some(Work::Details) => Some(Query::Details),
             // Any change of the work may have finished or started something that repeats.
             Some(Work::Automations) => Some(Query::Automations {
@@ -216,6 +228,10 @@ impl State {
                     Some(Query::Automations { .. }),
                     Some(Ok(Inspection::Automations(_)))
                 )
+            )
+            || matches!(
+                (&query, &self.inspection),
+                (Some(Query::Files { .. }), Some(Ok(Inspection::Files(_))))
             );
         if !same {
             self.inspection = None;
@@ -301,6 +317,11 @@ impl State {
         match event {
             Event::Live(page) => {
                 if selection(&page) == selection(&self.page) {
+                    if self.work == Some(Work::Files) && self.page.folder != page.folder {
+                        self.files.reset();
+                        self.inspection = None;
+                        self.requested = None;
+                    }
                     self.offline = false;
                     if self.page.folder != page.folder {
                         self.refresh_pull();
@@ -336,6 +357,11 @@ impl State {
             }
             Event::Inspected(query, result) => {
                 if self.requested == Some(query) {
+                    if matches!(result, Ok(Inspection::Files(_))) {
+                        let due = tx.clock() + 5.0;
+                        self.files.due = Some(due);
+                        tx.wake_at(due);
+                    }
                     self.inspection = Some(result);
                 }
             }
@@ -522,6 +548,7 @@ impl State {
                 self.refresh_pull();
             }
             self.hint.clear();
+            self.files.reset();
         }
         self.work = Some(work);
     }

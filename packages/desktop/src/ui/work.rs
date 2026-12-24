@@ -202,6 +202,7 @@ impl Palette {
         };
         header = header.child(match (work, parent) {
             (Work::Preview, _) => back("work-back", "Web preview", Work::Tasks),
+            (Work::Files, _) => back("work-back", "Work", Work::Tasks),
             (Work::Connection, _) => back("connection-back", "Settings", Work::Details),
             (Work::Activity(_), Some(task)) => {
                 back("work-back", &heading(task), Work::Task(task.id))
@@ -252,6 +253,7 @@ impl Palette {
                 Work::Details => self.details(s, inner, height),
                 Work::PullRequest => self.pull_request(s, reduced),
                 Work::Tasks => self.tasks(s, reduced),
+                Work::Files => self.file_viewer(s),
                 Work::Automations => self.automations(s, narrow),
                 Work::NeedsYou => self.needs_you(s),
                 Work::Task(id) => self.task_activity(s, id, inner - 40.0, reduced),
@@ -549,6 +551,19 @@ impl Palette {
             .pb(16.0);
         if query.is_empty() {
             list = list.child(self.pull_entry());
+        }
+        if found("Files · Changes and documents") {
+            list = list.child(
+                self.work_row(
+                    "work-files",
+                    icon(&FOLDER, 16.0).color(self.accent),
+                    self.row_title("Files"),
+                    Some("Changes and documents"),
+                    None,
+                )
+                .label("Files")
+                .on_press(|s: &mut State| s.open_work(Work::Files)),
+            );
         }
         if waiting.is_empty() && active.is_empty() && done.is_empty() {
             list = list.child(

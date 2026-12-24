@@ -221,6 +221,7 @@ pub enum Event {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Query {
     PullRequest { space: i64, revision: u64 },
+    Files { space: i64, refresh: u64 },
     Details,
     Automations { revision: i64 },
     Run { id: RunId, revision: Option<i64> },
@@ -229,6 +230,7 @@ pub enum Query {
 
 pub enum Inspection {
     PullRequest(dux_protocol::pull_request::View),
+    Files(dux_protocol::files::Files),
     Run(Box<Entry>),
     Automations(Automations),
     Details {
@@ -245,6 +247,7 @@ impl Query {
         let tasks = client.tasks(space);
         Ok(match self {
             Self::PullRequest { .. } => Inspection::PullRequest(client.pull_request(space)?),
+            Self::Files { .. } => Inspection::Files(client.files(space)?),
             Self::Run { id, .. } => Inspection::Run(Box::new(client.entry(space, id)?)),
             Self::Automations { .. } => Inspection::Automations(tasks.automations()?),
             Self::Details => Inspection::Details {

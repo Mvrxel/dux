@@ -3,6 +3,7 @@ mod connectors;
 mod devices;
 mod engine;
 mod execution;
+mod files;
 mod folders;
 mod generation;
 mod live;
