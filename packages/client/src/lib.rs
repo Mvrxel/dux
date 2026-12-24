@@ -201,7 +201,9 @@ fn focus_query(focus: Option<RunId>) -> String {
 }
 
 fn response_timeout(route: &str) -> Duration {
-    Duration::from_secs(if route == "chatgpt/models" {
+    Duration::from_secs(if route.ends_with("/pull-request") {
+        12
+    } else if route == "chatgpt/models" {
         35
     } else if route.starts_with("chatgpt/") {
         30

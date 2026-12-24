@@ -205,7 +205,9 @@ impl Palette {
             (Work::Activity(_), Some(task)) => {
                 back("work-back", &heading(task), Work::Task(task.id))
             }
-            (Work::Activity(_) | Work::Task(_), _) => back("work-back", "Work", Work::Tasks),
+            (Work::Activity(_) | Work::Task(_) | Work::PullRequest, _) => {
+                back("work-back", "Work", Work::Tasks)
+            }
             (Work::Details, _) => text("Settings").font(TITLE).color(self.ink),
             (Work::NeedsYou, _) => text("Needs you").font(TITLE).color(self.ink),
             (Work::Tasks | Work::Automations, _) => row()
@@ -246,6 +248,7 @@ impl Palette {
             .child(match work {
                 Work::Connection => self.connection(s),
                 Work::Details => self.details(s, inner, height),
+                Work::PullRequest => self.pull_request(s, reduced),
                 Work::Tasks => self.tasks(s, reduced),
                 Work::Automations => self.automations(s, narrow),
                 Work::NeedsYou => self.needs_you(s),
@@ -542,6 +545,9 @@ impl Palette {
             .scroll_edge_fade(10.0)
             .px(10.0)
             .pb(16.0);
+        if query.is_empty() {
+            list = list.child(self.pull_entry());
+        }
         if waiting.is_empty() && active.is_empty() && done.is_empty() {
             list = list.child(
                 self.note(if query.is_empty() {

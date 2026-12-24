@@ -7,6 +7,7 @@ pub mod operation;
 pub mod turn;
 pub use turn::{AccountState, Approvals, Folder, PersonalSpace, Profile, Receipt, Turn};
 mod project;
+pub mod pull_request;
 pub use project::{Listed, Listing, OpenProject, Repositories};
 mod task;
 pub mod work;

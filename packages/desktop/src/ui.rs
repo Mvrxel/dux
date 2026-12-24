@@ -6,6 +6,7 @@ mod folders;
 mod guide;
 mod icons;
 mod palette;
+mod pull_request;
 mod reply;
 mod spaces;
 mod steps;
