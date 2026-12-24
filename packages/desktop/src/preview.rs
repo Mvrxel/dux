@@ -78,7 +78,7 @@ pub enum Action {
     Navigate(Url),
     Resize(Viewport),
     Click(f32, f32),
-    Scroll(i32),
+    Scroll(f32, f32, i32),
     Reload,
     Back,
 }
@@ -441,10 +441,10 @@ impl Browser {
                     self.call("Page.navigateToHistoryEntry", json!({"entryId":id}))?;
                 }
             }
-            Action::Scroll(delta) => {
+            Action::Scroll(x, y, delta) => {
                 self.call(
                     "Input.dispatchMouseEvent",
-                    json!({"type":"mouseWheel","x":120,"y":200,"deltaX":0,"deltaY":delta}),
+                    json!({"type":"mouseWheel","x":x,"y":y,"deltaX":0,"deltaY":delta}),
                 )?;
             }
             Action::Click(x, y) => {

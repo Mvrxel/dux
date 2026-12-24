@@ -113,6 +113,7 @@ impl Palette {
                     .disabled(!frame.back || preview.busy)
                     .on_press(|s: &mut State| s.preview.send(Action::Back)),
             );
+            let (w, h) = preview.viewport.size();
             for (key, title, delta, angle) in [
                 ("preview-up", "Scroll up", -620, std::f32::consts::PI),
                 ("preview-down", "Scroll down", 620, 0.0),
@@ -123,7 +124,13 @@ impl Palette {
                         .help(title)
                         .child(icon(&CHEVRON, 15.0).rotate(angle).color(self.muted))
                         .disabled(preview.busy)
-                        .on_press(move |s: &mut State| s.preview.send(Action::Scroll(delta))),
+                        .on_press(move |s: &mut State| {
+                            s.preview.send(Action::Scroll(
+                                f32::from(w) / 2.0,
+                                f32::from(h) / 2.0,
+                                delta,
+                            ))
+                        }),
                 );
             }
         }
@@ -155,11 +162,11 @@ impl Palette {
                             && drag.h > 0.0
                         {
                             if drag.dy.abs() > 12.0 {
-                                s.preview.send(Action::Scroll(if drag.dy > 0.0 {
-                                    -550
-                                } else {
-                                    550
-                                }));
+                                s.preview.send(Action::Scroll(
+                                    (drag.x - drag.dx) * w / drag.w,
+                                    (drag.y - drag.dy) * h / drag.h,
+                                    if drag.dy > 0.0 { -550 } else { 550 },
+                                ));
                             } else if drag.dx.abs() < 6.0 {
                                 s.preview
                                     .send(Action::Click(drag.x * w / drag.w, drag.y * h / drag.h));
