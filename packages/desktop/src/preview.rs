@@ -363,6 +363,7 @@ impl Browser {
             .and_then(Value::as_str)
             .ok_or("Cannot attach to the preview.")?
             .to_owned();
+        browser.call("Page.enable", json!({}))?;
         browser.call(
             "Page.addScriptToEvaluateOnNewDocument",
             json!({"worldName":"dux-preview","source": r#"
