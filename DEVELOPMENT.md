@@ -170,6 +170,11 @@ return to your draft.
 - **Work** lists server tasks by goal and standalone runs in the current
   view. Search filters this list. Choose a row to see a task summary or
   a run's history.
+- **Work → Web preview** renders HTTP(S) pages with Chrome or Chromium installed
+  on your desktop. Enter a URL or `localhost:3000` (on this computer, not the
+  connected server). Click links, drag to scroll, or compare **Fit**, **Desktop**
+  and **Phone** widths. The preview refreshes every two seconds and uses a
+  disposable browser profile. Use **Open in browser** for sign-in or typing.
 - A workflow shows one bar per step. Open it to see which steps depend on each
   other, what each one is doing and what it returned.
 - **Automations**, beside **Work**, lists saved workflows, schedules, reactions to
@@ -263,6 +268,13 @@ cargo fmt --manifest-path packages/desktop/Cargo.toml --check
 cargo clippy --manifest-path packages/desktop/Cargo.toml --target-dir target --locked --all-targets --all-features -- -D warnings
 cargo test --manifest-path packages/desktop/Cargo.toml --target-dir target --locked
 (cd packages/desktop && cargo deny --locked check advisories bans sources)
+```
+
+With Chrome or Chromium installed, exercise the preview against an isolated
+loopback page (no internet access needed):
+
+```sh
+cargo test --manifest-path packages/desktop/Cargo.toml --target-dir target --locked preview -- --include-ignored
 ```
 
 ## Terminal

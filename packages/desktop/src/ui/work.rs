@@ -201,6 +201,7 @@ impl Palette {
             _ => None,
         };
         header = header.child(match (work, parent) {
+            (Work::Preview, _) => back("work-back", "Web preview", Work::Tasks),
             (Work::Connection, _) => back("connection-back", "Settings", Work::Details),
             (Work::Activity(_), Some(task)) => {
                 back("work-back", &heading(task), Work::Task(task.id))
@@ -244,6 +245,7 @@ impl Palette {
             .size(inner, height - 2.0 * GAP)
             .child(header)
             .child(match work {
+                Work::Preview => self.preview(s, inner, height, reduced),
                 Work::Connection => self.connection(s),
                 Work::Details => self.details(s, inner, height),
                 Work::Tasks => self.tasks(s, reduced),
@@ -580,6 +582,7 @@ impl Palette {
             }
         }
         let mut view = col().key("tasks").w_full().grow(1.0).shrink().min_h(0.0);
+        view = view.child(self.preview_entry());
         if s.progress == crate::guide::Progress::Started && !s.page.tasks.is_empty() {
             view = view.child(self.first_work());
         }

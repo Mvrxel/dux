@@ -109,6 +109,30 @@ fn report(revision: i64) -> Event {
 }
 
 #[test]
+fn web_preview_keeps_the_draft_and_rejects_non_web_addresses() {
+    let (mut ui, queue) = window(
+        task(TaskState::Waiting, helper(Status::Generating, 7)),
+        1280.0,
+    );
+    ui.update(|s, _| s.input = TextEdit::new("Keep this reply"));
+    ui.click("open-preview");
+    ui.frame(0.4);
+    assert!(ui.find("preview-url").is_some());
+    ui.click("preview-phone");
+    ui.update(|s, _| s.preview.address = TextEdit::new("file:///tmp/example"));
+    ui.frame(0.4);
+    ui.click("preview-go");
+    ui.frame(0.4);
+    assert!(says(&ui, "Only HTTP and HTTPS pages can be previewed."));
+    assert!(says(&ui, "390 × 844"));
+    ui.click("close-work");
+    ui.frame(0.4);
+    assert!(ui.find("work-panel").is_none());
+    ui.update(|s, _| assert_eq!(s.input.text, "Keep this reply"));
+    assert!(queue.try_recv().is_err());
+}
+
+#[test]
 fn a_wide_window_shows_helpers_until_the_user_closes_the_panel() {
     let running = || task(TaskState::Waiting, helper(Status::Generating, 7));
     let (mut ui, _) = window(running(), 1280.0);

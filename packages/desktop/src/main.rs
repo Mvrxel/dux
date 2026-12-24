@@ -3,6 +3,7 @@ mod connection;
 mod folders;
 mod guide;
 mod picker;
+mod preview;
 mod session;
 mod threads;
 mod ui;
@@ -20,6 +21,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>
 
 #[derive(Clone, Copy, PartialEq)]
 enum Work {
+    Preview,
     Connection,
     Details,
     Tasks,
@@ -67,6 +69,7 @@ struct State {
     catalog: Catalog,
     search: TextEdit,
     work: Option<Work>,
+    preview: preview::Preview,
     /// The panel to show once this Space has loaded.
     opening: Option<(i64, Work)>,
     requested: Option<Query>,
@@ -117,6 +120,7 @@ impl State {
             catalog: Catalog::Idle,
             search: TextEdit::default(),
             work: None,
+            preview: preview::Preview::default(),
             opening: None,
             requested: None,
             inspection: None,
@@ -151,6 +155,7 @@ impl State {
 
     fn poll(&mut self, _: f64, tx: &mut Tx) -> bool {
         let mut changed = self.poll_connection();
+        changed |= self.preview.poll();
         while let Some(event) = self.session.as_ref().and_then(|s| s.events.try_recv().ok()) {
             self.receive(event, tx);
             changed = true;
@@ -345,6 +350,7 @@ impl State {
                     }
                     Ok(Some(page)) => {
                         if self.page.space.id != page.space.id {
+                            self.preview = preview::Preview::default();
                             self.drafts
                                 .insert(self.page.space.id, std::mem::take(&mut self.input));
                             self.input = self.drafts.remove(&page.space.id).unwrap_or_default();
@@ -484,6 +490,9 @@ impl State {
     }
 
     fn open_work(&mut self, work: Work) {
+        if work != Work::Preview {
+            self.preview.stop();
+        }
         self.menu = None;
         self.show_activity = false;
         self.show_files = false;
@@ -510,6 +519,7 @@ impl State {
     }
 
     fn close_work(&mut self) {
+        self.preview.stop();
         self.work = None;
         self.panel_closed = true;
         if self.menu == Some(Menu::Models) {
