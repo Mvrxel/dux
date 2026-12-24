@@ -7,6 +7,7 @@ X-RateLimit-Remaining: 4999
 
 {"data":{"repository":{"ref":{"associatedPullRequests":{"nodes":[{
     "repository":{"nameWithOwner":"upstream/project"},
+    "headRepository":{"nameWithOwner":"example/project"},
     "number":42,"bodyText":"Include the complete path when filtering local projects.","title":"Search projects by folder","isDraft":false,"state":"OPEN",
     "headRefName":"search","baseRefName":"main","author":{"login":"atlas"},
     "changedFiles":3,"additions":64,"deletions":18,
@@ -101,6 +102,23 @@ fn no_checks_or_missing_pull_are_not_success() {
     assert!(matches!(
         github::response(&key, "", SystemTime::now()).0,
         View::Unavailable(_)
+    ));
+}
+
+#[test]
+fn a_deleted_branch_uses_its_commit_without_matching_another_fork() {
+    let deleted = TWO_CHECKS
+        .replace(r#""ref":{"#, r#""ref":null,"object":{"#)
+        .replace("OPEN", "MERGED");
+    let view = |raw: &str| github::response(&branch(), raw, SystemTime::now()).0;
+    assert!(matches!(view(&deleted), View::Found(pr) if pr.state == "MERGED"));
+    assert!(matches!(
+        view(&deleted.replace("example/project", "other/project")),
+        View::Missing { .. }
+    ));
+    assert!(matches!(
+        view(&deleted.replace("search", "other")),
+        View::Missing { .. }
     ));
 }
 

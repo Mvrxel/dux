@@ -2,27 +2,32 @@ use super::{Branch, Command, Duration, SystemTime, View, output, unavailable};
 use dux_protocol::pull_request::{Check, PullRequest, Status};
 use serde::Deserialize;
 
-const QUERY: &str = r#"query($owner:String!, $name:String!, $branch:String!) {
+const QUERY: &str = r#"query($owner:String!, $name:String!, $branch:String!, $head:String!) {
   repository(owner:$owner, name:$name) {
     ref(qualifiedName:$branch) {
-      associatedPullRequests(first:1, orderBy:{field:UPDATED_AT,direction:DESC}) {
-      nodes {
-        repository { nameWithOwner }
-        number title bodyText state isDraft headRefName baseRefName author { login }
-        changedFiles additions deletions
-        commits(last:1) { nodes { commit { statusCheckRollup {
-          contexts(first:100) {
-            pageInfo { hasNextPage }
-            nodes {
-              ... on CheckRun { name status conclusion detailsUrl checkSuite { workflowRun { event } } }
-              ... on StatusContext { context state targetUrl }
-            }
-          }
-        } } } }
-      }
+      associatedPullRequests(first:1, orderBy:{field:UPDATED_AT,direction:DESC}) { nodes { ...Details } }
+    }
+    object(expression:$head) {
+      ... on Commit {
+        associatedPullRequests(first:1, orderBy:{field:UPDATED_AT,direction:DESC}) { nodes { ...Details } }
       }
     }
   }
+}
+fragment Details on PullRequest {
+  repository { nameWithOwner }
+  headRepository { nameWithOwner }
+  number title bodyText state isDraft headRefName baseRefName author { login }
+  changedFiles additions deletions
+  commits(last:1) { nodes { commit { statusCheckRollup {
+    contexts(first:100) {
+      pageInfo { hasNextPage }
+      nodes {
+        ... on CheckRun { name status conclusion detailsUrl checkSuite { workflowRun { event } } }
+        ... on StatusContext { context state targetUrl }
+      }
+    }
+  } } } }
 }"#;
 
 pub(super) async fn fetch(branch: &Branch) -> String {
@@ -48,6 +53,8 @@ pub(super) async fn fetch(branch: &Branch) -> String {
                 &format!("name={name}"),
                 "-f",
                 &format!("branch=refs/heads/{}", branch.name),
+                "-f",
+                &format!("head={}", branch.head),
             ]),
         512 * 1024,
         false,
@@ -60,6 +67,7 @@ pub(super) async fn fetch(branch: &Branch) -> String {
 #[serde(rename_all = "camelCase")]
 struct Detail {
     repository: Repository,
+    head_repository: Option<Repository>,
     number: u64,
     title: String,
     body_text: String,
@@ -195,15 +203,26 @@ fn detail(branch: &Branch, body: &serde_json::Value) -> Option<View> {
             }
         }
     }
-    let reference = body.pointer("/data/repository/ref")?;
-    let pull = if reference.is_null() {
-        None
-    } else {
-        Nodes::<Detail>::deserialize(reference.get("associatedPullRequests")?)
-            .ok()?
-            .nodes
-            .pop()
+    let repository = body.pointer("/data/repository")?;
+    // The remote ref can disappear at merge while the local checkout remains.
+    let source = match repository.get("ref")? {
+        serde_json::Value::Null => repository.get("object"),
+        reference => Some(reference),
     };
+    let pull = source
+        .and_then(|node| {
+            Nodes::<Detail>::deserialize(node.get("associatedPullRequests")?)
+                .ok()?
+                .nodes
+                .pop()
+        })
+        .filter(|pr| {
+            pr.head_ref_name == branch.name
+                && pr.head_repository.as_ref().is_some_and(|repo| {
+                    repo.name_with_owner
+                        .eq_ignore_ascii_case(&branch.repository)
+                })
+        });
     let Some(pr) = pull else {
         return Some(View::Missing {
             repository: branch.repository.clone(),
