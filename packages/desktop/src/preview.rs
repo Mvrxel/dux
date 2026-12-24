@@ -364,6 +364,18 @@ impl Browser {
             .and_then(Value::as_str)
             .ok_or("Cannot attach to the preview.")?
             .to_owned();
+        browser.call(
+            "Page.addScriptToEvaluateOnNewDocument",
+            json!({"worldName":"dux-preview","source": r#"
+                document.addEventListener('click', event => {
+                    const link = event.composedPath().find(node => node instanceof HTMLAnchorElement);
+                    if (link && link.target.toLowerCase() === '_blank' &&
+                        (link.protocol === 'https:' || link.protocol === 'http:')) {
+                        link.target = '_self';
+                    }
+                }, true);
+            "#}),
+        )?;
         browser.resize(viewport)?;
         Ok(browser)
     }
@@ -502,7 +514,7 @@ mod tests {
             while request.read_line(&mut line)? != 0 && line != "\r\n" {
                 line.clear();
             }
-            client.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<a href='#clicked' style='position:fixed;inset:0;background:blue'>Next</a>")?;
+            client.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<a target='_blank' href='#clicked' style='position:fixed;inset:0;background:blue'>Next</a>")?;
             Ok(())
         });
         let mut browser = Browser::start(Viewport::Desktop, UnixStream::pair()?)?;
