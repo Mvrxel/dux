@@ -1,7 +1,7 @@
 use super::*;
 use crate::preview::{Action, Viewport};
 
-static GLOBE: Icon = Icon {
+pub(super) static GLOBE: Icon = Icon {
     name: "preview-globe",
     view: 24.0,
     body: r#"<g fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="9.5"/><ellipse cx="12" cy="12" rx="4" ry="9.5"/><path d="M2.5 12h19"/></g>"#,
@@ -19,27 +19,6 @@ impl State {
 }
 
 impl Palette {
-    pub(super) fn preview_entry(&self) -> El {
-        row().w_full().px(16.0).pb(10.0).child(
-            self.button("open-preview", "Open web preview")
-                .w_full()
-                .h(36.0)
-                .px(11.0)
-                .gap(9.0)
-                .radius(11.0)
-                .fill(self.track)
-                .child(icon(&GLOBE, 16.0).color(self.accent))
-                .child(self.label("Web preview"))
-                .child(spacer())
-                .child(
-                    icon(&BACK, 12.0)
-                        .rotate(std::f32::consts::PI)
-                        .color(self.muted),
-                )
-                .on_press(|s: &mut State| s.open_work(Work::Preview)),
-        )
-    }
-
     pub(super) fn preview(&self, s: &State, width: f32, height: f32, reduced: bool) -> El {
         let preview = &s.preview;
         let fit = Viewport::fit(width - 32.0, height - 211.0);

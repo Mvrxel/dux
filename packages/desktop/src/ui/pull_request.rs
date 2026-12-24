@@ -2,30 +2,13 @@
 use super::*;
 use dux_protocol::pull_request::{Check, PullRequest, Status, View};
 
-static PULL: Icon = Icon {
+pub(super) static PULL: Icon = Icon {
     name: "pull-request",
     view: 24.0,
     body: r#"<g stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5" r="2.4"/><circle cx="6" cy="19" r="2.4"/><circle cx="18" cy="19" r="2.4"/><path d="M6 8v8M18 16V9q0-4-4-4h-2m3-3-3 3 3 3"/></g>"#,
 };
 
 impl Palette {
-    pub(super) fn pull_entry(&self) -> El {
-        self.button("open-pull-request", "Pull request and checks")
-            .w_full()
-            .mt(10.0)
-            .h(42.0)
-            .px(12.0)
-            .gap(9.0)
-            .radius(13.0)
-            .fill(self.track)
-            .child(icon(&PULL, 16.0).color(self.accent))
-            .child(self.label("Pull request"))
-            .child(spacer())
-            .child(self.note("Checks"))
-            .child(self.chevron(false))
-            .on_press(|s: &mut State| s.open_work(Work::PullRequest))
-    }
-
     pub(super) fn pull_request(&self, s: &State, reduced: bool) -> El {
         let panel = col()
             .key("pull-request")
