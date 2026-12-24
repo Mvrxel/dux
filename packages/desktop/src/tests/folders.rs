@@ -178,6 +178,15 @@ fn projects_hold_their_spaces_and_open_the_one_that_was_clicked() {
 }
 
 #[test]
+fn a_folder_match_still_allows_a_new_space_name() {
+    let (mut ui, queue, _paths) = window();
+    ui.update(|s, _| s.space_filter = TextEdit::new("shop"));
+    ui.frame(0.4);
+    ui.click("create-space");
+    assert!(matches!(queue.try_recv(), Ok(Command::Create(name)) if name == "shop"));
+}
+
+#[test]
 fn a_parent_path_shows_all_its_spaces_without_changing_folded_projects() {
     let (mut ui, _queue, _paths) = window();
     ui.click("project-0");

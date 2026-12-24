@@ -22,19 +22,9 @@ impl State {
         let mut found = self.page.spaces.iter();
         match found.find(|s| s.name.to_lowercase() == wanted) {
             Some(space) => self.open_space(space.id),
-            None if self.folder_query(&wanted) => {}
+            None if wanted.contains('/') => {}
             None => self.post(Command::Create(name)),
         }
-    }
-
-    fn folder_query(&self, query: &str) -> bool {
-        query.contains('/')
-            || self
-                .page
-                .spaces
-                .iter()
-                .filter_map(|space| space.folder.as_deref())
-                .any(|folder| folder.to_lowercase().contains(query))
     }
 
     fn toggle_project(&mut self, folder: &str) {
@@ -303,7 +293,7 @@ impl Palette {
             list = list.child(self.new_space(s, false));
         }
         if !query.is_empty()
-            && !s.folder_query(&query)
+            && !query.contains('/')
             && !s
                 .page
                 .spaces
