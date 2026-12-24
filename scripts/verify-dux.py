@@ -13,6 +13,8 @@ from http.client import HTTPConnection
 from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
 
+from desktop_review import evidence, review
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -268,7 +270,7 @@ def code_mode(session):
     session.capture("task-closed", "Safari passed too.", absent="Internal check passed")
 
 
-def desktop(binary):
+def desktop(binary, baseline):
     """Drive the default UI through Rune, then check the results on the server."""
     output = Path(mkdtemp(prefix="verify-dux-desktop-", dir=ROOT / "target"))
     print(f"Evidence in {output}", flush=True)
@@ -277,7 +279,8 @@ def desktop(binary):
         session = Session(Path(home), output, True)
         project = Path(work) / "atlas"
         project.mkdir()
-        env = dict(os.environ, DUX_HOME=home)
+        # The server resolves the folder picker's ~ at first launch.
+        env = dict(os.environ, DUX_HOME=home, HOME=work)
 
         def capture(name, *keys, steps=(), size="1120x760", absent=(), at=1.1, personal=False):
             png = output / f"{name}.png"
@@ -359,6 +362,8 @@ def desktop(binary):
                 if not any(e.get("key") == "desktop" and e["fill"] == color
                            for e in restored["elements"]):
                     raise SystemExit(f"Theme did not survive a restart in {mode}")
+                if mode != "system":
+                    capture(f"{mode}-narrow", "desktop", "composer", size="390x620")
 
         def check_work():
             work = [tap("work", 0.05)]
@@ -387,6 +392,37 @@ def desktop(binary):
                         or fields["composer"]["text"] != draft
                         or not fields["composer"]["focused"]):
                     raise SystemExit(f"Closing Work lost reply text, target or focus in {name}")
+
+        def check_viewers():
+            def clear_pointer(at):
+                return {"t": at, "type": "move", "x": 1, "y": 1}
+
+            subprocess.run(["git", "init", "--quiet"], cwd=project, env=env, check=True)
+            (project / "README.md").write_text(
+                "# Launch checklist\n\n- Restore the saved chat\n- Check keyboard focus\n"
+            )
+            draft = "Keep this draft"
+            files = [write(draft, 0.05), tap("work", 0.25), tap("work-files", 0.5)]
+            capture("changes", "change-list", "file-README.md",
+                    steps=[*files, clear_pointer(0.7)], at=1.5)
+            docs = [*files, tap("files-documents", 0.9)]
+            capture("documents", "document-list", "read-README.md", steps=docs, at=1.9)
+            capture("narrow-documents", "read-README.md", "close-work", size="390x620",
+                    absent=["expand-work"], steps=docs, at=1.9)
+            pull = [*files, tap("open-pull-request", 0.85)]
+            capture("pull-request", "pull-request", "refresh-pull-request",
+                    steps=[*pull, clear_pointer(1.0)], at=1.5)
+            preview = [*pull, tap("open-preview", 1.15), tap("expand-work", 1.45)]
+            result = capture("web-preview", "preview-url", "preview-desktop", "composer",
+                             absent=["pull-request", "files"], steps=[*preview, clear_pointer(1.6)], at=2.0)
+            panel = next(e for e in result["elements"] if e.get("key") == "work-panel")
+            if abs(panel["rect"][2] - 1120 * 0.56) > 1:
+                raise SystemExit("Web preview did not expand")
+            result = capture("viewers-closed", "composer", absent=["work-panel"],
+                             steps=[*preview, tap("expand-work", 1.85), tap("close-work", 2.2)], at=2.8)
+            if not any(e.get("key") == "composer" and e.get("text") == draft
+                       for e in result["elements"]):
+                raise SystemExit("Switching viewers lost the draft")
 
         def check_task():
             path = f"spaces/{space['id']}"
@@ -425,14 +461,37 @@ def desktop(binary):
                     or not any(e.get("key", "").startswith("task-event-") for e in detail["elements"])):
                 raise SystemExit("Missing task summary or events in Activity")
 
+        def check_quote_jump(main):
+            # Hold one reply for approval so the other arrives first.
+            def start(source):
+                return json.loads(session.api(f"spaces/{main}/code", {
+                    "op": "eval", "request_id": str(uuid.uuid4()), "source": source,
+                }))["id"]
+
+            first = start('await tasks.create({goal:"Check login"}); await shell.exec("printf verified"); '
+                          'return tasks.complete({summary:"Login ready", reply:"Safari login works again."})')
+            pending = wait_run(first, "awaiting_approval")
+            second = start('await tasks.create({goal:"Test the build"}); '
+                           'return tasks.complete({summary:"Tests passed", reply:"The build is green."})')
+            wait_run(second, "completed")
+            session.api(f"runs/{first}/decision", {"approval": pending["approval"], "allow": True})
+            wait_run(first, "completed")
+            page = json.loads(session.api(f"spaces/{main}"))
+            reply = next(m for m in page["messages"] if m["text"] == "Safari login works again.")
+            origin = f"origin-{reply['id']}"
+            capture("resumed", origin, personal=True)
+            jump = [tap(origin, 0.3)]
+            capture("quote-jump", "return-to-reply", steps=jump, personal=True)
+            capture("quote-return", origin, absent=["return-to-reply"], personal=True,
+                    steps=[*jump, tap("return-to-reply", 0.85)], at=1.5)
+
         def wait_run(number, state):
             def ready():
-                runs = json.loads(session.api(f"spaces/{space['id']}", quiet=True))["entries"]
-                run = next((e["run"] for e in runs if e["run"]["id"] == number), None)
-                if run and run["state"] == "failed":
+                run = json.loads(session.api(f"runs/{number}", quiet=True))
+                if run["state"] == "failed":
                     error = (run.get("chat") or {}).get("error") or run["history"][-1]
                     raise SystemExit(f"Task {number} failed while waiting for {state}: {error}")
-                return run if run and run["state"] == state else None
+                return run if run["state"] == state else None
             run = wait_for(ready, f"task {number} to reach {state}")
             session.log(f"Task {number} reached {state}")
             return run
@@ -444,10 +503,9 @@ def desktop(binary):
                     steps=[{"t": 0.01, "type": "move", "x": 1, "y": 1}], at=6.6,
                     absent=["composer", "personal-spaces"])
             capture("welcome-small", "guide", "sign-in", "welcome-connect", personal=True, size="360x400")
-            ssh = Path(home) / ".ssh"
+            ssh = Path(work) / ".ssh"
             ssh.mkdir()
             (ssh / "config").write_text("Host personal-vm\nHost *\n")
-            env["HOME"] = home
             capture("connection", "ssh-host", "saved-host-0", "connect", "scene-server", personal=True,
                     steps=[tap("welcome-connect")], absent=["saved-host-1", "sign-in"])
             # With something to return to, being signed out leaves the conversations open.
@@ -461,19 +519,30 @@ def desktop(binary):
             capture("connection-small", "connect", "ssh-host", personal=True, size="390x620",
                     steps=[tap("details"), tap("connection", 0.45), tap("saved-host-0", 0.8)],
                     at=1.3, absent=["saved-host-0"])
-            env.pop("HOME")
-            if "HOME" in os.environ:
-                env["HOME"] = os.environ["HOME"]
             capture("main-small", "composer", "switch-space", "sign-in-again", personal=True,
                     size="390x700", absent=["personal-spaces"])
             capture("personal-space", "composer", "space-1", "space-filter", "add-project", personal=True,
                     steps=[tap("space-filter"), write("Ideas"), tap("create-space", 0.5)])
-            capture("folder-picker", "folder-browser", "folder-path", "folder-up", "use-folder",
-                    steps=[tap("add-project")], personal=True)
+            picker = capture("folder-picker", "folder-browser", "folder-path", "folder-up", "use-folder",
+                             steps=[tap("add-project")], personal=True)
+            if not any(e.get("text") == project.name for e in picker["elements"]):
+                raise SystemExit("Folder picker did not show the disposable project")
             session.api("projects", {"request_id": str(uuid.uuid4()), "directory": str(project), "name": None})
             capture("projects", "project-0", "add-to-0", "new-name", personal=True,
                     steps=[tap("add-to-0")])
             main = json.loads(session.api("profile"))["main_space_id"]
+            capture("agent-small", "robot-dialog", "agent-name", "agent-instructions",
+                    "create-robot", "shuffle-robot", personal=True, size="390x620",
+                    steps=[tap("switch-space"), tap("new-robot", 0.35), tap("shuffle-robot", 0.6)])
+            agent = [tap("new-robot"), write("Nova"), tap("chassis-1", 0.35),
+                     tap("paint-1", 0.45), tap("agent-instructions", 0.55),
+                     write("Review changes for regressions. Include a suggested test.", 0.65)]
+            capture("agent-picker", "robot-dialog", "create-robot", personal=True, steps=agent)
+            capture("agent-created", "composer", "agent-folder", "agent-write", personal=True, absent=["robot-dialog"],
+                    steps=[*agent, tap("create-robot", 0.95)], at=1.8)
+            spaces = json.loads(session.api(f"spaces/{main}"))["spaces"]
+            if not any(s["name"] == "Nova" and s.get("robot") == 9 for s in spaces):
+                raise SystemExit("The server did not save the selected robot")
             session.api(f"spaces/{main}/folder", {"directory": str(project)}, method="PUT")
             chosen = capture("folder", "clear-folder", "choose-folder", "approvals", personal=True,
                              steps=[tap("details")])
@@ -481,6 +550,7 @@ def desktop(binary):
                 raise SystemExit("The chosen folder is missing from settings")
             capture("empty", "composer", "commands", "example", "details",
                     absent=["work-panel", "model", "models", "command-list"])
+            check_viewers()
             if session.api("health") != "dux":
                 raise SystemExit("Unexpected response from the dux health check")
             space = json.loads(session.api("spaces", {"directory": str(project), "name": "default"}))
@@ -540,20 +610,26 @@ def desktop(binary):
                         absent=[allow, f"updates-{number}"])
                 wait_run(number, "completed")
                 check_task()
+                check_quote_jump(main)
         finally:
             session.stop_server()
+    review(output, baseline)
     print(f"Passed. Evidence in {output}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--desktop", action="store_true", help="drive the Rune desktop headlessly")
+    parser.add_argument("--compare", type=evidence, metavar="DIR",
+                        help="compare desktop screenshots with an earlier evidence directory")
     parser.add_argument("--text-only", action="store_true", help="skip PNGs and X11")
     parser.add_argument("--size", default="110x25", help="terminal COLSxROWS (default 110x25)")
     parser.add_argument("--press", nargs=2, action="append", metavar=("KEY", "EXPECT"),
                         help="replace the demo with a key and expected screen text, repeatable")
     parser.add_argument("--inside-xvfb", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.compare and not args.desktop:
+        parser.error("--compare requires --desktop")
     if args.desktop:
         if args.text_only or args.press or args.size != "110x25":
             parser.error("--desktop cannot be combined with terminal options")
@@ -562,7 +638,7 @@ def main():
         subprocess.run(["cargo", "build", "--locked", "--manifest-path", "packages/desktop/Cargo.toml",
                         "--target-dir", binary.parent.parent], check=True)
         (ROOT / "target").mkdir(exist_ok=True)
-        return desktop(binary)
+        return desktop(binary, args.compare)
     try:
         cols, rows = map(int, args.size.split("x"))
         if not (1 <= cols <= 240 and 1 <= rows <= 100):

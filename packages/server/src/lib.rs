@@ -3,11 +3,13 @@ mod connectors;
 mod devices;
 mod engine;
 mod execution;
+mod files;
 mod folders;
 mod generation;
 mod live;
 mod orchestration;
 mod project;
+mod pull_request;
 mod routes;
 mod turns;
 
@@ -36,6 +38,7 @@ impl<S> Clone for Worker<S> {
 
 #[derive(Clone)]
 struct Host {
+    pulls: std::sync::Arc<pull_request::Cache>,
     model_slots: std::sync::Arc<tokio::sync::Semaphore>,
     agent: std::sync::Arc<dyn dux_agent::Agent>,
     code: std::sync::Arc<execution::Runtime>,
@@ -128,6 +131,7 @@ async fn run_server(
     let (accounts, account_worker, provider) =
         chatgpt::routes(home, url).map_err(|e| format!("Cannot start model provider: {e:?}"))?;
     let host = Host {
+        pulls: Default::default(),
         model_slots: std::sync::Arc::new(tokio::sync::Semaphore::new(
             dux_workflows::queue::STREAMS,
         )),

@@ -141,6 +141,7 @@ impl Engine {
                 "durable_approvals".into(),
                 "folders".into(),
                 "projects".into(),
+                "robots".into(),
             ],
         })
     }
@@ -161,6 +162,27 @@ impl Engine {
         validate_model(&model)?;
         self.db.execute("UPDATE profile SET model=?1", [model])?;
         Ok(())
+    }
+
+    pub(crate) fn create_robot(&mut self, input: dux_protocol::CreateRobot) -> Result<Space> {
+        if !input.valid() {
+            return Err(Fault::Invalid(
+                "Choose a robot and enter instructions of up to 2 KiB",
+            ));
+        }
+        let intent = serde_json::to_string(&("robot", &input))?;
+        let tx = self.db.transaction()?;
+        if let Some(result) = receipts::prior(&tx, input.request_id, &intent)? {
+            return Ok(result);
+        }
+        let space = create(&tx, input.request_id, input.name, None)?;
+        tx.execute(
+            "INSERT INTO robots(space,avatar,instructions) VALUES(?1,?2,?3)",
+            params![space.id, input.avatar, input.instructions],
+        )?;
+        receipts::receipt(&tx, input.request_id, &intent, &space)?;
+        tx.commit()?;
+        Ok(space)
     }
 
     pub(crate) fn personal_space(&mut self, input: PersonalSpace) -> Result<Space> {

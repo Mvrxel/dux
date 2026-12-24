@@ -59,6 +59,7 @@ pub(crate) enum Part {
 }
 
 pub(crate) struct Generation {
+    pub robot: Option<Message>,
     pub part: Part,
     /// A coordinator's report started this run, not a message from the user.
     pub report: bool,

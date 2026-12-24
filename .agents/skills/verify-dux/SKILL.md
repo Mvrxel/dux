@@ -10,12 +10,21 @@ description: Run dux from this checkout, verify offline workflows and capture de
 From the checkout on macOS or Linux, run `./scripts/verify-dux.py --desktop`.
 It builds both binaries, uses a disposable profile and exercises the default
 Rune interface headlessly. No display server or tmux session is needed.
+Keep the evidence directory as a baseline. After each UI or harness change,
+run `./scripts/verify-dux.py --desktop --compare "$BASELINE"` with BASELINE
+set to that path. Open the printed local review page. Inspect changed, added
+and missing scenes, fix regressions and recapture before integrating.
 Run `./check.sh` separately. A concurrent Cargo build in the same target
 directory can replace the running server's executable before it starts a worker.
 Inspect `welcome.png`, `connection.png`, `main.png`, `folder-picker.png`, `projects.png`, `conversation.png`, `commands.png`, `details.png`, `models.png`, `work.png`,
 `narrow-work.png`, the matching JSON trees and `actions.txt` in the printed
 directory. The driver checks command filtering, keyboard selection, the
 signed-out model picker, search and closing Work with an unsent reply.
+Compare `agent-picker` with `agent-created` and check the selected robot.
+Inspect `changes`, `documents`, `narrow-documents`, `pull-request`, `web-preview`
+and `viewers-closed` for panel layout and draft retention. The offline run
+uses a disposable Git repository with no origin and does not load web content.
+Verify live checks and page rendering separately when those features change.
 `welcome.png` is the first run of a new profile and `main.png` the same profile
 once it has a Space. The steps after sign-in need an account, so
 `cargo test --manifest-path packages/desktop/Cargo.toml guide` covers them.
@@ -25,6 +34,8 @@ theme, and System follows the desktop.
 On Linux also compare `task-chat.png`, `quoted.png`, `task-summary.png` and
 `task-activity.png`. Both public replies belong in the chat. Only the task
 panel should show the internal summary. Events appear when Activity expands.
+In `resumed`, `quote-jump` and `quote-return`, follow the late reply to
+its original question and back.
 Input scripts are saved alongside their captures. For custom captures and
 the separate Cargo checks, see
 [Verify the desktop](../../../DEVELOPMENT.md#verify-the-desktop).

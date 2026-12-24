@@ -22,6 +22,7 @@ impl State {
         let mut found = self.page.spaces.iter();
         match found.find(|s| s.name.to_lowercase() == wanted) {
             Some(space) => self.open_space(space.id),
+            None if wanted.contains('/') => {}
             None => self.post(Command::Create(name)),
         }
     }
@@ -93,7 +94,9 @@ impl Palette {
             .pr(10.0)
             .gap(9.0)
             .hover(self.selected);
-        if let Some(image) = image {
+        if let Some(id) = space.robot {
+            body = body.child(robots::sprite(id, 20.0));
+        } else if let Some(image) = image {
             body = body.child(icon(image, 15.0).color(self.muted));
         }
         let body = body
@@ -237,6 +240,7 @@ impl Palette {
             list = list.child(self.space_item(s, main, false));
         }
         list = list.child(self.needs_you_item(s));
+        list = list.child(self.new_robot(s));
         list = list.child(
             self.group_heading(
                 "Projects",
@@ -261,7 +265,9 @@ impl Palette {
             );
         }
         for (index, mut project) in all.into_iter().enumerate() {
-            if !matches(&project.name) {
+            if !matches(project.folder)
+                && !(query.starts_with("~/") && matches(&short_path(project.folder)))
+            {
                 project.spaces.retain(|space| matches(&space.name));
                 if project.spaces.is_empty() {
                     continue;
@@ -287,6 +293,7 @@ impl Palette {
             list = list.child(self.new_space(s, false));
         }
         if !query.is_empty()
+            && !query.contains('/')
             && !s
                 .page
                 .spaces
@@ -312,26 +319,39 @@ impl Palette {
     }
 
     pub(super) fn spaces(&self, s: &State, width: f32, overlay: bool) -> El {
-        let search = row()
+        let mut search = row()
             .w_full()
             .h(34.0)
             .gap(8.0)
             .center_y()
             .px(10.0)
-            .radius(8.0)
+            .radius(17.0)
+            .fill(self.panel)
+            .border(1.0, self.edge)
             .focus_within_ring(1.0, -1.0, self.ink.alpha(0.14))
             .child(icon(&SEARCH, 14.0).color(self.muted))
             .child(
                 text_input(&s.space_filter, LABEL)
                     .key("space-filter")
                     .label("Find or create a space")
-                    .placeholder("Search", self.muted)
+                    .placeholder("Spaces and folders", self.muted)
                     .color(self.ink)
                     .min_w(0.0)
                     .grow(1.0)
                     .on_edit(|s: &mut State| &mut s.space_filter)
                     .on_submit(State::create_space),
             );
+        if !s.space_filter.text.is_empty() {
+            search = search.child(
+                self.tool("clear-space-filter", "Clear search", &CLOSE)
+                    .size(24.0, 24.0)
+                    .mr(-5.0)
+                    .on_press(|s: &mut State, tx: &mut Tx| {
+                        s.space_filter.clear();
+                        tx.focus("space-filter", false);
+                    }),
+            );
+        }
         let mut header = row()
             .w_full()
             .gap(6.0)
@@ -375,6 +395,9 @@ impl Palette {
     /// user can change one before sending it.
     pub(super) fn personal_welcome(&self, s: &State) -> El {
         let project = s.page.folder.as_deref().map(folder_name);
+        if let Some(id) = s.robot_avatar() {
+            return self.robot_welcome(s, id);
+        }
         let title = project.map_or_else(
             || "What should we get done?".into(),
             |name| format!("What should we do in {name}?"),

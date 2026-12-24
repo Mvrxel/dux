@@ -39,6 +39,10 @@ pub(crate) struct Runtime {
 }
 
 impl Runtime {
+    pub(crate) fn profile(&self) -> &Path {
+        &self.home
+    }
+
     pub(crate) async fn new(home: &Path) -> std::io::Result<Self> {
         let pool = worker::Pool::new();
         let plugins = if cfg!(target_os = "linux") {

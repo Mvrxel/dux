@@ -30,11 +30,7 @@ impl Palette {
     pub(super) fn shell(&self, user: bool, width: f32) -> El {
         let body = col().max_w(width);
         if user {
-            body.radius(14.0)
-                .px(14.0)
-                .py(9.0)
-                .fill(self.surface)
-                .border(1.0, self.edge)
+            body.radius(19.0).px(16.0).py(9.0).fill(self.selected)
         } else {
             body
         }

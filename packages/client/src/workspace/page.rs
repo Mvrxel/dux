@@ -186,6 +186,7 @@ impl State {
                 .map(|s| Listed {
                     id: s.id,
                     name: s.name.clone(),
+                    robot: None,
                     folder: None,
                 })
                 .collect()

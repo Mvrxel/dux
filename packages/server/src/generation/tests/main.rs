@@ -10,6 +10,57 @@ mod checks;
 use dux_protocol::{AccountState, Attention, Role, Turn};
 
 #[tokio::test]
+async fn robot_preferences_survive_restart_and_stay_in_their_space() {
+    restarting_fixture(|home, requests, restart| {
+        let client = Client::discover(home).expect("connect");
+        let main = client.profile().expect("profile").main_space_id;
+        let mut robot = dux_protocol::CreateRobot {
+            request_id: Uuid::new_v4(),
+            name: "Nova".into(),
+            avatar: dux_protocol::CreateRobot::AVATARS,
+            instructions: "Lead with a small example.".into(),
+        };
+        assert!(client.create_robot(&robot).is_err());
+        robot.avatar = 3;
+        let space = client.create_robot(&robot).expect("new robot");
+        let client = rerun(&client, home, &restart);
+        assert_eq!(client.create_robot(&robot).expect("retry"), space);
+        robot.avatar = 1;
+        assert!(client.create_robot(&robot).is_err());
+        robot.request_id = Uuid::new_v4();
+        assert!(client.create_robot(&robot).is_err());
+        let page = client.space(main, None).expect("list");
+        assert_eq!(
+            page.spaces
+                .iter()
+                .find(|s| s.id == space.id)
+                .and_then(|s| s.robot),
+            Some(3)
+        );
+        assert!(
+            !serde_json::to_string(&page)
+                .expect("snapshot")
+                .contains(&robot.instructions)
+        );
+        for id in [space.id, main] {
+            let receipt = client.turn(id, &Turn::new("Hello")).expect("turn");
+            let call = requests.recv_timeout(WAIT).expect("model request");
+            assert_eq!(
+                input(&call).iter().any(|item| item["role"] == "user"
+                    && item["content"].as_str().is_some_and(
+                        |text| text.contains("Nova") && text.contains(&robot.instructions)
+                    )),
+                id == space.id
+            );
+            assert!(!rules(&call).contains(&robot.instructions));
+            call.output.blocking_send(DONE).expect("answer");
+            wait(&client, receipt.run_id, |r| r.status == Status::Completed);
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn astra_requests_use_medium_reasoning() {
     fixture(|home, requests| {
         let client = Client::discover(home).expect("connect");

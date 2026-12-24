@@ -22,6 +22,10 @@ impl std::fmt::Display for SignInRequired {
 impl std::error::Error for SignInRequired {}
 
 impl Client {
+    pub fn create_robot(&self, input: &dux_protocol::CreateRobot) -> Result<Space> {
+        self.post_json("robots", input)
+    }
+
     pub fn pending_approvals(&self, space: i64) -> Result<Vec<Approval>> {
         self.get_json(&format!("spaces/{space}/approvals"))
     }
@@ -56,6 +60,10 @@ impl Client {
             self.answer(run, decision)?;
         }
         Ok(())
+    }
+
+    pub fn pull_request(&self, space: i64) -> Result<dux_protocol::pull_request::View> {
+        self.get_json(&format!("spaces/{space}/pull-request"))
     }
 
     pub fn projects(&self, space: i64) -> Result<Vec<Space>> {

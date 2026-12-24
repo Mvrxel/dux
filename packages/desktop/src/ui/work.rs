@@ -10,6 +10,7 @@ use rune::{Curve, Easing, Transition};
 use rune_kit::Markdown;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+const VIEWER_BAR: f32 = 44.0;
 const STRONG: TextStyle = TextStyle::new(13.0, 580.0).lh(19.0);
 const READ: TextStyle = TextStyle::new(13.0, 430.0).lh(20.0);
 
@@ -146,6 +147,58 @@ impl Palette {
         item
     }
 
+    fn viewers(&self, work: Work) -> El {
+        let mut bar = row()
+            .role("tablist")
+            .label("Project viewers")
+            .w_full()
+            .h(VIEWER_BAR)
+            .px(12.0)
+            .pb(10.0)
+            .gap(4.0);
+        for (key, title, hint, glyph, target) in [
+            (
+                "work-files",
+                "Files",
+                "Changes and documents",
+                &FOLDER,
+                Work::Files,
+            ),
+            (
+                "open-pull-request",
+                "PR",
+                "Pull request and checks",
+                &pull_request::PULL,
+                Work::PullRequest,
+            ),
+            (
+                "open-preview",
+                "Preview",
+                "Web preview",
+                &preview::GLOBE,
+                Work::Preview,
+            ),
+        ] {
+            let active = work == target;
+            bar = bar.child(
+                self.button(key, hint)
+                    .role("tab")
+                    .a11y_selected(active)
+                    .help(hint)
+                    .grow(1.0)
+                    .w(0.0)
+                    .h(34.0)
+                    .gap(6.0)
+                    .radius(12.0)
+                    .fill(if active { self.selected } else { self.track })
+                    .child(icon(glyph, 15.0).color(if active { self.accent } else { self.muted }))
+                    .child(self.label(title))
+                    .on_press(move |s: &mut State| s.open_work(target)),
+            );
+        }
+        bar
+    }
+
     pub(super) fn panel(
         &self,
         s: &State,
@@ -205,7 +258,10 @@ impl Palette {
             (Work::Activity(_), Some(task)) => {
                 back("work-back", &heading(task), Work::Task(task.id))
             }
-            (Work::Activity(_) | Work::Task(_), _) => back("work-back", "Work", Work::Tasks),
+            (
+                Work::Activity(_) | Work::Task(_) | Work::Preview | Work::Files | Work::PullRequest,
+                _,
+            ) => back("work-back", "Work", Work::Tasks),
             (Work::Details, _) => text("Settings").font(TITLE).color(self.ink),
             (Work::NeedsYou, _) => text("Needs you").font(TITLE).color(self.ink),
             (Work::Tasks | Work::Automations, _) => row()
@@ -216,8 +272,21 @@ impl Palette {
                 .child(tab("tab-work", "Work", Work::Tasks, open))
                 .child(tab("tab-automations", "Automations", Work::Automations, 0)),
         });
+        header = header.child(spacer());
+        if !narrow {
+            let (title, image) = if s.panel_expanded {
+                ("Restore panel", &RESTORE)
+            } else {
+                ("Expand panel", &EXPAND)
+            };
+            header = header.child(
+                self.tool("expand-work", title, image)
+                    .help(title)
+                    .expanded(s.panel_expanded)
+                    .on_press(|s: &mut State| s.panel_expanded = !s.panel_expanded),
+            );
+        }
         header = header
-            .child(spacer())
             .child(if matches!(work, Work::Details | Work::Connection) {
                 self.tool("work", "Open work", &WORK)
                     .help("Work")
@@ -242,16 +311,25 @@ impl Palette {
             })
             .on_escape(|s: &mut State, _| s.close_work())
             .size(inner, height - 2.0 * GAP)
-            .child(header)
-            .child(match work {
-                Work::Connection => self.connection(s),
-                Work::Details => self.details(s, inner, height),
-                Work::Tasks => self.tasks(s, reduced),
-                Work::Automations => self.automations(s, narrow),
-                Work::NeedsYou => self.needs_you(s),
-                Work::Task(id) => self.task_activity(s, id, inner - 40.0, reduced),
-                Work::Activity(id) => self.process(s, id, reduced),
-            });
+            .child(header);
+        if matches!(
+            work,
+            Work::Tasks | Work::Preview | Work::Files | Work::PullRequest
+        ) {
+            panel = panel.child(self.viewers(work));
+        }
+        panel = panel.child(match work {
+            Work::Preview => self.preview(s, inner, height - VIEWER_BAR, reduced),
+            Work::Connection => self.connection(s),
+            Work::Details => self.details(s, inner, height),
+            Work::PullRequest => self.pull_request(s, reduced),
+            Work::Tasks => self.tasks(s, reduced),
+            Work::Files => self.file_viewer(s),
+            Work::Automations => self.automations(s, narrow),
+            Work::NeedsYou => self.needs_you(s),
+            Work::Task(id) => self.task_activity(s, id, inner - 40.0, reduced),
+            Work::Activity(id) => self.process(s, id, reduced),
+        });
         if narrow {
             panel = panel
                 .pin(Some(GAP), Some(GAP), None, None)

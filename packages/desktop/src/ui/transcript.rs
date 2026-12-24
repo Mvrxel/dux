@@ -23,6 +23,20 @@ fn exchange(id: Uuid) -> El {
         .arrives_whole()
 }
 
+fn excerpt(value: &str, markdown: bool) -> String {
+    let mut text = value.trim().chars().take(240).collect::<String>();
+    if text.len() < value.trim().len() {
+        text.push('…');
+    }
+    if markdown {
+        let rendered = rune_kit::markdown::Rendered::new(&text);
+        if let Some(block) = rendered.texts().find(|block| !block.trim().is_empty()) {
+            return block.trim().to_owned();
+        }
+    }
+    text
+}
+
 impl Palette {
     pub(super) fn messages(&self, s: &State, width: f32, reduced: bool) -> El {
         let mut list = col().w_full().max_w(792.0).px(24.0).py(12.0).gap(32.0);
@@ -76,10 +90,17 @@ impl Palette {
             if let (Some(id), Some(quote)) = (message.reply_to, &part.quote)
                 && apart(last, id)
             {
-                row = row.child(self.quote(message, &quote.text, width));
+                let target = shown.iter().any(|p| p.message.id == id).then_some(id);
+                row = row.child(self.quote(
+                    message,
+                    target,
+                    &excerpt(&quote.text, quote.role == Role::Assistant),
+                    width,
+                ));
             }
             let text = &message.text;
-            row = row.child(self.public_message(workflow::CHAT, message, text, width));
+            let highlighted = s.quote_jump.is_some_and(|(target, _)| target == message.id);
+            row = row.child(self.public_message(workflow::CHAT, message, text, width, highlighted));
             if thread.is_none() && message.role == Role::User {
                 let replies = threads::later(shown, message.id);
                 if replies > 0 {
@@ -106,7 +127,15 @@ impl Palette {
                     && let Some(question) = shown.iter().find(|p| p.message.id == id)
                 {
                     if apart(last, id) {
-                        row = row.child(self.quote(answer, &question.message.text, width));
+                        row = row.child(self.quote(
+                            answer,
+                            Some(id),
+                            &excerpt(
+                                &question.message.text,
+                                question.message.role == Role::Assistant,
+                            ),
+                            width,
+                        ));
                     }
                     last = Some(answer);
                 }
@@ -125,30 +154,52 @@ impl Palette {
         list
     }
 
-    /// What a message answers: a coloured bar and the first line of that message, right above it.
-    /// It stands on the side of the message below and opens the whole thread.
-    fn quote(&self, message: &Message, value: &str, width: f32) -> El {
+    /// A snapshot can still include the excerpt after the original leaves the window.
+    fn quote(&self, message: &Message, target: Option<Uuid>, value: &str, width: f32) -> El {
         let id = message.id;
-        let words = value.replace(['*', '`', '#'], "");
-        let words = words.trim().lines().next().unwrap_or_default();
-        let quote = row()
+        let mut quote = row()
             .key(format!("origin-{id}"))
-            .role("button")
-            .label("Open thread")
-            .focusable(true)
             .center_y()
-            .gap(9.0)
+            .gap(7.0)
+            .px(12.0)
+            .py(6.0)
             .max_w(width * 0.82)
-            .radius(4.0)
-            .focus_ring(1.5, 2.0, self.accent)
-            .child(el().size(2.5, 18.0).radius(1.25).fill(self.accent))
-            .child(self.note(words).truncate().min_w(0.0).shrink())
-            .on_press(move |s: &mut State, tx: &mut Tx| s.show_thread(id, tx));
-        let row = row().w_full().mb(-10.0);
+            .radius(15.0)
+            .border(1.0, self.muted.alpha(0.45))
+            .child(icon(&REPLY, 13.0).color(self.muted))
+            .child(
+                self.note(value)
+                    .wrap_anywhere()
+                    .max_lines(2)
+                    .min_w(0.0)
+                    .shrink(),
+            );
+        if let Some(target) = target {
+            quote = quote
+                .role("button")
+                .label("Go to quoted message")
+                .help("Go to quoted message")
+                .focusable(true)
+                .hover(self.track)
+                .focus_ring(1.5, 2.0, self.accent)
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    s.quote_jump = Some((target, id));
+                    tx.scroll_center(format!("exchange-{target}"));
+                });
+        }
+        let row = row().w_full().mb(-8.0);
+        let connector = icon(&CONNECTOR, 22.0).color(self.muted.alpha(0.42));
         if message.role == Role::User {
-            row.justify_end().child(quote)
+            row.justify_end().child(quote.child(
+                connector.rotate(-std::f32::consts::FRAC_PI_2).pin(
+                    None,
+                    None,
+                    Some(-20.0),
+                    Some(-8.0),
+                ),
+            ))
         } else {
-            row.child(quote)
+            row.child(quote.child(connector.pin(Some(-20.0), None, None, Some(-8.0))))
         }
     }
 
@@ -178,6 +229,7 @@ impl Palette {
                 .child(self.label("All messages").color(self.muted))
                 .on_press(|s: &mut State, tx: &mut Tx| {
                     s.thread = None;
+                    s.quote_jump = None;
                     tx.scroll_to_bottom("messages");
                 }),
         )
@@ -199,21 +251,24 @@ impl Palette {
         )
     }
 
-    fn public_message(&self, kind: &str, message: &Message, value: &str, width: f32) -> El {
+    fn public_message(
+        &self,
+        kind: &str,
+        message: &Message,
+        value: &str,
+        width: f32,
+        highlighted: bool,
+    ) -> El {
         let id = message.id;
-        let excerpt = value
-            .lines()
-            .next()
-            .unwrap_or(value)
-            .chars()
-            .take(80)
-            .collect::<String>();
+        let markdown = message.role == Role::Assistant && kind != workflow::SCRIPT;
+        let preview = value.trim().chars().take(241).collect::<String>();
         let reply = self
             .tool(&format!("quote-{id}"), "Reply to message", &REPLY)
             .help("Reply to message")
             .group_opacity(0.0, 1.0)
             .on_press(move |s: &mut State, tx: &mut Tx| {
-                s.reply = Some(Reply::Quote(id, excerpt.clone()));
+                let text = excerpt(&preview, markdown).replace(['\n', '\r'], " ");
+                s.reply = Some(Reply::Quote(id, text));
                 tx.focus("composer", false);
             });
         let line = row()
@@ -228,11 +283,17 @@ impl Palette {
             .gap(4.0)
             .hover_group();
         let user = message.role == Role::User;
-        let body = if user {
+        let mut body = if user {
             self.content(value, true, width * 0.82)
         } else {
             self.answer(kind, message, width, false)
         };
+        if highlighted {
+            if !user {
+                body = body.radius(12.0).padding(8.0);
+            }
+            body = body.border(1.5, self.accent);
+        }
         if user {
             line.justify_end().child(reply).child(body)
         } else {
@@ -295,6 +356,7 @@ impl Palette {
                         message,
                         value,
                         width.min(room - 36.0),
+                        false,
                     ));
                 } else {
                     let bubble = if message.role == Role::User {

@@ -13,6 +13,9 @@ impl Palette {
             "Write a reply"
         } else if s.page.focus.is_some() {
             "Viewing earlier tasks"
+        } else if s.robot_avatar().is_some() {
+            model_hint = format!("Message {}", s.page.space.name);
+            &model_hint
         } else if s.model.is_some() && !s.personal {
             model_hint = format!("Message {}", s.model_label());
             &model_hint
@@ -45,6 +48,8 @@ impl Palette {
         let mut commands = self
             .button("commands", "Commands")
             .size(30.0, 30.0)
+            .radius(15.0)
+            .fill(self.track)
             .has_popup(HasPopup::Listbox)
             .expanded(show_commands)
             .child(icon(&PLUS, 17.0).color(if show_commands {
@@ -63,7 +68,7 @@ impl Palette {
             let space = s.page.space.id;
             self.button(&format!("stop-{id}-{attempt}"), "Stop")
                 .size(30.0, 30.0)
-                .radius(9.0)
+                .radius(15.0)
                 .fill(self.outgoing)
                 .hover(self.outgoing)
                 .help("Stop")
@@ -76,7 +81,7 @@ impl Palette {
         } else {
             self.button("send", "Send message")
                 .size(30.0, 30.0)
-                .radius(9.0)
+                .radius(15.0)
                 .fill(if can_send { self.outgoing } else { self.edge })
                 .hover(self.outgoing)
                 .child(icon(&SEND, 17.0).color(if can_send {
@@ -105,14 +110,15 @@ impl Palette {
         let mut container = col()
             .key("compose")
             .w_full()
-            .gap(8.0)
-            .pt(11.0)
-            .px(9.0)
-            .pb(8.0)
-            .radius(14.0)
+            .gap(12.0)
+            .pt(13.0)
+            .px(10.0)
+            .pb(10.0)
+            .radius(24.0)
             .fill(self.surface)
             .border(1.0, self.edge)
-            .focus_within_ring(1.0, -1.0, self.ink.alpha(0.12))
+            .shadow(4.0, 14.0, self.shadow)
+            .focus_within_ring(1.0, -1.0, self.accent.alpha(0.36))
             .child(col().w_full().px(6.0).child(auto_grow(
                 field,
                 1,
@@ -135,7 +141,7 @@ impl Palette {
             .w(width)
             .padding(6.0)
             .gap(2.0)
-            .radius(12.0)
+            .radius(18.0)
             .fill(self.surface)
             .border(1.0, self.edge)
             .shadow(8.0, 24.0, self.shadow)

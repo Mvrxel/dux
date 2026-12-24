@@ -39,6 +39,7 @@ pub enum Command {
     /// Opens a project, or adds a named space to it.
     Project(PathBuf, Option<String>),
     Create(String),
+    Robot(dux_protocol::CreateRobot),
     Unlink(i64, i64),
     Folder(i64, Option<PathBuf>),
     Approvals(Approvals),
@@ -76,7 +77,11 @@ impl Command {
     pub fn navigates(&self) -> bool {
         matches!(
             self,
-            Self::Browse(..) | Self::Project(..) | Self::Create(_) | Self::Begin(..)
+            Self::Browse(..)
+                | Self::Project(..)
+                | Self::Create(_)
+                | Self::Robot(_)
+                | Self::Begin(..)
         )
     }
 
@@ -170,6 +175,10 @@ impl Command {
                 let space = client.add_project(&folder, name.as_deref())?.id;
                 select.try_send(Selection { space, focus: None })?;
             }
+            Self::Robot(input) => {
+                let space = client.create_robot(&input)?.id;
+                select.try_send(Selection { space, focus: None })?;
+            }
             Self::Create(name) => {
                 let space = client.create_space(&name)?.id;
                 select.try_send(Selection { space, focus: None })?;
@@ -211,6 +220,8 @@ pub enum Event {
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Query {
+    PullRequest { space: i64, revision: u64 },
+    Files { space: i64, refresh: u64 },
     Details,
     Automations { revision: i64 },
     Run { id: RunId, revision: Option<i64> },
@@ -218,6 +229,8 @@ pub enum Query {
 }
 
 pub enum Inspection {
+    PullRequest(dux_protocol::pull_request::View),
+    Files(dux_protocol::files::Files),
     Run(Box<Entry>),
     Automations(Automations),
     Details {
@@ -233,6 +246,8 @@ impl Query {
     fn load(self, client: &Client, space: i64, personal: bool) -> Result<Inspection> {
         let tasks = client.tasks(space);
         Ok(match self {
+            Self::PullRequest { .. } => Inspection::PullRequest(client.pull_request(space)?),
+            Self::Files { .. } => Inspection::Files(client.files(space)?),
             Self::Run { id, .. } => Inspection::Run(Box::new(client.entry(space, id)?)),
             Self::Automations { .. } => Inspection::Automations(tasks.automations()?),
             Self::Details => Inspection::Details {

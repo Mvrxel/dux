@@ -47,8 +47,9 @@ or run `dux login`. Type a question and press **Enter**. You can ask something e
 The agent that talks to you stays free, because a separate coordinator does the work.
 
 An answer that arrives after something else was said names the message it answers
-above it, beside a coloured bar. Click that line, or **1 more reply** under your
-message, to see that thread alone: the request, your later corrections and every
+in a rounded quote above it. Click the quote to jump to the original message
+while it is in the conversation, then **Back to reply** to return. Click **1 more reply**
+under your message to see that thread alone: the request, your later corrections and every
 answer about the same work. What you write there continues the thread. Click
 **All messages** or press **Esc** to return.
 
@@ -170,6 +171,16 @@ return to your draft.
 - **Work** lists server tasks by goal and standalone runs in the current
   view. Search filters this list. Choose a row to see a task summary or
   a run's history.
+- **Work → Files** shows changes against HEAD, Markdown files and task handoffs.
+  Switch between Changes and Documents to inspect a patch or read the result.
+- **Work → PR** reads the current branch's pull request and checks using
+  GitHub CLI on the server. It requires a github.com origin and an authenticated
+  `gh`. Refresh results are shared for 15 seconds.
+- **Work → Preview** renders HTTP(S) pages with Chrome or Chromium installed
+  on your desktop. Enter a URL or `localhost:3000` (on this computer, not the
+  connected server). Click links, drag to scroll, or compare **Fit**, **Desktop**
+  and **Phone** widths. The preview refreshes every two seconds and uses a
+  disposable browser profile. Use **Open in browser** for sign-in or typing.
 - A workflow shows one bar per step. Open it to see which steps depend on each
   other, what each one is doing and what it returned.
 - **Automations**, beside **Work**, lists saved workflows, schedules, reactions to
@@ -222,6 +233,24 @@ without a display server, API key or model account. Inspect the PNGs, JSON
 trees, input scripts and `actions.txt` under the printed evidence directory.
 The driver checks the server's actual decisions and export results.
 
+Before editing the UI or the driver, keep the printed evidence directory.
+After each change, compare against that directory:
+
+```sh
+./scripts/verify-dux.py --desktop --compare "$BASELINE"
+```
+
+Open the printed `review.html` locally. Compare the same scene at the same
+size, including light and dark restored windows and their narrow versions.
+Check text clipping, contrast, focus, draft retention and whether closing a
+panel returns to the conversation. Follow Tree and Input links to diagnose
+differences. Changed means different PNG bytes, not necessarily a regression.
+Review missing scenes before accepting a new baseline. Fix issues and repeat.
+
+To compare existing runs without rebuilding, including partial captures after
+a failure, run `python3 scripts/desktop_review.py "$CURRENT" --compare "$BASELINE"`.
+Keep both directories in place and private; the page links to local evidence.
+
 To capture an existing space, use the same launcher. The tree includes
 element keys, accessible labels and layout bounds. Treat both files as private.
 
@@ -245,6 +274,13 @@ cargo fmt --manifest-path packages/desktop/Cargo.toml --check
 cargo clippy --manifest-path packages/desktop/Cargo.toml --target-dir target --locked --all-targets --all-features -- -D warnings
 cargo test --manifest-path packages/desktop/Cargo.toml --target-dir target --locked
 (cd packages/desktop && cargo deny --locked check advisories bans sources)
+```
+
+With Chrome or Chromium installed, exercise the preview against an isolated
+loopback page (no internet access needed):
+
+```sh
+cargo test --manifest-path packages/desktop/Cargo.toml --target-dir target --locked preview -- --include-ignored
 ```
 
 ## Terminal

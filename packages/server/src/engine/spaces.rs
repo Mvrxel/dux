@@ -64,7 +64,8 @@ pub(super) fn folder(db: &Connection, space: i64) -> Result<Option<String>> {
 /// The spaces a client can switch to from this one, each with the folder it works in.
 pub(super) fn listed(db: &Connection, space: i64) -> Result<Vec<Listed>> {
     let mut statement = db.prepare(
-        "SELECT s.id,s.name,f.directory FROM spaces s LEFT JOIN folders f ON f.space=s.id
+        "SELECT s.id,s.name,f.directory,r.avatar FROM spaces s LEFT JOIN folders f ON f.space=s.id
+         LEFT JOIN robots r ON r.space=s.id
          WHERE s.directory IS (SELECT directory FROM spaces WHERE id=?1) ORDER BY s.name",
     )?;
     Ok(statement
@@ -73,6 +74,7 @@ pub(super) fn listed(db: &Connection, space: i64) -> Result<Vec<Listed>> {
                 id: row.get(0)?,
                 name: row.get(1)?,
                 folder: row.get(2)?,
+                robot: row.get(3)?,
             })
         })?
         .collect::<rusqlite::Result<_>>()?)

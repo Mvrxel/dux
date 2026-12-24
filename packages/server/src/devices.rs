@@ -189,10 +189,29 @@ fn permitted(access: Access, method: &Method, route: &str) -> bool {
         )
         | (&Method::PUT, "/v1/profile/model") => access != Access::Read,
         (&Method::PUT, "/v1/profile/approvals" | "/v1/spaces/{space}/folder")
-        | (&Method::GET, "/v1/folders" | "/v1/repositories")
-        | (&Method::POST, "/v1/projects" | "/v1/spaces/{space}/projects") => {
+        | (
+            &Method::GET,
+            "/v1/folders"
+            | "/v1/repositories"
+            | "/v1/spaces/{space}/files"
+            | "/v1/spaces/{space}/pull-request",
+        )
+        | (&Method::POST, "/v1/projects" | "/v1/spaces/{space}/projects" | "/v1/robots") => {
             access == Access::Approve
         }
         _ => false,
+    }
+}
+
+#[test]
+fn paired_project_tools_require_approval_access() {
+    for (method, path) in [
+        (Method::GET, "/v1/spaces/{space}/files"),
+        (Method::GET, "/v1/spaces/{space}/pull-request"),
+        (Method::POST, "/v1/robots"),
+    ] {
+        assert!(permitted(Access::Approve, &method, path));
+        assert!(!permitted(Access::Work, &method, path));
+        assert!(!permitted(Access::Read, &method, path));
     }
 }

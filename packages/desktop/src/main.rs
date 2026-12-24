@@ -3,6 +3,7 @@ mod connection;
 mod folders;
 mod guide;
 mod picker;
+mod preview;
 mod session;
 mod threads;
 mod ui;
@@ -20,10 +21,13 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>
 
 #[derive(Clone, Copy, PartialEq)]
 enum Work {
+    Preview,
+    PullRequest,
     Connection,
     Details,
     Tasks,
     Automations,
+    Files,
     NeedsYou,
     Activity(RunId),
     Task(i64),
@@ -42,9 +46,12 @@ struct State {
     guide: Option<Guide>,
     progress: Progress,
     spaces_open: bool,
+    sidebar_hidden: bool,
+    panel_expanded: bool,
     /// Projects folded in the sidebar, by folder.
     collapsed: std::collections::BTreeSet<String>,
     adding: Option<folders::Adding>,
+    robot: ui::RobotDraft,
     new_name: TextEdit,
     browser: Option<folders::Browser>,
     space_filter: TextEdit,
@@ -55,6 +62,7 @@ struct State {
     show_activity: bool,
     show_done: bool,
     show_files: bool,
+    files: ui::files::Viewer,
     /// The user closed the panel that a wide window opens by itself.
     panel_closed: bool,
     hint: TextEdit,
@@ -66,6 +74,10 @@ struct State {
     catalog: Catalog,
     search: TextEdit,
     work: Option<Work>,
+    preview: preview::Preview,
+    pull_revision: u64,
+    pull_description: bool,
+    check_filter: Option<dux_protocol::pull_request::Status>,
     /// The panel to show once this Space has loaded.
     opening: Option<(i64, Work)>,
     requested: Option<Query>,
@@ -74,6 +86,8 @@ struct State {
     reply: Option<Reply>,
     /// A message whose thread fills the conversation, without everything said in between.
     thread: Option<Uuid>,
+    /// Quoted message and the reply to return to, both in the current timeline.
+    quote_jump: Option<(Uuid, Uuid)>,
     attention: Option<Attention>,
     model: Option<String>,
     pending: bool,
@@ -94,8 +108,11 @@ impl State {
             guide: None,
             progress: Progress::default(),
             spaces_open: false,
+            sidebar_hidden: false,
+            panel_expanded: false,
             collapsed: Default::default(),
             adding: None,
+            robot: Default::default(),
             new_name: TextEdit::default(),
             browser: None,
             space_filter: TextEdit::default(),
@@ -105,6 +122,7 @@ impl State {
             show_activity: false,
             show_done: false,
             show_files: false,
+            files: Default::default(),
             panel_closed: false,
             hint: TextEdit::default(),
             page,
@@ -115,12 +133,17 @@ impl State {
             catalog: Catalog::Idle,
             search: TextEdit::default(),
             work: None,
+            preview: preview::Preview::default(),
+            pull_revision: 0,
+            pull_description: false,
+            check_filter: None,
             opening: None,
             requested: None,
             inspection: None,
             expanded_handoff: None,
             reply: None,
             thread: None,
+            quote_jump: None,
             attention: None,
             model: None,
             pending: false,
@@ -149,9 +172,13 @@ impl State {
 
     fn poll(&mut self, _: f64, tx: &mut Tx) -> bool {
         let mut changed = self.poll_connection();
+        changed |= self.preview.poll();
         while let Some(event) = self.session.as_ref().and_then(|s| s.events.try_recv().ok()) {
             self.receive(event, tx);
             changed = true;
+        }
+        if self.work == Some(Work::Files) && self.files.due.is_some_and(|due| tx.clock() >= due) {
+            self.files.reload();
         }
         self.inspect_panel();
         self.load_folders();
@@ -165,6 +192,16 @@ impl State {
 
     fn inspect_panel(&mut self) {
         let query = match self.work {
+            Some(Work::PullRequest) => Some(Query::PullRequest {
+                space: self.page.space.id,
+                revision: self.pull_revision,
+            }),
+            Some(Work::Files) if !self.personal || self.page.folder.is_some() => {
+                Some(Query::Files {
+                    space: self.page.space.id,
+                    refresh: self.files.refresh,
+                })
+            }
             Some(Work::Details) => Some(Query::Details),
             // Any change of the work may have finished or started something that repeats.
             Some(Work::Automations) => Some(Query::Automations {
@@ -198,6 +235,10 @@ impl State {
                     Some(Query::Automations { .. }),
                     Some(Ok(Inspection::Automations(_)))
                 )
+            )
+            || matches!(
+                (&query, &self.inspection),
+                (Some(Query::Files { .. }), Some(Ok(Inspection::Files(_))))
             );
         if !same {
             self.inspection = None;
@@ -241,9 +282,16 @@ impl State {
     /// Shows one thread alone. A draft stays, and sending it continues the thread.
     fn show_thread(&mut self, id: Uuid, tx: &mut Tx) {
         self.thread = Some(id);
+        self.quote_jump = None;
         self.reply = None;
         tx.scroll_to_bottom("messages");
         tx.focus("composer", false);
+    }
+
+    fn return_to_reply(&mut self, tx: &mut Tx) {
+        if let Some((_, reply)) = self.quote_jump.take() {
+            tx.scroll_center(format!("exchange-{reply}"));
+        }
     }
 
     fn open_thread(&self) -> Option<Vec<&dux_protocol::ChatPart>> {
@@ -283,7 +331,15 @@ impl State {
         match event {
             Event::Live(page) => {
                 if selection(&page) == selection(&self.page) {
+                    if self.work == Some(Work::Files) && self.page.folder != page.folder {
+                        self.files.reset();
+                        self.inspection = None;
+                        self.requested = None;
+                    }
                     self.offline = false;
+                    if self.page.folder != page.folder {
+                        self.refresh_pull();
+                    }
                     self.page = page;
                 }
             }
@@ -315,6 +371,11 @@ impl State {
             }
             Event::Inspected(query, result) => {
                 if self.requested == Some(query) {
+                    if matches!(result, Ok(Inspection::Files(_))) {
+                        let due = tx.clock() + 5.0;
+                        self.files.due = Some(due);
+                        tx.wake_at(due);
+                    }
                     self.inspection = Some(result);
                 }
             }
@@ -343,6 +404,7 @@ impl State {
                     }
                     Ok(Some(page)) => {
                         if self.page.space.id != page.space.id {
+                            self.preview = preview::Preview::default();
                             self.drafts
                                 .insert(self.page.space.id, std::mem::take(&mut self.input));
                             self.input = self.drafts.remove(&page.space.id).unwrap_or_default();
@@ -353,12 +415,14 @@ impl State {
                             self.space_filter.clear();
                         }
                         self.spaces_open = false;
+                        self.robot = Default::default();
                         self.adding = None;
                         self.browser = None;
                         self.page = page;
                         self.offline = false;
                         self.reply = None;
                         self.thread = None;
+                        self.quote_jump = None;
                         let closed = self.panel_closed;
                         self.close_work();
                         self.panel_closed = closed;
@@ -386,6 +450,7 @@ impl State {
                         }
                         self.retry = None;
                         self.input.clear();
+                        self.quote_jump = None;
                         let quoted = matches!(self.reply.take(), Some(Reply::Quote(..)));
                         self.attention = None;
                         self.focus_input = true;
@@ -480,13 +545,26 @@ impl State {
         self.post(Command::Send(message, request_id));
     }
 
+    fn refresh_pull(&mut self) {
+        self.pull_revision = self.pull_revision.wrapping_add(1);
+        self.pull_description = false;
+        self.check_filter = None;
+    }
+
     fn open_work(&mut self, work: Work) {
+        if work != Work::Preview {
+            self.preview.stop();
+        }
         self.menu = None;
         self.show_activity = false;
         self.show_files = false;
         self.panel_closed = false;
         if self.work != Some(work) {
+            if work == Work::PullRequest {
+                self.refresh_pull();
+            }
             self.hint.clear();
+            self.files.reset();
         }
         self.work = Some(work);
     }
@@ -507,7 +585,9 @@ impl State {
     }
 
     fn close_work(&mut self) {
+        self.preview.stop();
         self.work = None;
+        self.panel_expanded = false;
         self.panel_closed = true;
         if self.menu == Some(Menu::Models) {
             self.menu = None;
@@ -520,7 +600,10 @@ impl State {
         if self.connection.busy() || self.session.is_none() || event.key != Key::Escape {
             return false;
         }
-        if self.browser.is_some() {
+        if self.robot.open {
+            self.close_robot(tx);
+            return true;
+        } else if self.browser.is_some() {
             self.browser = None;
             self.error = None;
         } else if self.adding.is_some() {
@@ -532,6 +615,8 @@ impl State {
             self.close_menu(tx);
         } else if self.work.is_some() {
             self.close_work();
+        } else if self.quote_jump.is_some() {
+            self.return_to_reply(tx);
         } else if self.thread.is_some() && self.reply.is_none() {
             self.thread = None;
         } else {
