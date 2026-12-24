@@ -133,6 +133,35 @@ fn web_preview_keeps_the_draft_and_rejects_non_web_addresses() {
 }
 
 #[test]
+fn expanding_work_borrows_space_from_navigation_and_preserves_the_draft() {
+    let running = || task(TaskState::Waiting, helper(Status::Generating, 7));
+    let (mut ui, _) = window(running(), 1120.0);
+    ui.update(|s, _| s.input = TextEdit::new("Please also check Safari"));
+    ui.frame(0.4);
+    let panel = ui.find("work-panel").expect("docked work").0;
+    ui.click("expand-work");
+    ui.frame(0.4);
+    assert!(ui.find("personal-spaces").is_none());
+    assert!(ui.find("work-panel").expect("expanded work").0 < panel);
+    assert!(ui.find("composer").is_some() && ui.find("switch-space").is_some());
+    ui.click("expand-work");
+    ui.frame(0.4);
+    assert!(ui.find("personal-spaces").is_some());
+    ui.click("toggle-spaces");
+    ui.frame(0.4);
+    assert!(ui.find("personal-spaces").is_none());
+    ui.click("toggle-spaces");
+    ui.frame(0.4);
+    assert!(ui.find("personal-spaces").is_some());
+    assert_eq!(ui.state.input.text, "Please also check Safari");
+
+    let (mut narrow, _) = window(running(), 390.0);
+    narrow.click("work");
+    narrow.frame(0.4);
+    assert!(narrow.find("close-work").is_some() && narrow.find("expand-work").is_none());
+}
+
+#[test]
 fn a_wide_window_shows_helpers_until_the_user_closes_the_panel() {
     let running = || task(TaskState::Waiting, helper(Status::Generating, 7));
     let (mut ui, _) = window(running(), 1280.0);

@@ -14,6 +14,18 @@ pub static SEARCH: Icon = line(
     "search",
     r#"<circle cx="10.5" cy="10.5" r="7" stroke="currentColor" stroke-width="1.7"/><path d="m16 16 5 5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>"#,
 );
+pub static SIDEBAR_TOGGLE: Icon = line(
+    "sidebar",
+    r#"<rect x="2.5" y="4" width="19" height="16" rx="3.5" stroke="currentColor" stroke-width="1.5"/><path d="M9 4v16" stroke="currentColor" stroke-width="1.5"/>"#,
+);
+pub static EXPAND: Icon = line(
+    "expand",
+    r#"<path d="M4 10V4h6m4 16h6v-6M4 4l6 6m4 4 6 6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>"#,
+);
+pub static RESTORE: Icon = line(
+    "restore",
+    r#"<path d="M10 4v6H4m16 4h-6v6M4 4l6 6m4 4 6 6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>"#,
+);
 pub static WORK: Icon = line(
     "work",
     r#"<rect x="2.5" y="4" width="19" height="16" rx="3.5" stroke="currentColor" stroke-width="1.5"/><path d="M15 4v16" stroke="currentColor" stroke-width="1.5"/>"#,
@@ -29,6 +41,10 @@ pub static SEND: Icon = line(
 pub static CHECK: Icon = line(
     "check",
     r#"<path d="m5 12 4 4 10-10" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+);
+pub static CONNECTOR: Icon = line(
+    "reply-connector",
+    r#"<path d="M21 2h-5Q5 2 5 13v9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>"#,
 );
 pub static REPLY: Icon = line(
     "reply",

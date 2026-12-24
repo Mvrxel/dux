@@ -178,6 +178,22 @@ fn projects_hold_their_spaces_and_open_the_one_that_was_clicked() {
 }
 
 #[test]
+fn a_parent_path_shows_all_its_spaces_without_changing_folded_projects() {
+    let (mut ui, _queue, _paths) = window();
+    ui.click("project-0");
+    for query in ["  /HOME/ME/A  ", "~/a/"] {
+        ui.update(|s, _| s.space_filter = TextEdit::new(query));
+        ui.frame(0.4);
+        assert!(ui.find("create-space").is_none());
+        assert!(ui.find("space-2").is_some() && ui.find("space-3").is_some());
+        assert!(ui.find("space-4").is_none() && ui.find("space-5").is_none());
+    }
+    ui.click("clear-space-filter");
+    ui.frame(0.4);
+    assert!(ui.find("space-2").is_none() && ui.find("space-4").is_some());
+}
+
+#[test]
 fn search_finds_spaces_inside_folded_projects() {
     let (mut ui, _queue, _paths) = window();
     ui.click("project-0");

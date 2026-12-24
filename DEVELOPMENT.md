@@ -47,8 +47,9 @@ or run `dux login`. Type a question and press **Enter**. You can ask something e
 The agent that talks to you stays free, because a separate coordinator does the work.
 
 An answer that arrives after something else was said names the message it answers
-above it, beside a coloured bar. Click that line, or **1 more reply** under your
-message, to see that thread alone: the request, your later corrections and every
+in a rounded quote above it. Click the quote to jump to the original message
+while it is in the conversation, then **Back to reply** to return. Click **1 more reply**
+under your message to see that thread alone: the request, your later corrections and every
 answer about the same work. What you write there continues the thread. Click
 **All messages** or press **Esc** to return.
 
