@@ -183,6 +183,10 @@ impl Client {
         )
     }
 
+    pub fn files(&self, space: i64) -> Result<dux_protocol::files::Files> {
+        self.get_json(&format!("spaces/{space}/files"))
+    }
+
     pub fn space(&self, id: i64, focus: Option<RunId>) -> Result<SpaceSnapshot> {
         self.get_json(&format!("spaces/{id}{}", focus_query(focus)))
     }

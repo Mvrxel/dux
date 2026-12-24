@@ -6,6 +6,7 @@ pub mod live;
 pub mod operation;
 pub mod turn;
 pub use turn::{AccountState, Approvals, Folder, PersonalSpace, Profile, Receipt, Turn};
+pub mod files;
 mod project;
 pub use project::{Listed, Listing, OpenProject, Repositories};
 mod task;

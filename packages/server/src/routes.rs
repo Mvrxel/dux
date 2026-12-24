@@ -234,6 +234,7 @@ pub(crate) fn routes(host: Host, accounts: Router) -> Router {
         .route("/v1/spaces/{space}", get(space))
         .route("/v1/spaces/{space}/events", get(space_events))
         .route("/v1/spaces/{space}/skills", get(project::skills))
+        .route("/v1/spaces/{space}/files", get(crate::files::inspect))
         .route("/v1/spaces/{space}/messages", post(generation::send))
         .route(
             "/v1/spaces/{space}/code",

@@ -389,3 +389,73 @@ fn the_note_about_work_shows_once_after_the_guide() {
     assert_eq!(Progress::load(&home).expect("saved"), Progress::Done);
     std::fs::remove_dir_all(&home).expect("remove the test profile");
 }
+
+#[test]
+fn files_follow_the_space_and_preserve_the_composer() {
+    use dux_protocol::files::{Change, Document, Files, Kind, Line};
+    let (mut ui, _) = window(
+        task(TaskState::Waiting, helper(Status::Generating, 1)),
+        1280.0,
+    );
+    let (inspect, reads) = mpsc::sync_channel(1);
+    ui.update(|s, _| {
+        s.page.folder = Some("/project".into());
+        s.input = TextEdit::new("Keep this");
+        s.session.as_mut().expect("session").inspect = inspect;
+    });
+    ui.click("work-files");
+    ui.update(|s, _| s.inspect_panel());
+    let (space, query) = reads.try_recv().expect("read files on open");
+    assert_eq!(space, 1);
+    ui.update(|s, tx| {
+        s.receive(
+            Event::Inspected(
+                query,
+                Ok(Inspection::Files(Files {
+                    repository: true,
+                    partial: false,
+                    changes: vec![Change {
+                        path: "src/main.rs".into(),
+                        kind: Kind::Modified,
+                        added: 1,
+                        removed: 0,
+                        binary: false,
+                        partial: false,
+                        lines: vec![Line {
+                            old: None,
+                            new: Some(3),
+                            text: "new line".into(),
+                        }],
+                    }],
+                    documents: vec![Document {
+                        path: "README.md".into(),
+                        text: "# Notes".into(),
+                        partial: false,
+                    }],
+                })),
+            ),
+            tx,
+        )
+    });
+    ui.frame(0.4);
+    assert!(says(&ui, "new line"));
+    ui.click("file-src/main.rs");
+    ui.frame(0.4);
+    assert!(!says(&ui, "new line"));
+    ui.click("files-documents");
+    ui.frame(0.4);
+    assert!(ui.find("read-README.md").is_some());
+    ui.click("document-mode");
+    ui.frame(0.4);
+    assert!(says(&ui, "# Notes"));
+    ui.click("files-refresh");
+    ui.update(|s, _| s.inspect_panel());
+    assert!(matches!(
+        reads.try_recv(),
+        Ok((1, Query::Files { refresh: 2, .. }))
+    ));
+    ui.click("work-back");
+    ui.frame(0.4);
+    assert!(ui.find("work-files").is_some());
+    assert_eq!(ui.state.input.text, "Keep this");
+}
